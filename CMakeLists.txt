@@ -163,6 +163,31 @@ if(NOT LUA_FOUND)
                         "lua54 on FreeBSD; with STATIC_LINK=ON its static archive is required)")
 endif()
 
+# libyaml — the config, the rules' simple YAML, the yaml_dom helpers; one
+# target, budyk_yaml, for all of them. The system's library when there is
+# one; a static build that finds no libyaml.a (FreeBSD's package has none
+# since 0.2.7), or -DBUNDLED_LIBYAML=ON, builds it from its pinned release
+# source instead (cmake/libyaml.cmake).
+option(BUNDLED_LIBYAML "Build libyaml from its pinned release source, not the system's" OFF)
+if(NOT BUNDLED_LIBYAML)
+    find_library(YAML_LIBRARY yaml)
+    find_path(YAML_INCLUDE_DIR yaml.h)
+endif()
+if(NOT BUNDLED_LIBYAML AND YAML_LIBRARY AND YAML_INCLUDE_DIR)
+    add_library(budyk_yaml INTERFACE)
+    target_link_libraries(budyk_yaml INTERFACE ${YAML_LIBRARY})
+    target_include_directories(budyk_yaml INTERFACE ${YAML_INCLUDE_DIR})
+    message(STATUS "libyaml: ${YAML_LIBRARY}")
+elseif(BUNDLED_LIBYAML OR STATIC_LINK)
+    if(NOT BUNDLED_LIBYAML)
+        message(STATUS "libyaml: no static libyaml.a found; building it from source")
+    endif()
+    include(cmake/libyaml.cmake)
+else()
+    message(FATAL_ERROR "libyaml not found (install libyaml-dev on Debian/Ubuntu, "
+                        "libyaml on FreeBSD), or pass -DBUNDLED_LIBYAML=ON")
+endif()
+
 # Sources
 add_subdirectory(src)
 

@@ -190,7 +190,11 @@ cmake --install build      # binary, example config, rules, man page
 ```
 
 The build is fully static by default. Pass `-DSTATIC_LINK=OFF` to link
-against shared libraries instead. `-DENABLE_LLM=OFF` leaves the LLM
+against shared libraries instead. FreeBSD's libyaml package has no static
+archive since 0.2.7: a static build that finds no `libyaml.a` builds
+libyaml from its release source, pinned by hash, which the configure step
+downloads (`-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR` takes an unpacked
+`yaml-0.2.7` instead; `-DBUNDLED_LIBYAML=ON` builds it so on any system). `-DENABLE_LLM=OFF` leaves the LLM
 client out of the binary: `budyk suggest-rules --ai` then says so, and
 the local suggestions remain (the FreeBSD port and the Docker image are
 built so).

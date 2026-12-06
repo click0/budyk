@@ -58,17 +58,14 @@ target_include_directories(budyk_collector PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # Scheduler
 # Small shared helpers with I/O or a library behind them, which core/
 # (pure) must not carry: the data_dir lock, private temp files, libyaml
-# DOM lookups.
-find_library(YAML_LIB_UTIL yaml REQUIRED)
-find_path(YAML_INCLUDE_DIR_UTIL yaml.h REQUIRED)
+# DOM lookups. libyaml is budyk_yaml (the top-level CMakeLists.txt).
 add_library(budyk_util STATIC
     util/dir_lock.cpp
     util/text_file.cpp
     util/tmpfile.cpp
     util/yaml_dom.cpp
 )
-target_link_libraries(budyk_util PUBLIC ${YAML_LIB_UTIL})
-target_include_directories(budyk_util PUBLIC ${YAML_INCLUDE_DIR_UTIL})
+target_link_libraries(budyk_util PUBLIC budyk_yaml)
 target_include_directories(budyk_util PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 add_library(budyk_scheduler STATIC
@@ -112,12 +109,8 @@ find_package(Threads REQUIRED)
 target_link_libraries(budyk_rules PRIVATE budyk_core budyk_util ${LUA_LIBRARIES})
 target_link_libraries(budyk_rules PUBLIC Threads::Threads)   # Worker threads
 target_include_directories(budyk_rules PRIVATE ${LUA_INCLUDE_DIR})
-# libyaml is in base and already used by budyk_config; needed here for
-# the simple-YAML → Lua transpiler in rules/yaml_compat.cpp.
-find_library(YAML_LIB_RULES yaml REQUIRED)
-find_path(YAML_INCLUDE_DIR_RULES yaml.h REQUIRED)
-target_link_libraries(budyk_rules PRIVATE ${YAML_LIB_RULES})
-target_include_directories(budyk_rules PRIVATE ${YAML_INCLUDE_DIR_RULES})
+# libyaml for the simple-YAML → Lua transpiler in rules/yaml_compat.cpp.
+target_link_libraries(budyk_rules PRIVATE budyk_yaml)
 
 # AI suggestions. Tier B, the LLM client, is in the binary only with
 # ENABLE_LLM (spec §3.7.3 item 3): without it `suggest-rules --ai` says
@@ -206,11 +199,7 @@ target_link_libraries(budyk_security PRIVATE budyk_core)
 add_library(budyk_config STATIC
     config/config.cpp
 )
-target_link_libraries(budyk_config PRIVATE budyk_core budyk_util)
-find_library(YAML_LIB yaml REQUIRED)
-find_path(YAML_INCLUDE_DIR yaml.h REQUIRED)
-target_link_libraries(budyk_config PRIVATE ${YAML_LIB})
-target_include_directories(budyk_config PRIVATE ${YAML_INCLUDE_DIR})
+target_link_libraries(budyk_config PRIVATE budyk_core budyk_util budyk_yaml)
 
 # Main binary
 # The daemon (serve loop, HTTP routes, collector bridge) and the one-shot

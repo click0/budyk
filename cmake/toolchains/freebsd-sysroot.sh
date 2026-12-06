@@ -11,7 +11,10 @@
 # VERSION is a FreeBSD release (14.4, 15.0, ...), ARCH amd64 or aarch64.
 # DIR gets the release's headers and libraries (/usr/include, /usr/lib and
 # /lib of base.txz) and those of the packages budyk links against (lua54,
-# libyaml, libargon2, quarterly branch of pkg.freebsd.org).
+# libyaml, libargon2, quarterly branch of pkg.freebsd.org). libyaml's
+# package has only the shared library since 0.2.7: a static build then
+# compiles libyaml from source (cmake/libyaml.cmake), with the toolchain
+# this sysroot is for.
 #
 # Every download is checked: base.txz against the release's MANIFEST, the
 # package catalogue's signature against the pkg key in that base.txz
