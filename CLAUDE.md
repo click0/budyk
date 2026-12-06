@@ -426,14 +426,29 @@ The gates a local build does not show:
 2. In `CHANGELOG.md`, `[Unreleased]` becomes `[x.y.z] — YYYY-MM-DD` with a
    summary paragraph, the tag link goes at the bottom, and a new empty
    `[Unreleased]` opens. That section is the release notes.
-3. Open the PR, start a `release.yml` dry run (Run workflow from the branch,
-   no `tag`), and merge when it and every check are green.
-4. The maintainer publishes on GitHub: **Releases → Draft a new release**,
-   tag `vx.y.z` created on publish, target `main` at the merged release
-   commit, body empty, **Publish release** (a saved draft starts nothing).
-   The other ways in, what gets built, and what to do when the publish job
-   gets a 403 are in the header of `release.yml`. The files appear about
-   7 minutes later.
+3. Open the PR, start a `release.yml` dry run from its branch, no `tag`
+   (`gh api -X POST repos/click0/budyk/actions/workflows/release.yml/dispatches
+   -f ref=BRANCH`), and merge when it and every check are green.
+4. The session publishes. Once `main`'s head is the merged release commit
+   and its tree the one tested (the release is cut from the head: nothing
+   may be merged in between), it runs `release.yml` on `main` with `tag`:
+
+   ```sh
+   gh api -X POST repos/click0/budyk/actions/workflows/release.yml/dispatches \
+     -f ref=main -f 'inputs[tag]=vx.y.z'
+   ```
+
+   The workflow checks that `CMakeLists.txt` and `CHANGELOG.md` are at that
+   version and that the tag is new, builds, and creates the tag on the
+   commit it built and the release: the CHANGELOG section as the body, the
+   20 files, about 10 minutes later. The release's author is
+   github-actions[bot]; a tag made with the workflow's token starts no run
+   of its own. Every release up to 0.8.9 was published by hand
+   (**Releases → Draft a new release**, tag created on publish, target
+   `main`, body empty): that still works, its tag push runs the same build,
+   and it is the way back if the publish job fails. The other ways in and
+   what to do when the publish job gets a 403 are in the header of
+   `release.yml`.
 5. Verify the published release: tag → commit, the body, 20 assets,
    checksums, `file` on every binary, `budyk version`, and the smoke scripts
    against the published Linux binary.
