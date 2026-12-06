@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A static build on FreeBSD failed: libyaml's package has no
+  `libyaml.a` since 0.2.7.** The port configures it `--disable-static`,
+  so `cmake` stopped at `Could not find YAML_LIB_UTIL`, and with it the
+  FreeBSD amd64 CI and release builds (aarch64's packages were still at
+  0.2.5). A static build that finds no `libyaml.a` now builds libyaml
+  0.2.7 from its release source, pinned by SHA-256 (the port's own), which
+  the configure step downloads; `-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR`
+  takes an unpacked copy instead, and `-DBUNDLED_LIBYAML=ON` builds it so
+  on any system. The three separate lookups of libyaml became one target.
+
 ## [0.8.9] — 2026-11-16
 
 The tenth round of module reviews: four fixes, nothing on disk changes.

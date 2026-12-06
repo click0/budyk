@@ -22,7 +22,13 @@ the code still differ, the code wins and this file says how.
 ## Architecture: beyond the spec
 
 - **Language and build:** C++17 + plain C collectors, CMake 3.22+, static by
-  default (`STATIC_LINK=ON`); spec §3.3 items 1, 7, 8.
+  default (`STATIC_LINK=ON`); spec §3.3 items 1, 7, 8. libyaml is the
+  system's, one target (`budyk_yaml`) for its users; a static build that
+  finds no `libyaml.a` (FreeBSD's package has none since 0.2.7, its port
+  `--disable-static`), or `-DBUNDLED_LIBYAML=ON`, builds libyaml 0.2.7
+  from its release source, pinned by SHA-256, without budyk's warnings
+  (`cmake/libyaml.cmake`; the configure step downloads it,
+  `-DFETCHCONTENT_SOURCE_DIR_LIBYAML` takes an unpacked copy).
 - **Collection:** besides L1/L2/L3, custom levels (name, interval, priority,
   Lua `when` condition, hold); each level reads its own `MetricSet`
   (`collection.<level>.metrics`: minimal / standard / full or a list;
@@ -230,6 +236,8 @@ addons/            — FreeBSD port + rc.d (files/budyk.in; test-port.sh builds,
 cmake/toolchains/  — cross-compiling for FreeBSD on Linux: freebsd-sysroot.sh
                      (base.txz + packages, checked), freebsd-{amd64,aarch64}.cmake
 cmake/docs.cmake   — the `docs` target: Doxygen over the headers in src/
+cmake/libyaml.cmake — libyaml from its pinned source, for a static build
+                     with no libyaml.a
 docs/              — spec (en/uk), man page
 ```
 
