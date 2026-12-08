@@ -198,15 +198,18 @@ cmake --install build      # бінарник, приклад конфігура
 ```
 
 За замовчуванням збірка повністю статична. Щоб лінкувати зі спільними
-бібліотеками, додайте `-DSTATIC_LINK=OFF`. Пакет libyaml у FreeBSD з
-версії 0.2.7 не має статичного архіву: статична збірка, що не знаходить
-`libyaml.a`, збирає libyaml з вихідного коду релізу, закріпленого хешем;
-його завантажує крок configure (`-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR`
-бере натомість розпакований `yaml-0.2.7`; `-DBUNDLED_LIBYAML=ON` збирає
-так на будь-якій системі). `-DENABLE_LLM=OFF` не
-включає LLM-клієнт у бінарник: `budyk suggest-rules --ai` тоді каже
-про це, а локальні підказки лишаються (порт FreeBSD і образ Docker
-зібрано саме так).
+бібліотеками, додайте `-DSTATIC_LINK=OFF`. На FreeBSD `cmake/static-deps.sh
+host DIR` розпаковує статичні libyaml, Lua і Argon2, з якими збирають
+релізи ([budyk-static-deps](https://github.com/click0/budyk-static-deps),
+закріплені SHA-256 у скрипті); передайте `-DCMAKE_PREFIX_PATH=DIR`. Без
+них: пакет libyaml у FreeBSD з версії 0.2.7 не має статичного архіву, і
+статична збірка, що не знаходить `libyaml.a`, збирає libyaml з вихідного
+коду релізу, закріпленого хешем; його завантажує крок configure
+(`-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR` бере натомість розпакований
+`yaml-0.2.7`; `-DBUNDLED_LIBYAML=ON` збирає так на будь-якій системі).
+`-DENABLE_LLM=OFF` не включає LLM-клієнт у бінарник: `budyk suggest-rules
+--ai` тоді каже про це, а локальні підказки лишаються (порт FreeBSD і
+образ Docker зібрано саме так).
 
 Якщо встановлено Doxygen, `cmake --build build --target docs` створює
 довідник API за заголовками з `src/` у `build/docs/html/index.html`.
@@ -224,10 +227,11 @@ cmake -B build-freebsd --toolchain cmake/toolchains/freebsd-aarch64.cmake \
 cmake --build build-freebsd -j
 ```
 
-Скрипт завантажує `base.txz` релізу та пакети `lua54`, `libyaml` і
-`libargon2` і перевіряє кожен файл: `base.txz` — за `MANIFEST` релізу,
-каталог пакетів — за ключем підпису pkg із `base.txz`, кожен пакет — за
-каталогом. Бінарник, зібраний для 14.4, працює на новіших 14.x і на 15.x.
+Скрипт завантажує `base.txz` релізу, перевірений за `MANIFEST` релізу, і
+кладе в його `usr/local` статичні libyaml, Lua і Argon2 з
+budyk-static-deps, перевірені за SHA-256, який закріплює
+`cmake/static-deps.sh`. Бінарник, зібраний для 14.4, працює на новіших
+14.x і на 15.x.
 Тести збираються, але запускаються лише на FreeBSD; CI запускає
 smoke-скрипти з крос-зібраним бінарником amd64 на FreeBSD 15.1.
 

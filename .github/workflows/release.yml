@@ -273,8 +273,14 @@ jobs:
             set -ex
 
             echo "::group::Install dependencies"
-            # cmake-core: 15's packages have no cmake metaport.
-            sudo pkg install -y cmake-core pkgconf lua54 libyaml libargon2
+            # cmake-core: 15's packages have no cmake metaport. libyaml,
+            # Lua and Argon2 are budyk-static-deps' static archives, pinned
+            # in cmake/static-deps.sh, not packages: FreeBSD's libyaml has
+            # no static archive since 0.2.7, and the FreeBSD binaries
+            # (these and the aarch64 cross build's sysroot) take the same
+            # three from one place.
+            sudo pkg install -y cmake-core pkgconf
+            cmake/static-deps.sh host /tmp/budyk-static-deps
             echo "::endgroup::"
 
             NCPU=$(sysctl -n hw.ncpu)
@@ -284,6 +290,7 @@ jobs:
             cmake -B build-release \
               -DBUDYK_PLATFORM=freebsd \
               -DSTATIC_LINK=ON \
+              -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
               -DBUILD_TESTS=OFF \
               -DCMAKE_BUILD_TYPE=Release
             cmake --build build-release -j"$JOBS"
@@ -296,6 +303,7 @@ jobs:
             cmake -B build-debug \
               -DBUDYK_PLATFORM=freebsd \
               -DSTATIC_LINK=ON \
+              -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
               -DBUILD_TESTS=OFF \
               -DCMAKE_BUILD_TYPE=RelWithDebInfo
             cmake --build build-debug -j"$JOBS"
@@ -373,10 +381,10 @@ jobs:
       - name: Install toolchain
         run: |
           set -ex
-          .github/scripts/apt-install.sh clang lld llvm zstd
+          .github/scripts/apt-install.sh clang lld llvm
           clang --version | head -1
 
-      - name: Sysroot (base.txz and packages, checksums and signature checked)
+      - name: Sysroot (base.txz and budyk-static-deps, both checked)
         run: cmake/toolchains/freebsd-sysroot.sh "$FBSD" aarch64 "$RUNNER_TEMP/sysroot"
 
       - name: Build Release (stripped) and RelWithDebInfo (debug symbols kept)
