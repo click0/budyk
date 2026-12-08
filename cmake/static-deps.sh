@@ -33,11 +33,11 @@ if [ "$TARGET" = host ]; then
     TARGET=freebsd$(uname -r | cut -d. -f1)-$(uname -p)
 fi
 case "$TARGET" in
-    freebsd14-amd64)   SHA=@SHA_freebsd14_amd64@ ;;
-    freebsd14-aarch64) SHA=@SHA_freebsd14_aarch64@ ;;
-    freebsd15-amd64)   SHA=@SHA_freebsd15_amd64@ ;;
-    freebsd15-aarch64) SHA=@SHA_freebsd15_aarch64@ ;;
-    linux-amd64)       SHA=@SHA_linux_amd64@ ;;
+    freebsd14-amd64)   SHA=41eef35aa054dc407097b2fc99017cf6d14c063765b2fdc96517c8560b1b11ba ;;
+    freebsd14-aarch64) SHA=b08c83b3961a7743b3d53035c6d7f4b88fa4749bea70205cbd68536342a4a5f9 ;;
+    freebsd15-amd64)   SHA=dad7a7951ddb980fb4688043edada7e75e2c6f90525b536126a1be068719820b ;;
+    freebsd15-aarch64) SHA=d3dd9b276d965fe1fee17115ba25d687955b6a72e651e59676b5aa169356ce86 ;;
+    linux-amd64)       SHA=930638a03451bb92498807bb8414d51ec783440946866584c6c2422ad294f02c ;;
     *)
         echo "static-deps.sh: no budyk-static-deps $VERSION archive for '$TARGET'" \
              "(freebsd14|freebsd15-amd64|aarch64, linux-amd64)" >&2
