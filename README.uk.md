@@ -198,11 +198,13 @@ cmake --install build      # бінарник, приклад конфігура
 ```
 
 За замовчуванням збірка повністю статична. Щоб лінкувати зі спільними
-бібліотеками, додайте `-DSTATIC_LINK=OFF`. На FreeBSD `cmake/static-deps.sh
-host DIR` розпаковує статичні libyaml, Lua і Argon2, з якими збирають
-релізи ([budyk-static-deps](https://github.com/click0/budyk-static-deps),
-закріплені SHA-256 у скрипті); передайте `-DCMAKE_PREFIX_PATH=DIR`. Без
-них: пакет libyaml у FreeBSD з версії 0.2.7 не має статичного архіву, і
+бібліотеками, додайте `-DSTATIC_LINK=OFF`. `cmake/static-deps.sh TARGET
+DIR` (`linux-amd64` або `host` на FreeBSD) розпаковує статичні libyaml,
+Lua і Argon2, з якими збирають релізи
+([budyk-static-deps](https://github.com/click0/budyk-static-deps),
+закріплені SHA-256 у скрипті); передайте `-DCMAKE_PREFIX_PATH=DIR`, і
+пакети цих трьох бібліотек із дистрибутива не потрібні. Без них: пакет
+libyaml у FreeBSD з версії 0.2.7 не має статичного архіву, і
 статична збірка, що не знаходить `libyaml.a`, збирає libyaml з вихідного
 коду релізу, закріпленого хешем; його завантажує крок configure
 (`-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR` бере натомість розпакований

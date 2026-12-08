@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from, and that a package update no longer changes a release. On
   FreeBSD, `cmake/static-deps.sh host DIR` and
   `-DCMAKE_PREFIX_PATH=DIR` give a static build of one's own the same.
+- **So does the Linux binary.** It had the build image's Ubuntu packages,
+  which changed with the image (Lua 5.4.6 and libyaml 0.2.5 on 24.04;
+  `ubuntu-latest` is 26.04 now): it has Lua 5.4.8, libyaml 0.2.7 and
+  Argon2 20190702 now, the FreeBSD binaries' own, from the `linux-amd64`
+  archive, whatever image builds it. CI's static Linux job takes the same
+  archive; the shared, sanitizer and analysis builds keep the
+  distribution's. `tests/check_static_deps.sh` fails a static
+  configure (Linux, and FreeBSD's, where the packages are installed
+  beside the archive) that took any of the three from anywhere else.
 
 ### Fixed
 

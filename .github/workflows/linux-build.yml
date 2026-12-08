@@ -51,27 +51,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # static: libyaml, Lua and Argon2 are budyk-static-deps' (as the
+      # release's are), so their packages are not installed and cannot be
+      # taken instead; shared: the distribution's.
       - name: Install toolchain and dependencies
         run: |
           set -ex
-          .github/scripts/apt-install.sh \
-            g++ pkg-config \
-            liblua5.4-dev libyaml-dev libargon2-dev libncurses-dev
+          if [ "${{ matrix.link }}" = "static" ]; then
+            .github/scripts/apt-install.sh g++ pkg-config libncurses-dev
+            cmake/static-deps.sh linux-amd64 "$RUNNER_TEMP/static-deps"
+          else
+            .github/scripts/apt-install.sh \
+              g++ pkg-config \
+              liblua5.4-dev libyaml-dev libargon2-dev libncurses-dev
+          fi
           cmake --version | head -1
           g++ --version | head -1
 
       - name: Configure
         run: |
           set -ex
-          LINK_FLAGS=""
           if [ "${{ matrix.link }}" = "shared" ]; then
             LINK_FLAGS="-DSTATIC_LINK=OFF"
+          else
+            LINK_FLAGS="-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/static-deps"
           fi
           cmake -B build \
             -DBUDYK_PLATFORM=linux \
-            $LINK_FLAGS \
+            "$LINK_FLAGS" \
             -DBUILD_TESTS=ON \
             -DENABLE_WERROR=ON
+          if [ "${{ matrix.link }}" = "static" ]; then
+            tests/check_static_deps.sh build "$RUNNER_TEMP/static-deps"
+          fi
 
       - name: Build
         run: cmake --build build -j"$(nproc)"

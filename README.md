@@ -190,11 +190,13 @@ cmake --install build      # binary, example config, rules, man page
 ```
 
 The build is fully static by default. Pass `-DSTATIC_LINK=OFF` to link
-against shared libraries instead. On FreeBSD, `cmake/static-deps.sh host
-DIR` unpacks the static libyaml, Lua and Argon2 the releases are built
-with ([budyk-static-deps](https://github.com/click0/budyk-static-deps),
-pinned by SHA-256 in the script); pass `-DCMAKE_PREFIX_PATH=DIR`. Without
-them: FreeBSD's libyaml package has no static archive since 0.2.7, and a
+against shared libraries instead. `cmake/static-deps.sh TARGET DIR`
+(`linux-amd64`, or `host` on FreeBSD) unpacks the static libyaml, Lua and
+Argon2 the releases are built with
+([budyk-static-deps](https://github.com/click0/budyk-static-deps), pinned
+by SHA-256 in the script); pass `-DCMAKE_PREFIX_PATH=DIR`, and the
+distribution's packages of those three are not needed. Without them:
+FreeBSD's libyaml package has no static archive since 0.2.7, and a
 static build that finds no `libyaml.a` builds libyaml from its release
 source, pinned by hash, which the configure step downloads
 (`-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR` takes an unpacked `yaml-0.2.7`
