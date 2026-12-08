@@ -117,9 +117,14 @@ jobs:
             echo "::endgroup::"
 
             echo "::group::Static build + ctest (the release configuration)"
+            # The static libyaml, Lua and Argon2 as the release takes them:
+            # budyk-static-deps, pinned in cmake/static-deps.sh (FreeBSD's
+            # libyaml package has no static archive since 0.2.7).
+            cmake/static-deps.sh host /tmp/budyk-static-deps
             cmake -B build-static \
               -DBUDYK_PLATFORM=freebsd \
               -DSTATIC_LINK=ON \
+              -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
               -DBUILD_TESTS=ON \
               -DENABLE_WERROR=ON
             cmake --build build-static -j"$JOBS"

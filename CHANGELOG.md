@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The FreeBSD binaries take libyaml, Lua and Argon2 from
+  [budyk-static-deps](https://github.com/click0/budyk-static-deps)**,
+  not from FreeBSD's packages: static archives of libyaml 0.2.7, Lua 5.4.8
+  and Argon2 20190702 built from their pinned sources (the ports' own
+  hashes) with budyk's hardening flags, one per FreeBSD major and
+  machine, each pinned by SHA-256 in `cmake/static-deps.sh`. The cross
+  build's sysroot (`freebsd-sysroot.sh`) puts it in `usr/local` instead
+  of the three packages, and no longer reads pkg.freebsd.org (nor needs
+  zstd, openssl or python3); the release's FreeBSD builds and CI's static
+  configuration on FreeBSD take it through `CMAKE_PREFIX_PATH`. The
+  versions are the ones the packages had; what changes is where they come
+  from, and that a package update no longer changes a release. On
+  FreeBSD, `cmake/static-deps.sh host DIR` and
+  `-DCMAKE_PREFIX_PATH=DIR` give a static build of one's own the same.
+
 ### Fixed
 
 - **A static build on FreeBSD failed: libyaml's package has no

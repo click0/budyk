@@ -145,10 +145,10 @@ jobs:
       - name: Install toolchain
         run: |
           set -ex
-          .github/scripts/apt-install.sh clang lld llvm zstd
+          .github/scripts/apt-install.sh clang lld llvm
           clang --version | head -1
 
-      - name: Sysroot (base.txz and packages, checksums and signature checked)
+      - name: Sysroot (base.txz and budyk-static-deps, both checked)
         run: cmake/toolchains/freebsd-sysroot.sh "$FREEBSD_VERSION" ${{ matrix.arch }} "$RUNNER_TEMP/sysroot"
 
       - name: Configure and build

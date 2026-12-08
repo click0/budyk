@@ -190,14 +190,18 @@ cmake --install build      # binary, example config, rules, man page
 ```
 
 The build is fully static by default. Pass `-DSTATIC_LINK=OFF` to link
-against shared libraries instead. FreeBSD's libyaml package has no static
-archive since 0.2.7: a static build that finds no `libyaml.a` builds
-libyaml from its release source, pinned by hash, which the configure step
-downloads (`-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR` takes an unpacked
-`yaml-0.2.7` instead; `-DBUNDLED_LIBYAML=ON` builds it so on any system). `-DENABLE_LLM=OFF` leaves the LLM
-client out of the binary: `budyk suggest-rules --ai` then says so, and
-the local suggestions remain (the FreeBSD port and the Docker image are
-built so).
+against shared libraries instead. On FreeBSD, `cmake/static-deps.sh host
+DIR` unpacks the static libyaml, Lua and Argon2 the releases are built
+with ([budyk-static-deps](https://github.com/click0/budyk-static-deps),
+pinned by SHA-256 in the script); pass `-DCMAKE_PREFIX_PATH=DIR`. Without
+them: FreeBSD's libyaml package has no static archive since 0.2.7, and a
+static build that finds no `libyaml.a` builds libyaml from its release
+source, pinned by hash, which the configure step downloads
+(`-DFETCHCONTENT_SOURCE_DIR_LIBYAML=DIR` takes an unpacked `yaml-0.2.7`
+instead; `-DBUNDLED_LIBYAML=ON` builds it so on any system).
+`-DENABLE_LLM=OFF` leaves the LLM client out of the binary: `budyk
+suggest-rules --ai` then says so, and the local suggestions remain (the
+FreeBSD port and the Docker image are built so).
 
 With Doxygen installed, `cmake --build build --target docs` writes the
 API reference of the headers in `src/` to `build/docs/html/index.html`.
@@ -216,10 +220,10 @@ cmake -B build-freebsd --toolchain cmake/toolchains/freebsd-aarch64.cmake \
 cmake --build build-freebsd -j
 ```
 
-The script downloads the release's `base.txz` and the `lua54`, `libyaml`
-and `libargon2` packages, and checks each one: `base.txz` against the
-release's `MANIFEST`, the package catalogue against the pkg signing key
-in `base.txz`, each package against the catalogue. A binary built for 14.4
+The script downloads the release's `base.txz`, checked against the
+release's `MANIFEST`, and puts in its `usr/local` the static libyaml, Lua
+and Argon2 of budyk-static-deps, checked against the SHA-256
+`cmake/static-deps.sh` pins. A binary built for 14.4
 runs on later 14.x and on 15.x. The tests are built but run only on
 FreeBSD; CI runs the smoke scripts with the cross-compiled amd64 binary on
 FreeBSD 15.1.

@@ -22,9 +22,14 @@ the code still differ, the code wins and this file says how.
 ## Architecture: beyond the spec
 
 - **Language and build:** C++17 + plain C collectors, CMake 3.22+, static by
-  default (`STATIC_LINK=ON`); spec §3.3 items 1, 7, 8. libyaml is the
-  system's, one target (`budyk_yaml`) for its users; a static build that
-  finds no `libyaml.a` (FreeBSD's package has none since 0.2.7, its port
+  default (`STATIC_LINK=ON`); spec §3.3 items 1, 7, 8. The FreeBSD
+  static builds (the cross sysroot, CI's and the release's VMs) take
+  libyaml, Lua and Argon2 from click0/budyk-static-deps: static archives
+  built from pinned sources, laid out as FreeBSD's packages, each pinned
+  by SHA-256 in `cmake/static-deps.sh` (a new release there means new
+  hashes here). Linux takes the distribution's. libyaml is one target
+  (`budyk_yaml`) for its users; a static build that still finds no
+  `libyaml.a` (FreeBSD's package has none since 0.2.7, its port
   `--disable-static`), or `-DBUNDLED_LIBYAML=ON`, builds libyaml 0.2.7
   from its release source, pinned by SHA-256, without budyk's warnings
   (`cmake/libyaml.cmake`; the configure step downloads it,
@@ -234,7 +239,8 @@ addons/            — FreeBSD port + rc.d (files/budyk.in; test-port.sh builds,
                      installs and starts it), systemd unit, Docker; the .deb
                      and .rpm (addons/linux/mkpkg.sh, test-packages.sh)
 cmake/toolchains/  — cross-compiling for FreeBSD on Linux: freebsd-sysroot.sh
-                     (base.txz + packages, checked), freebsd-{amd64,aarch64}.cmake
+                     (base.txz + budyk-static-deps, checked), freebsd-{amd64,aarch64}.cmake
+cmake/static-deps.sh — the budyk-static-deps archive of a target, SHA-256 pinned
 cmake/docs.cmake   — the `docs` target: Doxygen over the headers in src/
 cmake/libyaml.cmake — libyaml from its pinned source, for a static build
                      with no libyaml.a
