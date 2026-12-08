@@ -127,6 +127,9 @@ jobs:
               -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
               -DBUILD_TESTS=ON \
               -DENABLE_WERROR=ON
+            # The packages are installed too (the shared build above):
+            # the static one must have taken the archive's.
+            tests/check_static_deps.sh build-static /tmp/budyk-static-deps
             cmake --build build-static -j"$JOBS"
             file build-static/src/budyk
             file build-static/src/budyk | grep -q "statically linked"

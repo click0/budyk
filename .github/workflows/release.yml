@@ -141,12 +141,15 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # libyaml, Lua and Argon2 are budyk-static-deps' static archives,
+      # pinned in cmake/static-deps.sh, as the FreeBSD builds' are: not the
+      # build image's packages (not installed here), so the release has the
+      # same three whatever Ubuntu ubuntu-latest is.
       - name: Install toolchain and dependencies
         run: |
           set -ex
-          .github/scripts/apt-install.sh \
-            g++ pkg-config \
-            liblua5.4-dev libyaml-dev libargon2-dev libncurses-dev rpm
+          .github/scripts/apt-install.sh g++ pkg-config libncurses-dev rpm
+          cmake/static-deps.sh linux-amd64 "$RUNNER_TEMP/static-deps"
 
       - name: Build Release (stripped)
         run: |
@@ -154,8 +157,10 @@ jobs:
           cmake -B build-release \
             -DBUDYK_PLATFORM=linux \
             -DSTATIC_LINK=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/static-deps" \
             -DBUILD_TESTS=OFF \
             -DCMAKE_BUILD_TYPE=Release
+          tests/check_static_deps.sh build-release "$RUNNER_TEMP/static-deps"
           cmake --build build-release -j"$(nproc)"
           strip build-release/src/budyk || true
           file build-release/src/budyk
@@ -167,8 +172,10 @@ jobs:
           cmake -B build-debug \
             -DBUDYK_PLATFORM=linux \
             -DSTATIC_LINK=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/static-deps" \
             -DBUILD_TESTS=OFF \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          tests/check_static_deps.sh build-debug "$RUNNER_TEMP/static-deps"
           cmake --build build-debug -j"$(nproc)"
           # Do NOT strip — the debug tarball is for post-mortem / gdb.
           file build-debug/src/budyk
@@ -293,6 +300,7 @@ jobs:
               -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
               -DBUILD_TESTS=OFF \
               -DCMAKE_BUILD_TYPE=Release
+            tests/check_static_deps.sh build-release /tmp/budyk-static-deps
             cmake --build build-release -j"$JOBS"
             strip build-release/src/budyk || true
             file build-release/src/budyk
@@ -306,6 +314,7 @@ jobs:
               -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
               -DBUILD_TESTS=OFF \
               -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            tests/check_static_deps.sh build-debug /tmp/budyk-static-deps
             cmake --build build-debug -j"$JOBS"
             # Do NOT strip.
             file build-debug/src/budyk

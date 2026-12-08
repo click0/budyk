@@ -22,12 +22,16 @@ the code still differ, the code wins and this file says how.
 ## Architecture: beyond the spec
 
 - **Language and build:** C++17 + plain C collectors, CMake 3.22+, static by
-  default (`STATIC_LINK=ON`); spec §3.3 items 1, 7, 8. The FreeBSD
-  static builds (the cross sysroot, CI's and the release's VMs) take
-  libyaml, Lua and Argon2 from click0/budyk-static-deps: static archives
-  built from pinned sources, laid out as FreeBSD's packages, each pinned
-  by SHA-256 in `cmake/static-deps.sh` (a new release there means new
-  hashes here). Linux takes the distribution's. libyaml is one target
+  default (`STATIC_LINK=ON`); spec §3.3 items 1, 7, 8. The static
+  builds — FreeBSD's (the cross sysroot, CI's and the release's VMs) and
+  Linux's (CI's static job, the release) — take libyaml, Lua and Argon2
+  from click0/budyk-static-deps: static archives built from pinned
+  sources, laid out as FreeBSD's packages, each pinned by SHA-256 in
+  `cmake/static-deps.sh` (a new release there means new hashes here),
+  found through `CMAKE_PREFIX_PATH` or the sysroot's `usr/local`;
+  `tests/check_static_deps.sh` fails a configure that took any of the
+  three from elsewhere. The shared, sanitizer and analysis builds take
+  the distribution's (FreeBSD's packages). libyaml is one target
   (`budyk_yaml`) for its users; a static build that still finds no
   `libyaml.a` (FreeBSD's package has none since 0.2.7, its port
   `--disable-static`), or `-DBUNDLED_LIBYAML=ON`, builds libyaml 0.2.7
@@ -280,6 +284,9 @@ tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, i
                                          # errors and --window; the TUI against a silent
                                          # daemon, behind an idle client, a slow reply
 tests/check_whitespace.sh                # trailing blanks, tabs, CR, final newline
+cmake/static-deps.sh linux-amd64 DEPS    # the release's static libyaml, Lua, Argon2
+                                         # (FreeBSD: host); then -DCMAKE_PREFIX_PATH=DEPS,
+tests/check_static_deps.sh build DEPS    # and check the configure took them
 cmake --build build --target docs        # API reference (Doxygen), any warning fails it
 cmake -B build-asan -DSTATIC_LINK=OFF -DENABLE_SANITIZERS=ON   # as CI: ASan + UBSan
 cmake -B build-tsan -DSTATIC_LINK=OFF -DENABLE_TSAN=ON         # as CI: ThreadSanitizer
