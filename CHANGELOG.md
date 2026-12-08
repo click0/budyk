@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.10] — 2026-12-08
+
+Where the static binaries' libraries come from. FreeBSD's libyaml
+package dropped its static archive at 0.2.7 (the port is configured
+`--disable-static`), which broke every static FreeBSD build of budyk,
+the release's included. The release builds now take libyaml, Lua and
+Argon2, for FreeBSD and Linux alike, from
+[budyk-static-deps](https://github.com/click0/budyk-static-deps):
+static archives built reproducibly from the ports' own source hashes
+and pinned here by SHA-256, so neither a package update nor a new build
+image changes what a release links. Against 0.8.9, every binary has
+libyaml 0.2.7 instead of 0.2.5; Lua 5.4.8 and Argon2 20190702 are as
+they were. A static build without the archives still works: one that
+finds no `libyaml.a` builds libyaml from its pinned source. The record
+format does not change: the rings of 0.8.6 to 0.8.9 are used as they
+are.
+
 ### Changed
 
 - **The FreeBSD binaries take libyaml, Lua and Argon2 from
@@ -19,17 +36,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the three packages, and no longer reads pkg.freebsd.org (nor needs
   zstd, openssl or python3); the release's FreeBSD builds and CI's static
   configuration on FreeBSD take it through `CMAKE_PREFIX_PATH`. The
-  versions are the ones the packages had; what changes is where they come
-  from, and that a package update no longer changes a release. On
+  versions are the ones the packages have now (0.8.9's libyaml, from the
+  packages of the day, was 0.2.5); what changes is where they come from,
+  and that a package update no longer changes a release. On
   FreeBSD, `cmake/static-deps.sh host DIR` and
   `-DCMAKE_PREFIX_PATH=DIR` give a static build of one's own the same.
 - **So does the Linux binary.** It had the build image's Ubuntu packages,
-  which changed with the image (Lua 5.4.6 and libyaml 0.2.5 on 24.04;
-  `ubuntu-latest` is 26.04 now): it has Lua 5.4.8, libyaml 0.2.7 and
-  Argon2 20190702 now, the FreeBSD binaries' own, from the `linux-amd64`
-  archive, whatever image builds it. CI's static Linux job takes the same
-  archive; the shared, sanitizer and analysis builds keep the
-  distribution's. `tests/check_static_deps.sh` fails a static
+  which change with the image (0.8.9's, built on 26.04: Lua 5.4.8 and
+  libyaml 0.2.5; 24.04's Lua is 5.4.6): it has libyaml 0.2.7, Lua 5.4.8
+  and Argon2 20190702 now, the FreeBSD binaries' own, from the
+  `linux-amd64` archive, whatever image builds it. CI's static Linux job
+  takes the same archive; the shared, sanitizer and analysis builds keep
+  the distribution's. `tests/check_static_deps.sh` fails a static
   configure (Linux, and FreeBSD's, where the packages are installed
   beside the archive) that took any of the three from anywhere else.
 
@@ -2702,6 +2720,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.10]: https://github.com/click0/budyk/releases/tag/v0.8.10
 [0.8.9]: https://github.com/click0/budyk/releases/tag/v0.8.9
 [0.8.8]: https://github.com/click0/budyk/releases/tag/v0.8.8
 [0.8.7]: https://github.com/click0/budyk/releases/tag/v0.8.7
