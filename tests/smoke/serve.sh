@@ -529,7 +529,7 @@ fi
 # read it all at once: one that looked away for half a second got EOF.
 # The frame holds the newest that fit in 256 KiB and says how many it
 # left out, and the client stays.
-# For five such ticks, read as a busy page reads, every 50 ms: not while
+# For five such ticks, read as a busy page reads, every 10 ms: not while
 # the hub writes. The hub writes once a tick, and FreeBSD's socket takes
 # then only what its send buffer holds, 32 KiB (its autosizing grows the
 # buffer only for a peer whose window is near as large, and this one's is
@@ -537,6 +537,9 @@ fi
 # further behind each tick and was dropped at 1 MiB, within six ticks
 # (FreeBSD 14.5 in CI, whenever the reader was not on a CPU as the hub
 # wrote). The socket of a WebSocket client now holds two ticks' frames.
+# The client must read faster than a tick sends, or its drop is right:
+# with its 16 KiB window, a read every 50 ms took some 160 KiB/s, less
+# than the 260 KiB a tick sends, and FreeBSD 15.1 dropped it once.
 cat > "$DIR/flood.lua" <<'EOF'
 n = 0
 watch('flood', { cooldown = 0, when = function()
@@ -563,8 +566,9 @@ done
 python3 - "$PORT" > "$DIR/flood.out" 2>&1 <<'EOF' || { echo "FAIL: $(cat "$DIR/flood.out")"; echo "--- the flood daemon's log, its alerts left out ---"; grep -v '^budyk alert: ' "$DIR/flood.log" | tail -n 20; fail=1; }
 import base64, os, socket, sys, time
 port = int(sys.argv[1])
-s = socket.create_connection(("127.0.0.1", port))
-s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)   # the window the handshake offers
+s.connect(("127.0.0.1", port))
 key = base64.b64encode(os.urandom(16)).decode()
 s.send(("GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
         "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
@@ -577,11 +581,12 @@ buf = buf.split(b"\r\n\r\n", 1)[1]
 # Until five flood frames and a sample after the first are seen, or a
 # generous deadline (the ticks are slow on an emulated CPU). Look away
 # once, so the 256 KiB frame goes out over several writes, not one; then
-# read every 50 ms (1.25 MiB/s at most, five times what a tick sends).
+# read every 10 ms: 16 KiB a read at most, 1.6 MiB/s, six times what a
+# tick sends.
 sample_after, end, flood, floods, eof = False, time.time() + 60, None, 0, False
 time.sleep(0.5)                         # not reading, while a flood tick goes out
 while time.time() < end and not (floods >= 5 and sample_after):
-    time.sleep(0.05)
+    time.sleep(0.01)
     try:
         chunk = s.recv(65536)
         if not chunk:
@@ -617,7 +622,7 @@ if not sample_after:
     sys.exit("no samples after the flood frame")
 if floods < 5:
     sys.exit("%d flood frame(s) in 60 s, not 5" % floods)
-print("ok   ticks of 6 MiB of alerts go out in 256 KiB, a client reading every 50 ms kept")
+print("ok   ticks of 6 MiB of alerts go out in 256 KiB, a client reading every 10 ms kept")
 EOF
 cat "$DIR/flood.out"
 kill -TERM "$PID"; wait "$PID" || true
