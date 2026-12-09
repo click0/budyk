@@ -138,8 +138,8 @@ private:
         int         err = 0;        ///< the errno with `why`, or 0
     };
     /// Log why `c` is dropped (`c->why`: behind, the socket failed, not a
-    /// WebSocket frame); a close of its own and an ended session are not
-    /// logged.
+    /// WebSocket frame); a close of its own (a connection reset by the
+    /// peer too) and an ended session are not logged.
     static void log_drop(const Client& c);
 
     /// Parse and act on the frames in c->inbuf. Returns false when the

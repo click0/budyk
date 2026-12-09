@@ -449,6 +449,28 @@ int main() {
         ::close(a_peer);
     }
 
+    // 10e. A peer that went away is dropped without a word in the log: a
+    //      page closed while frames were still coming resets the
+    //      connection (ECONNRESET, EPIPE at the next send), and every tab
+    //      closed on a busy host logged "the socket failed".
+    {
+        WebSocketHub hub;
+        int a, a_peer, b, b_peer;
+        pair(&a, &a_peer);
+        pair(&b, &b_peer);
+        hub.add(a);
+        hub.add(b);
+        hub.broadcast("unread");                    // left in both peers' buffers
+        ::close(a_peer);                            // closed with it unread
+        ::close(b_peer);
+        StderrCapture log;
+        hub.broadcast("next");                      // EPIPE, or ECONNRESET
+        hub.service();
+        const std::string logged = log.done();
+        assert(hub.size() == 0);
+        assert(logged.empty());
+    }
+
     // 12. service() reads at most kServiceReadBudget from a client per
     //     call: one that kept sending (a data frame of any length, which
     //     the hub discards as it arrives) held the collector tick for as

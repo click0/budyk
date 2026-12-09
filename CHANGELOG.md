@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A dropped WebSocket client is logged, and why**: it fell more than
   1 MiB behind, its socket failed (with the error), or it sent what
   RFC 6455 does not allow. A dashboard used to vanish without a word in
-  the log. Its own close and an ended session are not logged.
+  the log. Its own close (a connection the page reset as it closed
+  too) and an ended session are not logged.
 
 ### Fixed
 

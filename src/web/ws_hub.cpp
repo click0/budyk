@@ -120,6 +120,10 @@ WebSocketHub::~WebSocketHub() { close_all(); }
 
 void WebSocketHub::log_drop(const Client& c) {
     if (c.why == nullptr) return;                    // its own close, an ended session
+    // A peer that went away is its own close too: a page closed while
+    // frames were still coming resets the connection (ECONNRESET, or
+    // EPIPE at the next send), each time a tab is closed on a busy host.
+    if (c.err == ECONNRESET || c.err == EPIPE) return;
     if (c.err != 0) {
         std::fprintf(stderr, "budyk serve: dropped a WebSocket client: %s: %s (%zu bytes unsent)\n",
                      c.why, std::strerror(c.err), c.outbuf.size());
