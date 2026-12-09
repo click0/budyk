@@ -221,8 +221,12 @@ CI будує його на кожен push і зберігає як артеф�
 
 ### Крос-компіляція для FreeBSD
 
-На Linux із clang і lld (`apt install clang lld llvm`) можна зібрати
-бінарник для FreeBSD, amd64 або aarch64, на sysroot з релізу FreeBSD:
+На Linux із clang, lld і llvm версії libc++ цього релізу можна зібрати
+бінарник для FreeBSD, amd64 або aarch64, на sysroot з релізу FreeBSD.
+Для 14.5 це LLVM 21 (`apt install clang-21 lld-21 llvm-21`; на Ubuntu до
+26.04 — з apt.llvm.org): libc++ підтримує лише Clang свого релізу і
+попереднього, тож тулчейн бере `clang-21`, коли він є в PATH, і не
+приймає старіший clang.
 
 ```sh
 cmake/toolchains/freebsd-sysroot.sh 14.5 aarch64 ~/sysroot-14.5-aarch64

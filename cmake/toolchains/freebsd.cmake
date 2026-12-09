@@ -4,9 +4,10 @@
 # host with clang and lld, against a sysroot freebsd-sysroot.sh made.
 #
 # FREEBSD_SYSROOT (-D or the environment) names the sysroot; the FreeBSD
-# version the target triple carries comes from its sys/param.h. clang and
-# clang++ are the default compilers (-DCMAKE_C_COMPILER=clang-19 etc. for
-# another), llvm-ar and llvm-ranlib the archivers when they are on PATH.
+# version the target triple carries comes from its sys/param.h. The
+# default compilers are clang-N / clang++-N for the sysroot's libc++ N
+# (below), else clang / clang++ (-DCMAKE_C_COMPILER=... for another);
+# llvm-ar and llvm-ranlib are the archivers when they are on PATH.
 
 set(CMAKE_SYSTEM_NAME FreeBSD)
 set(CMAKE_SYSTEM_PROCESSOR ${BUDYK_FREEBSD_PROCESSOR})
@@ -34,11 +35,28 @@ set(_budyk_triple
     "${BUDYK_FREEBSD_TRIPLE_ARCH}-unknown-freebsd${_budyk_fbsd_major}.${_budyk_fbsd_minor}")
 
 set(CMAKE_SYSROOT "${FREEBSD_SYSROOT}")
+
+# The sysroot's C++ library is FreeBSD's own libc++, built by the base
+# system's clang, and libc++ supports only the Clang of its own release
+# and the one before (14.5's is 21: Ubuntu 24.04's clang 18 compiled it,
+# and clang-tidy 18 misread its unique_ptr). So clang-<major> of the
+# libc++ is the default compiler when it is on PATH, else clang;
+# cmake/platform.cmake refuses one older than libc++ supports.
+file(STRINGS "${FREEBSD_SYSROOT}/usr/include/c++/v1/__config" _budyk_libcxx
+     REGEX "^#[ \t]*define[ \t]+_LIBCPP_VERSION[ \t]+[0-9]+")
+string(REGEX MATCH "[0-9]+$" _budyk_libcxx "${_budyk_libcxx}")
+if(_budyk_libcxx)
+    math(EXPR BUDYK_FREEBSD_LIBCXX_MAJOR "${_budyk_libcxx} / 10000")   # 210108 -> 21
+endif()
 if(NOT CMAKE_C_COMPILER)
-    set(CMAKE_C_COMPILER clang)
+    find_program(_budyk_cc NAMES clang-${BUDYK_FREEBSD_LIBCXX_MAJOR} clang
+                 NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
+    set(CMAKE_C_COMPILER "${_budyk_cc}")
 endif()
 if(NOT CMAKE_CXX_COMPILER)
-    set(CMAKE_CXX_COMPILER clang++)
+    find_program(_budyk_cxx NAMES clang++-${BUDYK_FREEBSD_LIBCXX_MAJOR} clang++
+                 NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
+    set(CMAKE_CXX_COMPILER "${_budyk_cxx}")
 endif()
 set(CMAKE_C_COMPILER_TARGET "${_budyk_triple}")
 set(CMAKE_CXX_COMPILER_TARGET "${_budyk_triple}")

@@ -35,3 +35,23 @@ elseif(BUDYK_PLATFORM STREQUAL "linux")
 else()
     message(WARNING "Unsupported platform: ${CMAKE_SYSTEM_NAME}")
 endif()
+
+# A cross build for FreeBSD reads the sysroot's libc++ headers
+# (cmake/toolchains/freebsd.cmake sets BUDYK_FREEBSD_LIBCXX_MAJOR). libc++
+# supports the Clang of its own release and the one before; an older one
+# may misread them (clang-tidy 18 saw a leak in 14.5's libc++ 21
+# unique_ptr), so it is refused rather than left to compile.
+if(BUDYK_FREEBSD_LIBCXX_MAJOR AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    string(REGEX MATCH "^[0-9]+" _budyk_clang_major "${CMAKE_CXX_COMPILER_VERSION}")
+    math(EXPR _budyk_clang_min "${BUDYK_FREEBSD_LIBCXX_MAJOR} - 1")
+    if(_budyk_clang_major LESS _budyk_clang_min)
+        message(FATAL_ERROR
+            "The FreeBSD sysroot's libc++ is ${BUDYK_FREEBSD_LIBCXX_MAJOR}, which supports "
+            "Clang ${_budyk_clang_min} and later; ${CMAKE_CXX_COMPILER} is Clang "
+            "${CMAKE_CXX_COMPILER_VERSION}. Install clang-${BUDYK_FREEBSD_LIBCXX_MAJOR}, "
+            "lld-${BUDYK_FREEBSD_LIBCXX_MAJOR} and llvm-${BUDYK_FREEBSD_LIBCXX_MAJOR} "
+            "(the toolchain then takes it), or pass -DCMAKE_C_COMPILER and "
+            "-DCMAKE_CXX_COMPILER.")
+    endif()
+    message(STATUS "FreeBSD sysroot's libc++ ${BUDYK_FREEBSD_LIBCXX_MAJOR}, Clang ${CMAKE_CXX_COMPILER_VERSION}")
+endif()

@@ -355,6 +355,9 @@ size_t WebSocketHub::service() {
         char   tmp[512];
         while (keep && budget > 0) {
             const size_t  want = budget < sizeof(tmp) ? budget : sizeof(tmp);
+            // MSG_DONTWAIT on an O_NONBLOCK socket: recv() does not block,
+            // under the hub's lock or not (the analyzer takes no flags).
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection)
             const ssize_t n    = ::recv(it->fd, tmp, want, MSG_DONTWAIT);
             if (n > 0) {
                 budget -= static_cast<size_t>(n);

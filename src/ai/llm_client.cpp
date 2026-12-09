@@ -65,7 +65,11 @@ std::string read_file(const char* path) {
     if (f == nullptr) return s;
     char buf[4096];
     size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+    // A short read is the end of the file or an error: no read after it.
+    do {
+        n = std::fread(buf, 1, sizeof(buf), f);
+        s.append(buf, n);
+    } while (n == sizeof(buf));
     std::fclose(f);
     return s;
 }

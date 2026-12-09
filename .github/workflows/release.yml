@@ -387,14 +387,14 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      - name: Install toolchain
-        run: |
-          set -ex
-          .github/scripts/apt-install.sh clang lld llvm
-          clang --version | head -1
-
       - name: Sysroot (base.txz and budyk-static-deps, both checked)
         run: cmake/toolchains/freebsd-sysroot.sh "$FBSD" aarch64 "$RUNNER_TEMP/sysroot"
+
+      # The LLVM of the sysroot's libc++ (14.5: 21), which it supports: the
+      # toolchain file takes its clang (cmake/platform.cmake refuses an
+      # older one).
+      - name: LLVM of the sysroot's libc++ (clang, lld, llvm)
+        run: .github/scripts/apt-install-llvm.sh "$RUNNER_TEMP/sysroot"
 
       - name: Build Release (stripped) and RelWithDebInfo (debug symbols kept)
         run: |

@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   libraries are budyk-static-deps 1.0.1's, built against 14.5. FreeBSD
   13, which reached its end of life on 30 April 2026, is no longer
   listed as a gap.
+- **The FreeBSD cross builds use the LLVM of the sysroot's libc++.**
+  14.5's libc++ is 21 (FreeBSD's own clang 21 built it), and libc++
+  supports only the Clang of its own release and the one before: the
+  cross builds' clang 18 (Ubuntu 24.04's) read its headers, and clang-tidy
+  18 saw a leak in its `unique_ptr` that is not there. The toolchain file
+  takes `clang-N` for the sysroot's libc++ N when it is on PATH, and a
+  configure with an older clang fails, saying what to install; CI's cross
+  builds and the release's aarch64 build install LLVM 21 for it
+  (`.github/scripts/apt-install-llvm.sh`), and the FreeBSD side's
+  clang-tidy is 21 too (`portability-avoid-pragma-once` off: every header
+  uses `#pragma once`).
 
 ## [0.8.10] — 2026-12-08
 
