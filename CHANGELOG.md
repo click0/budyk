@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.11] — 2026-12-09
+
+FreeBSD 14.5. FreeBSD 14.4 reaches its end of life on 31 December 2026,
+and its `base.txz` then leaves download.freebsd.org: the FreeBSD 14
+binaries are built for 14.5 (`freebsd14.5-amd64`, `freebsd14.5-aarch64`;
+they were `freebsd14.4-*`) and no longer run on 14.4; the 15.1 and
+Linux binaries are as they were. 14.5's C++ library is libc++ 21, and the
+cross builds (the aarch64 binary among them) now use the clang it
+supports, 21, FreeBSD's own, instead of Ubuntu 24.04's clang 18. The
+libraries are 0.8.10's (libyaml 0.2.7, Lua 5.4.8, Argon2 20190702), from
+budyk-static-deps 1.0.1. The record format does not change: the rings of
+0.8.6 to 0.8.10 are used as they are.
+
 ### Changed
 
 - **The FreeBSD 14 binaries are built for 14.5.** FreeBSD 14.4 reaches
@@ -2744,6 +2757,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.11]: https://github.com/click0/budyk/releases/tag/v0.8.11
 [0.8.10]: https://github.com/click0/budyk/releases/tag/v0.8.10
 [0.8.9]: https://github.com/click0/budyk/releases/tag/v0.8.9
 [0.8.8]: https://github.com/click0/budyk/releases/tag/v0.8.8
