@@ -20,6 +20,36 @@
 
 using namespace budyk;
 
+// stderr into a temporary file while a block runs, to see the log lines
+// the hub writes (fprintf to stderr).
+struct StderrCapture {
+    int   saved = -1;
+    FILE* file  = nullptr;
+    StderrCapture() {
+        std::fflush(stderr);
+        file = std::tmpfile();
+        assert(file != nullptr);
+        saved = ::fcntl(2, F_DUPFD_CLOEXEC, 0);
+        assert(saved >= 0);
+        assert(::dup2(::fileno(file), 2) == 2);
+    }
+    std::string done() {
+        std::fflush(stderr);
+        assert(::dup2(saved, 2) == 2);
+        ::close(saved);
+        std::string text;
+        std::rewind(file);
+        char   buf[512];
+        size_t n;
+        do {
+            n = std::fread(buf, 1, sizeof(buf), file);
+            text.append(buf, n);
+        } while (n == sizeof(buf));
+        std::fclose(file);
+        return text;
+    }
+};
+
 static std::string hex(const std::string& bin) {
     static const char* d = "0123456789abcdef";
     std::string out;
@@ -300,14 +330,20 @@ int main() {
         const std::string payload(1024, 'p');
         int frames = 0;
         const auto t0 = std::chrono::steady_clock::now();
+        StderrCapture log;
         while (hub.size() == 2 && frames < 10000) {
             hub.broadcast(payload);
             ++frames;
             drain(fast_peer);                       // the fast client keeps up
         }
+        const std::string logged = log.done();
         const double secs = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - t0).count();
         assert(hub.size() == 1);                    // slow one gone, fast one kept
+        // The drop is logged, and why: a dashboard that vanished used to
+        // leave nothing to tell an operator (or CI) what happened.
+        assert(logged.find("budyk serve: dropped a WebSocket client: "
+                           "it fell more than 1 MiB behind") != std::string::npos);
         assert(frames < 10000);
         // Dropped once more than kMaxBacklog was owed, not at the first
         // full buffer (16 KiB: 16 frames); the slow peer never read.

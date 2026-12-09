@@ -119,7 +119,13 @@ private:
         uint64_t    skip;       ///< payload bytes of a data frame still to discard
         std::string session;    ///< the token it was let in with ("" with auth off)
         std::string outbuf;     ///< frames' bytes the socket has not taken yet
+        const char* why = nullptr;  ///< why it is to be dropped, when not by its own close
+        int         err = 0;        ///< the errno with `why`, or 0
     };
+    /// Log why `c` is dropped (`c->why`: behind, the socket failed, not a
+    /// WebSocket frame); a close of its own and an ended session are not
+    /// logged.
+    static void log_drop(const Client& c);
 
     /// Parse and act on the frames in c->inbuf. Returns false when the
     /// client must be dropped (close frame, or not a WebSocket frame).
