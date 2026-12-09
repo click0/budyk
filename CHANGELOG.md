@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.12] — 2026-12-09
+
+A dashboard on FreeBSD under an alerts flood. The hub writes to a
+WebSocket client once a tick, and FreeBSD's 32 KiB send buffer took a
+fraction of a tick's alerts frame: a client that read all it was sent
+fell further behind each tick and was dropped (0.8.11's FreeBSD 14.5
+CI failed on it now and then). A client's socket now gets a send buffer
+of 512 KiB, and a dropped client is logged with why. The FreeBSD cross
+builds (the aarch64 binary among them) use clang 18 again, 21 only where
+there is no 18. The libraries are 0.8.11's (libyaml 0.2.7, Lua 5.4.8,
+Argon2 20190702), from budyk-static-deps 1.0.1. The record format does
+not change: the rings of 0.8.6 to 0.8.11 are used as they are.
+
 ### Added
 
 - **A dropped WebSocket client is logged, and why**: it fell more than
@@ -2793,6 +2806,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.12]: https://github.com/click0/budyk/releases/tag/v0.8.12
 [0.8.11]: https://github.com/click0/budyk/releases/tag/v0.8.11
 [0.8.10]: https://github.com/click0/budyk/releases/tag/v0.8.10
 [0.8.9]: https://github.com/click0/budyk/releases/tag/v0.8.9
