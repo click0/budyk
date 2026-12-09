@@ -213,12 +213,13 @@ CI builds it on every push and keeps it as the `api-reference` artifact.
 
 ### Cross-compiling for FreeBSD
 
-A Linux host with the clang, lld and llvm of the release's libc++ builds
-the FreeBSD binary, for amd64 or aarch64, against a sysroot of a FreeBSD
-release. For 14.5 that is LLVM 21 (`apt install clang-21 lld-21 llvm-21`;
-on Ubuntu before 26.04 from apt.llvm.org): libc++ supports only the
-Clang of its own release and the one before, so the toolchain takes
-`clang-21` when it is on PATH and refuses an older clang.
+A Linux host with clang, lld and llvm builds the FreeBSD binary, for amd64
+or aarch64, against a sysroot of a FreeBSD release. The toolchain takes
+clang 18 (`apt install clang-18 lld-18 llvm-18`, Ubuntu 24.04's default),
+or clang 21 when there is no 18 (`-DBUDYK_FREEBSD_CLANG_VERSIONS=21` puts
+21 first). The sysroot's libc++ supports only the Clang of its own release
+and the one before: 15.1's libc++ 19 takes 18, but 14.5's libc++ 21 wants
+20 or later, and the configure step warns when the clang is older.
 
 ```sh
 cmake/toolchains/freebsd-sysroot.sh 14.5 aarch64 ~/sysroot-14.5-aarch64
