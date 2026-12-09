@@ -139,17 +139,19 @@ budyk serve (один процес на сервер)
 ### Готові бінарні файли
 
 До кожного [релізу](https://github.com/click0/budyk/releases) додаються
-статичні бінарні файли для Linux amd64, FreeBSD 14.4 / 15.1 amd64 і
+статичні бінарні файли для Linux amd64, FreeBSD 14.5 / 15.1 amd64 і
 FreeBSD aarch64:
 
 ```
 budyk-<версія>-linux-amd64.tar.gz
-budyk-<версія>-freebsd14.4-amd64.tar.gz
+budyk-<версія>-freebsd14.5-amd64.tar.gz
 budyk-<версія>-freebsd15.1-amd64.tar.gz
-budyk-<версія>-freebsd14.4-aarch64.tar.gz
+budyk-<версія>-freebsd14.5-aarch64.tar.gz
 ```
 
-Бінарник, зібраний для 14.4, працює на новіших 14.x і на 15.x.
+Бінарник, зібраний для 14.5, працює на новіших 14.x і на 15.x. До 0.8.10
+включно файли для FreeBSD 14 збирали для 14.4 (`freebsd14.4-*`), підтримка
+якої закінчується 31 грудня 2026 року.
 
 Кожен архів має також варіант `-debug` із налагоджувальними символами та
 файл контрольної суми `.sha256`. Розпакуйте архів і покладіть `budyk` у
@@ -223,16 +225,16 @@ CI будує його на кожен push і зберігає як артеф�
 бінарник для FreeBSD, amd64 або aarch64, на sysroot з релізу FreeBSD:
 
 ```sh
-cmake/toolchains/freebsd-sysroot.sh 14.4 aarch64 ~/sysroot-14.4-aarch64
+cmake/toolchains/freebsd-sysroot.sh 14.5 aarch64 ~/sysroot-14.5-aarch64
 cmake -B build-freebsd --toolchain cmake/toolchains/freebsd-aarch64.cmake \
-      -DFREEBSD_SYSROOT=$HOME/sysroot-14.4-aarch64
+      -DFREEBSD_SYSROOT=$HOME/sysroot-14.5-aarch64
 cmake --build build-freebsd -j
 ```
 
 Скрипт завантажує `base.txz` релізу, перевірений за `MANIFEST` релізу, і
 кладе в його `usr/local` статичні libyaml, Lua і Argon2 з
 budyk-static-deps, перевірені за SHA-256, який закріплює
-`cmake/static-deps.sh`. Бінарник, зібраний для 14.4, працює на новіших
+`cmake/static-deps.sh`. Бінарник, зібраний для 14.5, працює на новіших
 14.x і на 15.x.
 Тести збираються, але запускаються лише на FreeBSD; CI запускає
 smoke-скрипти з крос-зібраним бінарником amd64 на FreeBSD 15.1.
@@ -248,7 +250,7 @@ smoke-скрипти з крос-зібраним бінарником amd64 н�
   `budyk_config`, `budyk_user`, `budyk_group` і `budyk_args` (додаткові
   параметри для `budyk serve`, наприклад `--enable-exec`); журнал budyk
   іде в syslog (`/var/log/messages`). `addons/freebsd/test-port.sh`
-  збирає, встановлює і запускає його повністю, як CI на 14.4 і 15.1.
+  збирає, встановлює і запускає його повністю, як CI на 14.5 і 15.1.
 - **Linux:** пакети вище встановлюють захищений systemd-юніт; для
   бінарного файлу, встановленого вручну, він лежить у
   [`addons/linux/budyk.service`](addons/linux/budyk.service). Юніт
@@ -770,9 +772,9 @@ alert channel(s)» лічить лише канали, які можуть на�
 
 ## Платформи
 
-- **FreeBSD 14.4, 15.1:** основна платформа, збирається і тестується в CI.
+- **FreeBSD 14.5, 15.1:** основна платформа, збирається і тестується в CI.
 - **FreeBSD aarch64:** крос-компілюється; перед публікацією релізний
-  бінарник проходить smoke-скрипти в емульованій arm64 FreeBSD 14.4.
+  бінарник проходить smoke-скрипти в емульованій arm64 FreeBSD 14.5.
 - **Linux:** збирається і тестується в CI на Ubuntu.
 
 Інші версії та системи не тестуються. Для NetBSD і OpenBSD колектора

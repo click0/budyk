@@ -2,9 +2,9 @@
 # cmake/toolchains/freebsd-aarch64.cmake — cross-compile for FreeBSD
 # arm64 (aarch64):
 #
-#   cmake/toolchains/freebsd-sysroot.sh 14.4 aarch64 /opt/freebsd-14.4-aarch64
+#   cmake/toolchains/freebsd-sysroot.sh 14.5 aarch64 /opt/freebsd-14.5-aarch64
 #   cmake -B build-freebsd --toolchain cmake/toolchains/freebsd-aarch64.cmake \
-#         -DFREEBSD_SYSROOT=/opt/freebsd-14.4-aarch64
+#         -DFREEBSD_SYSROOT=/opt/freebsd-14.5-aarch64
 #   cmake --build build-freebsd
 
 set(BUDYK_FREEBSD_ARCH aarch64)

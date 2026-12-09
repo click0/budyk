@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # The FreeBSD port in addons/freebsd/, end to end, on a FreeBSD host (CI
-# runs it on 14.4 and 15.1): built by the ports framework from this tree,
+# runs it on 14.5 and 15.1): built by the ports framework from this tree,
 # its plist and the ports QA checked, the package installed, then the
 # service started by its rc.d script. budyk must run as budyk, answer on
 # 127.0.0.1:8080, log to syslog, have loaded the rules the package put

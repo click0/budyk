@@ -24,7 +24,7 @@ endif()
 # try_compile() projects read this file again, without the cache.
 list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES FREEBSD_SYSROOT)
 
-# __FreeBSD_version 1404000 is 14.4; clang takes __FreeBSD__ from the triple.
+# __FreeBSD_version 1405000 is 14.5; clang takes __FreeBSD__ from the triple.
 file(STRINGS "${FREEBSD_SYSROOT}/usr/include/sys/param.h" _budyk_fbsd_version
      REGEX "^#define[ \t]+__FreeBSD_version[ \t]+[0-9]+")
 string(REGEX MATCH "[0-9]+$" _budyk_fbsd_version "${_budyk_fbsd_version}")

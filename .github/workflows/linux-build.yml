@@ -133,10 +133,10 @@ jobs:
           retention-days: 7
 
   # Cross-compiled for FreeBSD with clang and lld (cmake/toolchains/),
-  # against the sysroot of 14.4, the oldest supported 14.x: the static
+  # against the sysroot of 14.5, the oldest supported 14.x: the static
   # release configuration, tests included, for amd64 and aarch64. The
   # FreeBSD workflow runs the amd64 binary on FreeBSD 15.1; the aarch64
-  # binary and unit tests run here, in an emulated arm64 FreeBSD 14.4.
+  # binary and unit tests run here, in an emulated arm64 FreeBSD 14.5.
   freebsd-cross:
     # clang-tidy stays on 24.04 (LLVM 18): ubuntu-latest's (26.04, LLVM 21)
     # adds portability-avoid-pragma-once, which every header here trips, and
@@ -150,7 +150,7 @@ jobs:
         arch: [amd64, aarch64]
     name: FreeBSD cross (${{ matrix.arch }})
     env:
-      FREEBSD_VERSION: '14.4'
+      FREEBSD_VERSION: '14.5'
     steps:
       - uses: actions/checkout@v4
 
@@ -203,7 +203,7 @@ jobs:
         with:
           operating_system: freebsd
           architecture: arm64
-          version: '14.4'
+          version: '14.5'
           shell: sh
           memory: 4G
           cpu_count: 3

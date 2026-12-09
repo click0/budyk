@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The FreeBSD 14 binaries are built for 14.5.** FreeBSD 14.4 reaches
+  its end of life on 31 December 2026, and its `base.txz` then leaves
+  download.freebsd.org: the release's FreeBSD 14 files are
+  `freebsd14.5-amd64` and `freebsd14.5-aarch64` (they were
+  `freebsd14.4-*`), built and tested on 14.5, and run on 14.5 and later
+  14.x, no longer on 14.4. CI's FreeBSD 14 (the cross builds, the
+  virtual machines, the emulated arm64) is 14.5 too, and the static
+  libraries are budyk-static-deps 1.0.1's, built against 14.5. FreeBSD
+  13, which reached its end of life on 30 April 2026, is no longer
+  listed as a gap.
+
 ## [0.8.10] — 2026-12-08
 
 Where the static binaries' libraries come from. FreeBSD's libyaml

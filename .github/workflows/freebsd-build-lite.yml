@@ -27,7 +27,7 @@ jobs:
   lite:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    name: FreeBSD 14.4 lite (build + ctest)
+    name: FreeBSD 14.5 lite (build + ctest)
     steps:
       - uses: actions/checkout@v4
 
@@ -36,7 +36,7 @@ jobs:
         timeout-minutes: 20
         with:
           operating_system: freebsd
-          version: '14.4'
+          version: '14.5'
           shell: sh
           run: |
             set -ex

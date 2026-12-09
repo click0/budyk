@@ -290,16 +290,22 @@ tests/check_static_deps.sh build DEPS    # and check the configure took them
 cmake --build build --target docs        # API reference (Doxygen), any warning fails it
 cmake -B build-asan -DSTATIC_LINK=OFF -DENABLE_SANITIZERS=ON   # as CI: ASan + UBSan
 cmake -B build-tsan -DSTATIC_LINK=OFF -DENABLE_TSAN=ON         # as CI: ThreadSanitizer
-cmake/toolchains/freebsd-sysroot.sh 14.4 amd64 SYSROOT   # then, on Linux:
+cmake/toolchains/freebsd-sysroot.sh 14.5 amd64 SYSROOT   # then, on Linux:
 cmake -B build-fbsd --toolchain cmake/toolchains/freebsd-amd64.cmake -DFREEBSD_SYSROOT=SYSROOT
 ```
 
 CI is `linux-build.yml` (Linux builds, the .deb and .rpm, ASan + UBSan and
 TSan with the smoke scripts, cppcheck, clang-tidy, Doxygen, whitespace,
 Docker, coverage, the FreeBSD cross builds and an emulated arm64 FreeBSD)
-and `freebsd-build.yml` (14.4 and 15.1: the port and the static
+and `freebsd-build.yml` (14.5 and 15.1: the port and the static
 configuration, the smoke scripts, the port installed and started); each
 file's header says what it runs. Everything must be green before a merge.
+The FreeBSD releases there (14.5 and 15.1: CI, the release's files, the
+cross sysroot, budyk-static-deps' targets) are the oldest supported 14.x
+and the supported 15.x: when one nears its end of life (FreeBSD's
+security page lists the dates; 14.5's is 30 June 2027, 15.1's 31 March
+2027), move them all on, budyk-static-deps first, before its `base.txz`
+leaves download.freebsd.org.
 The gates a local build does not show:
 
 - `-DENABLE_WERROR=ON`: `-Wall -Wextra -Wshadow -Wconversion
@@ -470,7 +476,8 @@ The gates a local build does not show:
 
 - The per-entity detail (cores, disks, interfaces, filesystems, top
   processes) is live only: not in the rings, so not in the history.
-- FreeBSD 13 not in CI.
+- FreeBSD 13, among the spec's targets, is neither built nor tested: its
+  last release, 13.5, reached its end of life on 30 April 2026.
 - A 32-bit kernel's device counters (`/proc/net/dev`, diskstats sectors)
   wrap at 2^32: the interval of a wrap reads 0. A wrap cannot be told
   from a counter reset there (a device made again), and counting one as
