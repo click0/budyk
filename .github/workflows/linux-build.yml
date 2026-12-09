@@ -138,12 +138,11 @@ jobs:
   # FreeBSD workflow runs the amd64 binary on FreeBSD 15.1; the aarch64
   # binary and unit tests run here, in an emulated arm64 FreeBSD 14.5.
   freebsd-cross:
-    # The compiler and clang-tidy are the LLVM of the sysroot's libc++
-    # (14.5: 21; apt-install-llvm.sh), which libc++ supports: clang 18 read
-    # 14.5's headers and clang-tidy 18 saw a leak in its unique_ptr. Ubuntu
-    # 26.04 has LLVM 20 to 22. The Linux side's clang-tidy (static-analysis
-    # below) stays on 24.04's LLVM 18 for now: 21 there adds new
-    # clang-analyzer findings (security.ArrayBound, ...), a change of its own.
+    # The compiler is clang 18, the toolchain's first choice (clang 21 when
+    # there is no 18; configure warns that 14.5's libc++ 21 wants Clang 20 or
+    # later). clang-tidy is of the sysroot's libc++ version (14.5: 21):
+    # clang-tidy 18 saw a leak in 14.5's unique_ptr that is not there.
+    # apt-install-llvm.sh installs both; Ubuntu 26.04 has LLVM 17 to 22.
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
@@ -159,7 +158,7 @@ jobs:
       - name: Sysroot (base.txz and budyk-static-deps, both checked)
         run: cmake/toolchains/freebsd-sysroot.sh "$FREEBSD_VERSION" ${{ matrix.arch }} "$RUNNER_TEMP/sysroot"
 
-      - name: LLVM of the sysroot's libc++ (clang, lld, llvm, clang-tidy)
+      - name: LLVM (clang, lld, llvm 18; clang-tidy of the sysroot's libc++)
         run: .github/scripts/apt-install-llvm.sh "$RUNNER_TEMP/sysroot" clang-tidy
 
       - name: Configure and build
@@ -247,7 +246,7 @@ jobs:
             -DSTATIC_LINK=OFF \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           git ls-files 'src/*.cpp' 'src/*.c' | grep -v '/linux/' \
-            | xargs -P "$(nproc)" -n 8 "clang-tidy-$BUDYK_LLVM" -p build-tidy --quiet
+            | xargs -P "$(nproc)" -n 8 "clang-tidy-$BUDYK_LIBCXX_LLVM" -p build-tidy --quiet
 
   # ASan + UBSan: every unit test, plus a smoke test of the running daemon
   # (HTTP, WebSocket, collection loop, SIGHUP/SIGTERM) since main.cpp has

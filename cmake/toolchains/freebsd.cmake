@@ -5,9 +5,10 @@
 #
 # FREEBSD_SYSROOT (-D or the environment) names the sysroot; the FreeBSD
 # version the target triple carries comes from its sys/param.h. The
-# default compilers are clang-N / clang++-N for the sysroot's libc++ N
-# (below), else clang / clang++ (-DCMAKE_C_COMPILER=... for another);
-# llvm-ar and llvm-ranlib are the archivers when they are on PATH.
+# compilers are clang-<v> / clang++-<v> for the first v of
+# BUDYK_FREEBSD_CLANG_VERSIONS on PATH (18, then 21), else clang / clang++
+# (-DCMAKE_C_COMPILER=... for another); llvm-ar-<v> and llvm-ranlib-<v>,
+# or llvm-ar and llvm-ranlib, are the archivers when they are on PATH.
 
 set(CMAKE_SYSTEM_NAME FreeBSD)
 set(CMAKE_SYSTEM_PROCESSOR ${BUDYK_FREEBSD_PROCESSOR})
@@ -36,26 +37,40 @@ set(_budyk_triple
 
 set(CMAKE_SYSROOT "${FREEBSD_SYSROOT}")
 
-# The sysroot's C++ library is FreeBSD's own libc++, built by the base
-# system's clang, and libc++ supports only the Clang of its own release
-# and the one before (14.5's is 21: Ubuntu 24.04's clang 18 compiled it,
-# and clang-tidy 18 misread its unique_ptr). So clang-<major> of the
-# libc++ is the default compiler when it is on PATH, else clang;
-# cmake/platform.cmake refuses one older than libc++ supports.
+# The compilers: clang 18 (Ubuntu 24.04's, budyk's compiler until 0.8.11)
+# first, clang 21 when there is no 18, else plain clang. The sysroot's C++
+# library is FreeBSD's own libc++, which supports only the Clang of its own
+# release and the one before: 15.1's libc++ 19 takes 18, 14.5's libc++ 21
+# wants 20 or later, and cmake/platform.cmake says so when the clang taken
+# is older (clang-tidy 18 misread 14.5's unique_ptr; CI's FreeBSD
+# clang-tidy is the libc++'s version). -DBUDYK_FREEBSD_CLANG_VERSIONS=21
+# takes 21 first.
+set(BUDYK_FREEBSD_CLANG_VERSIONS "18;21" CACHE STRING
+    "clang versions a FreeBSD cross build tries, in order (clang-<v>), before plain clang")
 file(STRINGS "${FREEBSD_SYSROOT}/usr/include/c++/v1/__config" _budyk_libcxx
      REGEX "^#[ \t]*define[ \t]+_LIBCPP_VERSION[ \t]+[0-9]+")
 string(REGEX MATCH "[0-9]+$" _budyk_libcxx "${_budyk_libcxx}")
 if(_budyk_libcxx)
     math(EXPR BUDYK_FREEBSD_LIBCXX_MAJOR "${_budyk_libcxx} / 10000")   # 210108 -> 21
 endif()
+set(_budyk_cc_names "")
+set(_budyk_cxx_names "")
+set(_budyk_ar_names "")
+set(_budyk_ranlib_names "")
+foreach(_budyk_v IN LISTS BUDYK_FREEBSD_CLANG_VERSIONS)
+    list(APPEND _budyk_cc_names clang-${_budyk_v})
+    list(APPEND _budyk_cxx_names clang++-${_budyk_v})
+    list(APPEND _budyk_ar_names llvm-ar-${_budyk_v})
+    list(APPEND _budyk_ranlib_names llvm-ranlib-${_budyk_v})
+endforeach()
+# Each name is looked for on the whole PATH before the next: the order of
+# the list is the order of preference.
 if(NOT CMAKE_C_COMPILER)
-    find_program(_budyk_cc NAMES clang-${BUDYK_FREEBSD_LIBCXX_MAJOR} clang
-                 NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
+    find_program(_budyk_cc NAMES ${_budyk_cc_names} clang NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
     set(CMAKE_C_COMPILER "${_budyk_cc}")
 endif()
 if(NOT CMAKE_CXX_COMPILER)
-    find_program(_budyk_cxx NAMES clang++-${BUDYK_FREEBSD_LIBCXX_MAJOR} clang++
-                 NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
+    find_program(_budyk_cxx NAMES ${_budyk_cxx_names} clang++ NO_CMAKE_FIND_ROOT_PATH NO_CACHE)
     set(CMAKE_CXX_COMPILER "${_budyk_cxx}")
 endif()
 set(CMAKE_C_COMPILER_TARGET "${_budyk_triple}")
@@ -63,8 +78,8 @@ set(CMAKE_CXX_COMPILER_TARGET "${_budyk_triple}")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")
 set(CMAKE_MODULE_LINKER_FLAGS_INIT "-fuse-ld=lld")
-find_program(BUDYK_LLVM_AR NAMES llvm-ar-${BUDYK_FREEBSD_LIBCXX_MAJOR} llvm-ar)
-find_program(BUDYK_LLVM_RANLIB NAMES llvm-ranlib-${BUDYK_FREEBSD_LIBCXX_MAJOR} llvm-ranlib)
+find_program(BUDYK_LLVM_AR NAMES ${_budyk_ar_names} llvm-ar)
+find_program(BUDYK_LLVM_RANLIB NAMES ${_budyk_ranlib_names} llvm-ranlib)
 if(BUDYK_LLVM_AR AND BUDYK_LLVM_RANLIB)
     set(CMAKE_AR "${BUDYK_LLVM_AR}" CACHE FILEPATH "Archiver")
     set(CMAKE_RANLIB "${BUDYK_LLVM_RANLIB}" CACHE FILEPATH "Ranlib")
