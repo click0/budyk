@@ -37,7 +37,8 @@ bool is_websocket_upgrade(const HttpRequest& req);
 /// not take at once is kept and sent as the peer reads (a frame larger
 /// than a fresh socket's buffer was a partial write and a drop: a
 /// dashboard's first frame on a host with hundreds of interfaces, on
-/// every reconnect). A client is evicted, and its fd closed, when:
+/// every reconnect); a client's socket holds two ticks' alerts frames
+/// (size_send_buffer()). A client is evicted, and its fd closed, when:
 ///   - it is more than kMaxBacklog behind when a frame is to be queued
 ///     (the peer has not read for a long time, or the connection is
 ///     half-open): the frame itself may take it past that;
@@ -60,6 +61,20 @@ public:
     /// the collector tick for as long as it sent; the rest waits in the
     /// socket, where TCP holds the sender back.
     static constexpr size_t kServiceReadBudget = 4096;
+    /// The send buffer a client's socket gets on the upgrade
+    /// (size_send_buffer()): two ticks' alerts frames. The hub writes to
+    /// a client once a tick, so a tick sends what the socket takes then;
+    /// FreeBSD's buffer stays at its 32 KiB for a peer with a small
+    /// window (its autosizing grows it only for one whose window is near
+    /// as large), and under a tick's 256 KiB alerts frame a client that
+    /// read every byte it was sent fell kMaxBacklog behind within six
+    /// ticks and was dropped.
+    static constexpr int kSendBuffer = 512 * 1024;
+
+    /// Give a client's socket a send buffer of at least kSendBuffer, as
+    /// far as the system allows; one already that large is left as it
+    /// is. Called on the upgrade, before add().
+    static void size_send_buffer(int fd);
 
     /// After a successful handshake, register the fd. The hub now owns
     /// the fd — it is switched to non-blocking, and close() / close_all()
@@ -119,7 +134,13 @@ private:
         uint64_t    skip;       ///< payload bytes of a data frame still to discard
         std::string session;    ///< the token it was let in with ("" with auth off)
         std::string outbuf;     ///< frames' bytes the socket has not taken yet
+        const char* why = nullptr;  ///< why it is to be dropped, when not by its own close
+        int         err = 0;        ///< the errno with `why`, or 0
     };
+    /// Log why `c` is dropped (`c->why`: behind, the socket failed, not a
+    /// WebSocket frame); a close of its own (a connection reset by the
+    /// peer too) and an ended session are not logged.
+    static void log_drop(const Client& c);
 
     /// Parse and act on the frames in c->inbuf. Returns false when the
     /// client must be dropped (close frame, or not a WebSocket frame).

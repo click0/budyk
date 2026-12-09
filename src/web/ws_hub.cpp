@@ -14,6 +14,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -117,6 +118,21 @@ bool is_websocket_upgrade(const HttpRequest& req) {
 WebSocketHub::WebSocketHub() = default;
 WebSocketHub::~WebSocketHub() { close_all(); }
 
+void WebSocketHub::log_drop(const Client& c) {
+    if (c.why == nullptr) return;                    // its own close, an ended session
+    // A peer that went away is its own close too: a page closed while
+    // frames were still coming resets the connection (ECONNRESET, or
+    // EPIPE at the next send), each time a tab is closed on a busy host.
+    if (c.err == ECONNRESET || c.err == EPIPE) return;
+    if (c.err != 0) {
+        std::fprintf(stderr, "budyk serve: dropped a WebSocket client: %s: %s (%zu bytes unsent)\n",
+                     c.why, std::strerror(c.err), c.outbuf.size());
+    } else {
+        std::fprintf(stderr, "budyk serve: dropped a WebSocket client: %s (%zu bytes unsent)\n",
+                     c.why, c.outbuf.size());
+    }
+}
+
 void WebSocketHub::add(int fd, std::string session) {
     // Non-blocking from here on: broadcast() and service() must never
     // wait on a client. (The handshake was sent before add().)
@@ -141,6 +157,17 @@ void WebSocketHub::add(int fd, std::string session,
         ::close(fd);
         clients_.pop_back();
     }
+}
+
+void WebSocketHub::size_send_buffer(int fd) {
+    int       have = 0;
+    socklen_t len  = sizeof(have);
+    if (::getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &have, &len) == 0 && have >= kSendBuffer) return;
+    // Best effort: past the system's cap FreeBSD refuses it (ENOBUFS,
+    // kern.ipc.maxsockbuf) and Linux cuts it to the cap
+    // (net.core.wmem_max); either way the client is served as before.
+    const int want = kSendBuffer;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &want, sizeof(want));
 }
 
 size_t WebSocketHub::flush_owed(int fd, int timeout_ms, size_t min_rate) {
@@ -229,7 +256,7 @@ size_t WebSocketHub::drop_sessions(const std::function<bool(const std::string&)>
 bool WebSocketHub::flush_out(Client* c) {
     while (!c->outbuf.empty()) {
         const ssize_t n = send_some(c->fd, c->outbuf.data(), c->outbuf.size());
-        if (n < 0) return false;
+        if (n < 0) { c->why = "the socket failed"; c->err = errno; return false; }
         if (n == 0) break;                           // no room now: next time
         c->outbuf.erase(0, static_cast<size_t>(n));
     }
@@ -242,11 +269,11 @@ bool WebSocketHub::queue_out(Client* c, const std::string& frame) {
     // reading. Counted after it, one frame over kMaxBacklog alone (256
     // alerts of long messages escaped, 6 MiB) dropped every remote
     // dashboard, though each read all it was sent.
-    if (c->outbuf.size() > kMaxBacklog) return false;
+    if (c->outbuf.size() > kMaxBacklog) { c->why = "it fell more than 1 MiB behind"; return false; }
     size_t sent = 0;
     if (c->outbuf.empty()) {                         // in order: nothing owed first
         const ssize_t n = send_some(c->fd, frame.data(), frame.size());
-        if (n < 0) return false;
+        if (n < 0) { c->why = "the socket failed"; c->err = errno; return false; }
         sent = static_cast<size_t>(n);
     }
     if (sent < frame.size()) c->outbuf.append(frame, sent, std::string::npos);
@@ -259,6 +286,7 @@ void WebSocketHub::broadcast(const std::string& payload) {
     auto it = clients_.begin();
     while (it != clients_.end()) {
         if (!queue_out(&*it, frame)) {
+            log_drop(*it);
             ::close(it->fd);
             it = clients_.erase(it);
         } else {
@@ -289,8 +317,11 @@ bool WebSocketHub::consume_frames(Client* c) {
         // RSV bits must be zero, client frames must be masked (§5.1),
         // and the opcode must be one RFC 6455 defines. Anything else is
         // not a WebSocket peer.
-        if ((b0 & 0x70) != 0 || !masked) return false;
-        if (opcode > 0x2 && (opcode < 0x8 || opcode > 0xA)) return false;
+        if (((b0 & 0x70) != 0 || !masked) ||
+            (opcode > 0x2 && (opcode < 0x8 || opcode > 0xA))) {
+            c->why = "it sent a frame RFC 6455 does not allow";
+            return false;
+        }
 
         if (len == 126)      hdr += 2;
         else if (len == 127) hdr += 8;
@@ -310,7 +341,10 @@ bool WebSocketHub::consume_frames(Client* c) {
 
         if (opcode >= 0x8) {
             // Control frame: at most 125 bytes, never fragmented (§5.5).
-            if (len > 125 || (b0 & 0x80) == 0) return false;
+            if (len > 125 || (b0 & 0x80) == 0) {
+                c->why = "it sent a control frame RFC 6455 does not allow";
+                return false;
+            }
             if (b.size() < hdr + len) return true;
             std::string payload(b, hdr, static_cast<size_t>(len));
             for (size_t i = 0; i < payload.size(); ++i) {
@@ -362,7 +396,9 @@ size_t WebSocketHub::service() {
             if (n > 0) {
                 budget -= static_cast<size_t>(n);
                 it->inbuf.append(tmp, static_cast<size_t>(n));
-                if (!consume_frames(&*it) || it->inbuf.size() > kMaxInbuf) {
+                if (!consume_frames(&*it)) { keep = false; break; }
+                if (it->inbuf.size() > kMaxInbuf) {
+                    it->why = "it sent over 1 KiB that is not a WebSocket frame";
                     keep = false;
                     break;
                 }
@@ -370,12 +406,17 @@ size_t WebSocketHub::service() {
             }
             if (n == 0) { keep = false; break; }            // peer closed
             if (errno == EINTR) continue;
-            if (errno != EAGAIN && errno != EWOULDBLOCK) keep = false;   // reset etc.
+            if (errno != EAGAIN && errno != EWOULDBLOCK) {               // reset etc.
+                it->why = "the socket failed";
+                it->err = errno;
+                keep = false;
+            }
             break;
         }
         if (keep) {
             ++it;
         } else {
+            log_drop(*it);
             ::close(it->fd);
             it = clients_.erase(it);
             ++dropped;

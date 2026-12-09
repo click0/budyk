@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A dropped WebSocket client is logged, and why**: it fell more than
+  1 MiB behind, its socket failed (with the error), or it sent what
+  RFC 6455 does not allow. A dashboard used to vanish without a word in
+  the log. Its own close (a connection the page reset as it closed
+  too) and an ended session are not logged.
+
+### Fixed
+
+- **A dashboard on FreeBSD is no longer dropped under an alerts flood
+  that it reads.** The hub writes to a WebSocket client once a tick,
+  and a tick sends what the socket's send buffer takes then. FreeBSD's
+  starts at 32 KiB and its autosizing grows it only for a peer whose
+  window is nearly as large, so for a reader with a small window a
+  tick's alerts frame (up to 256 KiB) went out 32 KiB a tick: the
+  client fell further behind each tick, even reading every byte it was
+  sent, and was dropped at 1 MiB within six ticks (FreeBSD 14.5 in CI,
+  whenever the reader was not on a CPU as the hub wrote). A client's
+  socket now gets a send buffer of 512 KiB on the upgrade, two ticks'
+  alerts frames, as far as the system allows (`kern.ipc.maxsockbuf`,
+  Linux's `net.core.wmem_max`); one already larger is left as it is.
+
 ## [0.8.11] — 2026-12-09
 
 FreeBSD 14.5. FreeBSD 14.4 reaches its end of life on 31 December 2026,

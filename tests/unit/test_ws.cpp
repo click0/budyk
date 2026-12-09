@@ -20,6 +20,36 @@
 
 using namespace budyk;
 
+// stderr into a temporary file while a block runs, to see the log lines
+// the hub writes (fprintf to stderr).
+struct StderrCapture {
+    int   saved = -1;
+    FILE* file  = nullptr;
+    StderrCapture() {
+        std::fflush(stderr);
+        file = std::tmpfile();
+        assert(file != nullptr);
+        saved = ::fcntl(2, F_DUPFD_CLOEXEC, 0);
+        assert(saved >= 0);
+        assert(::dup2(::fileno(file), 2) == 2);
+    }
+    std::string done() {
+        std::fflush(stderr);
+        assert(::dup2(saved, 2) == 2);
+        ::close(saved);
+        std::string text;
+        std::rewind(file);
+        char   buf[512];
+        size_t n;
+        do {
+            n = std::fread(buf, 1, sizeof(buf), file);
+            text.append(buf, n);
+        } while (n == sizeof(buf));
+        std::fclose(file);
+        return text;
+    }
+};
+
 static std::string hex(const std::string& bin) {
     static const char* d = "0123456789abcdef";
     std::string out;
@@ -300,14 +330,20 @@ int main() {
         const std::string payload(1024, 'p');
         int frames = 0;
         const auto t0 = std::chrono::steady_clock::now();
+        StderrCapture log;
         while (hub.size() == 2 && frames < 10000) {
             hub.broadcast(payload);
             ++frames;
             drain(fast_peer);                       // the fast client keeps up
         }
+        const std::string logged = log.done();
         const double secs = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - t0).count();
         assert(hub.size() == 1);                    // slow one gone, fast one kept
+        // The drop is logged, and why: a dashboard that vanished used to
+        // leave nothing to tell an operator (or CI) what happened.
+        assert(logged.find("budyk serve: dropped a WebSocket client: "
+                           "it fell more than 1 MiB behind") != std::string::npos);
         assert(frames < 10000);
         // Dropped once more than kMaxBacklog was owed, not at the first
         // full buffer (16 KiB: 16 frames); the slow peer never read.
@@ -382,6 +418,57 @@ int main() {
         hub.broadcast("after");                     // nothing owed: straight out
         assert(drain(a_peer) == ws_text_frame("after"));
         ::close(a_peer);
+    }
+
+    // 10d. size_send_buffer() gives a client's socket room for a tick's
+    //      frames. The hub writes once a tick, and FreeBSD's TCP buffer
+    //      stayed at 32 KiB for a reader with a small window: under a
+    //      256 KiB alerts frame a tick, a client that read every byte it
+    //      was sent fell 1 MiB behind within six ticks and was dropped.
+    {
+        int a, a_peer;
+        pair(&a, &a_peer);
+        const int small = 8 * 1024;
+        assert(::setsockopt(a, SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)) == 0);
+        auto sndbuf = [a]() {
+            int v = 0;
+            socklen_t len = sizeof(v);
+            assert(::getsockopt(a, SOL_SOCKET, SO_SNDBUF, &v, &len) == 0);
+            return v;
+        };
+        const int before = sndbuf();
+        WebSocketHub::size_send_buffer(a);
+        const int after = sndbuf();
+        assert(after > before);
+        // A tick's alerts frame, at least (Linux's default cap,
+        // net.core.wmem_max, is 208 KiB, doubled: under kSendBuffer).
+        assert(after >= 256 * 1024);
+        WebSocketHub::size_send_buffer(a);          // large enough: left as it is
+        assert(sndbuf() == after);
+        ::close(a);
+        ::close(a_peer);
+    }
+
+    // 10e. A peer that went away is dropped without a word in the log: a
+    //      page closed while frames were still coming resets the
+    //      connection (ECONNRESET, EPIPE at the next send), and every tab
+    //      closed on a busy host logged "the socket failed".
+    {
+        WebSocketHub hub;
+        int a, a_peer, b, b_peer;
+        pair(&a, &a_peer);
+        pair(&b, &b_peer);
+        hub.add(a);
+        hub.add(b);
+        hub.broadcast("unread");                    // left in both peers' buffers
+        ::close(a_peer);                            // closed with it unread
+        ::close(b_peer);
+        StderrCapture log;
+        hub.broadcast("next");                      // EPIPE, or ECONNRESET
+        hub.service();
+        const std::string logged = log.done();
+        assert(hub.size() == 0);
+        assert(logged.empty());
     }
 
     // 12. service() reads at most kServiceReadBudget from a client per
