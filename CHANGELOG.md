@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the log. Its own close (a connection the page reset as it closed
   too) and an ended session are not logged.
 
+### Changed
+
+- **The FreeBSD cross builds' compiler is clang 18 again, clang 21 only
+  where there is no 18.** The toolchain file tries
+  `BUDYK_FREEBSD_CLANG_VERSIONS` in order (`18;21`), then plain clang;
+  0.8.11's aarch64 binary was built with clang 21, the next ones with 18.
+  14.5's libc++ 21 supports Clang 20 and later, so a configure with clang
+  18 against it says so in a warning (it was an error), and
+  `-DBUDYK_FREEBSD_CLANG_VERSIONS=21` builds with 21. 15.1's libc++ 19
+  takes 18 without a word. CI installs clang 18 for the cross builds,
+  and the FreeBSD side's clang-tidy stays of the libc++'s version (21):
+  clang-tidy 18 saw a leak in 14.5's `unique_ptr` that is not there.
+
 ### Fixed
 
 - **A dashboard on FreeBSD is no longer dropped under an alerts flood

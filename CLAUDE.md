@@ -252,8 +252,9 @@ addons/            — FreeBSD port + rc.d (files/budyk.in; test-port.sh builds,
                      and .rpm (addons/linux/mkpkg.sh, test-packages.sh)
 cmake/toolchains/  — cross-compiling for FreeBSD on Linux: freebsd-sysroot.sh
                      (base.txz + budyk-static-deps, checked), freebsd-{amd64,aarch64}.cmake
-                     (clang-N for the sysroot's libc++ N; cmake/platform.cmake
-                     refuses a clang older than libc++ supports)
+                     (clang 18 first, 21 when there is no 18:
+                     BUDYK_FREEBSD_CLANG_VERSIONS; cmake/platform.cmake warns
+                     when the sysroot's libc++ does not support the clang)
 cmake/static-deps.sh — the budyk-static-deps archive of a target, SHA-256 pinned
 cmake/docs.cmake   — the `docs` target: Doxygen over the headers in src/
 cmake/libyaml.cmake — libyaml from its pinned source, for a static build
@@ -300,8 +301,8 @@ tests/check_static_deps.sh build DEPS    # and check the configure took them
 cmake --build build --target docs        # API reference (Doxygen), any warning fails it
 cmake -B build-asan -DSTATIC_LINK=OFF -DENABLE_SANITIZERS=ON   # as CI: ASan + UBSan
 cmake -B build-tsan -DSTATIC_LINK=OFF -DENABLE_TSAN=ON         # as CI: ThreadSanitizer
-cmake/toolchains/freebsd-sysroot.sh 14.5 amd64 SYSROOT   # then, on Linux, with clang-21
-                                         # (14.5's libc++; .github/scripts/apt-install-llvm.sh):
+cmake/toolchains/freebsd-sysroot.sh 14.5 amd64 SYSROOT   # then, on Linux, with clang-18
+                                         # (or 21; .github/scripts/apt-install-llvm.sh):
 cmake -B build-fbsd --toolchain cmake/toolchains/freebsd-amd64.cmake -DFREEBSD_SYSROOT=SYSROOT
 ```
 
