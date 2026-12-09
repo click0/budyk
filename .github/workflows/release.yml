@@ -408,7 +408,7 @@ jobs:
               -DCMAKE_BUILD_TYPE="$type"
             cmake --build "build-$type" -j"$(nproc)"
           done
-          llvm-strip build-Release/src/budyk
+          "llvm-strip-$BUDYK_LLVM" build-Release/src/budyk
           for b in build-Release/src/budyk build-RelWithDebInfo/src/budyk; do
             file "$b"
             file "$b" | grep "ARM aarch64" | grep "statically linked" \

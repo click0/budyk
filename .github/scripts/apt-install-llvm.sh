@@ -11,8 +11,10 @@
 # Installs clang-N, lld-N, llvm-N and each TOOL-N (clang-tidy, ...) with
 # apt-install.sh, N being the libc++ major of SYSROOT (FreeBSD 14.5: 21;
 # Ubuntu 26.04 has 20 to 22), prints it, and in a GitHub job puts
-# BUDYK_LLVM=N in its environment for the steps after. The toolchain
-# file takes clang-N by itself.
+# BUDYK_LLVM=N in its environment and /usr/lib/llvm-N/bin first on its
+# PATH for the steps after (the versioned packages have no plain
+# llvm-strip, llvm-ar, ...). The toolchain file takes clang-N and
+# llvm-ar-N by itself.
 set -eu
 SYSROOT=${1:?usage: apt-install-llvm.sh SYSROOT [TOOL...]}
 shift
@@ -27,3 +29,4 @@ echo "FreeBSD sysroot's libc++ $v: LLVM $n ($pkgs)"
 "$(dirname "$0")/apt-install.sh" $pkgs
 clang-$n --version | head -1
 [ -z "${GITHUB_ENV:-}" ] || echo "BUDYK_LLVM=$n" >> "$GITHUB_ENV"
+[ -z "${GITHUB_PATH:-}" ] || echo "/usr/lib/llvm-$n/bin" >> "$GITHUB_PATH"
