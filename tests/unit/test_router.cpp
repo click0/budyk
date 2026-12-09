@@ -693,24 +693,35 @@ int main() {
         assert(took < std::chrono::seconds(1));
         assert(w.ws.size() == 1 && w.wakes == 1);  // in the hub, the frame owed
         assert(::fcntl(sp[0], F_GETFD) != -1);     // the hub owns the socket
+        // Its send buffer holds a tick's frames (size_send_buffer()): the
+        // hub writes once a tick, and FreeBSD's 32 KiB took a fraction of
+        // a tick's 256 KiB alerts frame.
+        int sndbuf = 0;
+        socklen_t sndbuf_len = sizeof(sndbuf);
+        assert(::getsockopt(sp[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, &sndbuf_len) == 0);
+        assert(sndbuf >= 256 * 1024);
         char head[64];
         const ssize_t n = ::read(sp[1], head, sizeof(head));
         assert(n >= 12 && std::memcmp(head, "HTTP/1.1 101", 12) == 0);
-        // Behind by more than kMaxBacklog once a megabyte more is owed:
-        // dropped at the next frame, the socket closed.
-        w.ws.broadcast(std::string(WebSocketHub::kMaxBacklog, 'x'));
-        assert(w.ws.size() == 1);
-        w.ws.broadcast("next");
-        assert(w.ws.size() == 0);
+        // Behind by more than kMaxBacklog: dropped at a next frame, the
+        // socket closed. The socket takes what its buffer holds first, so
+        // after a frame or two of kMaxBacklog, never at the first.
+        int frames = 0;
+        while (w.ws.size() == 1 && frames < 8) {
+            w.ws.broadcast(std::string(WebSocketHub::kMaxBacklog, 'x'));
+            ++frames;
+        }
+        assert(w.ws.size() == 0 && frames >= 2);
         assert(::fcntl(sp[0], F_GETFD) == -1 && errno == EBADF);
         ::close(sp[1]);
 
         r = w.handler(upgrade());
         assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0);
-        // A small socket buffer, and a peer that starts reading 100 ms
-        // after the connect: the frame cannot go out in one write, so
-        // the hijack has to wait for the socket (within 500 ms plus the
-        // frame at 4 MiB/s), or the rest would wait for the ticks.
+        // A peer that starts reading 100 ms after the connect gets the
+        // frame from the hijack itself, no service(): the hijack waits
+        // for the socket (within 500 ms plus the frame at 4 MiB/s) for
+        // what its buffer did not take at once (flush_owed(), test_ws),
+        // or the rest would wait for the ticks.
         const int small = 8192;
         ::setsockopt(sp[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
         ::setsockopt(sp[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));

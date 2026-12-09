@@ -190,6 +190,14 @@ There is no event-loop library (no libuv, kqueue or epoll). The daemon is:
   honours close frames and drops clients that hung up; with auth on,
   `drop_sessions()` then closes (1008) every client whose session ended
   (logout, expiry). A vanished client releases L3 on the next tick.
+  The hub writes to a client once a tick, so its socket gets a send
+  buffer of two ticks' alerts frames on the upgrade
+  (`WebSocketHub::size_send_buffer()`, `kSendBuffer`, 512 KiB): FreeBSD's
+  32 KiB, which its autosizing leaves for a peer with a small window,
+  took a fraction of a tick's 256 KiB, and a client that read all it
+  was sent fell behind until it was dropped. A client dropped for
+  anything but its own close or an ended session is logged with why
+  (`log_drop()`).
 - **Worker threads** (`src/rules/worker.*`): one for alerts, one for
   `exec()`. Bounded FIFO of 256 jobs, started on first use, cancelled on
   shutdown after a grace period. Both survive a SIGHUP rules reload.

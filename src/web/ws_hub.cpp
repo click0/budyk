@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <cstring>
 #include <utility>
 
 namespace budyk {
@@ -154,6 +153,17 @@ void WebSocketHub::add(int fd, std::string session,
         ::close(fd);
         clients_.pop_back();
     }
+}
+
+void WebSocketHub::size_send_buffer(int fd) {
+    int       have = 0;
+    socklen_t len  = sizeof(have);
+    if (::getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &have, &len) == 0 && have >= kSendBuffer) return;
+    // Best effort: past the system's cap FreeBSD refuses it (ENOBUFS,
+    // kern.ipc.maxsockbuf) and Linux cuts it to the cap
+    // (net.core.wmem_max); either way the client is served as before.
+    const int want = kSendBuffer;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &want, sizeof(want));
 }
 
 size_t WebSocketHub::flush_owed(int fd, int timeout_ms, size_t min_rate) {

@@ -583,6 +583,8 @@ HttpHandler make_router(const RouterDeps& d) {
                     ::close(fd);
                     return;
                 }
+                // Room for a tick's frames: the hub writes once a tick.
+                budyk::WebSocketHub::size_send_buffer(fd);
                 ws.add(fd, session, [&hot, &hot_mtx]() {
                     std::vector<budyk::Sample> snap;
                     {

@@ -420,6 +420,35 @@ int main() {
         ::close(a_peer);
     }
 
+    // 10d. size_send_buffer() gives a client's socket room for a tick's
+    //      frames. The hub writes once a tick, and FreeBSD's TCP buffer
+    //      stayed at 32 KiB for a reader with a small window: under a
+    //      256 KiB alerts frame a tick, a client that read every byte it
+    //      was sent fell 1 MiB behind within six ticks and was dropped.
+    {
+        int a, a_peer;
+        pair(&a, &a_peer);
+        const int small = 8 * 1024;
+        assert(::setsockopt(a, SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)) == 0);
+        auto sndbuf = [a]() {
+            int v = 0;
+            socklen_t len = sizeof(v);
+            assert(::getsockopt(a, SOL_SOCKET, SO_SNDBUF, &v, &len) == 0);
+            return v;
+        };
+        const int before = sndbuf();
+        WebSocketHub::size_send_buffer(a);
+        const int after = sndbuf();
+        assert(after > before);
+        // A tick's alerts frame, at least (Linux's default cap,
+        // net.core.wmem_max, is 208 KiB, doubled: under kSendBuffer).
+        assert(after >= 256 * 1024);
+        WebSocketHub::size_send_buffer(a);          // large enough: left as it is
+        assert(sndbuf() == after);
+        ::close(a);
+        ::close(a_peer);
+    }
+
     // 12. service() reads at most kServiceReadBudget from a client per
     //     call: one that kept sending (a data frame of any length, which
     //     the hub discards as it arrives) held the collector tick for as
