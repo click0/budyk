@@ -46,21 +46,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        freebsd-version: ['14.4', '15.1']
+        freebsd-version: ['14.5', '15.1']
     name: FreeBSD ${{ matrix.freebsd-version }} full
     steps:
       - uses: actions/checkout@v4
 
       # The amd64 binary cross-compiled on this Linux host against the
-      # sysroot of 14.4, the oldest supported 14.x (cmake/toolchains/), for
+      # sysroot of 14.5, the oldest supported 14.x (cmake/toolchains/), for
       # the smoke scripts on 15.1 below: what an upgraded host runs. The
       # sysroot and the build tree stay out of the directory the VM gets.
       - name: Cross-compile for FreeBSD amd64 on the Linux host
         if: matrix.freebsd-version == '15.1'
         run: |
           set -ex
-          .github/scripts/apt-install.sh clang lld llvm
-          cmake/toolchains/freebsd-sysroot.sh 14.4 amd64 "$RUNNER_TEMP/sysroot"
+          cmake/toolchains/freebsd-sysroot.sh 14.5 amd64 "$RUNNER_TEMP/sysroot"
+          # The LLVM of the sysroot's libc++ (14.5: 21), which it supports.
+          .github/scripts/apt-install-llvm.sh "$RUNNER_TEMP/sysroot"
           cmake -B "$RUNNER_TEMP/build-cross" \
             --toolchain cmake/toolchains/freebsd-amd64.cmake \
             -DFREEBSD_SYSROOT="$RUNNER_TEMP/sysroot" \
@@ -153,7 +154,7 @@ jobs:
             echo "::endgroup::"
 
             if [ -e budyk-cross ]; then
-              echo "::group::Smoke tests (the binary cross-compiled on Linux for 14.4)"
+              echo "::group::Smoke tests (the binary cross-compiled on Linux for 14.5)"
               file budyk-cross
               ./budyk-cross version
               tests/smoke/serve.sh ./budyk-cross

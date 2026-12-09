@@ -1,7 +1,7 @@
 name: Release binaries
 
-# Builds release tarballs for Linux (x86_64), FreeBSD amd64 (14.4, 15.1) and
-# FreeBSD aarch64 (14.4, cross-compiled), and publishes them as a release:
+# Builds release tarballs for Linux (x86_64), FreeBSD amd64 (14.5, 15.1) and
+# FreeBSD aarch64 (14.5, cross-compiled), and publishes them as a release:
 #
 #   * Run workflow on main with `tag` vX.Y.Z (the usual way after 0.8.9:
 #     the session starts it through the API once the release PR is merged,
@@ -243,7 +243,7 @@ jobs:
           retention-days: 14
 
   # ----------------------------------------------------------------------
-  # 3. FreeBSD amd64 matrix (14.4 / 15.1, the oldest supported release
+  # 3. FreeBSD amd64 matrix (14.5 / 15.1, the oldest supported release
   #    of each branch) — Release + RelWithDebInfo.
   #    Both variants built inside the same VM run to avoid paying the
   #    cross-platform-actions boot cost twice.
@@ -255,7 +255,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        freebsd-version: ['14.4', '15.1']
+        freebsd-version: ['14.5', '15.1']
     name: FreeBSD ${{ matrix.freebsd-version }} amd64
     steps:
       - uses: actions/checkout@v4
@@ -370,31 +370,31 @@ jobs:
 
   # ----------------------------------------------------------------------
   # 4. FreeBSD aarch64 — Release + RelWithDebInfo, cross-compiled on this
-  #    Linux host against the 14.4 sysroot (cmake/toolchains/), then run
-  #    in an arm64 FreeBSD 14.4 VM (emulated): `budyk version` and the
+  #    Linux host against the 14.5 sysroot (cmake/toolchains/), then run
+  #    in an arm64 FreeBSD 14.5 VM (emulated): `budyk version` and the
   #    smoke scripts, with the release binary.
   # ----------------------------------------------------------------------
   freebsd-aarch64:
     needs: meta
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    name: FreeBSD 14.4 aarch64
+    name: FreeBSD 14.5 aarch64
     env:
-      FBSD: '14.4'
+      FBSD: '14.5'
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      - name: Install toolchain
-        run: |
-          set -ex
-          .github/scripts/apt-install.sh clang lld llvm
-          clang --version | head -1
-
       - name: Sysroot (base.txz and budyk-static-deps, both checked)
         run: cmake/toolchains/freebsd-sysroot.sh "$FBSD" aarch64 "$RUNNER_TEMP/sysroot"
+
+      # The LLVM of the sysroot's libc++ (14.5: 21), which it supports: the
+      # toolchain file takes its clang (cmake/platform.cmake refuses an
+      # older one).
+      - name: LLVM of the sysroot's libc++ (clang, lld, llvm)
+        run: .github/scripts/apt-install-llvm.sh "$RUNNER_TEMP/sysroot"
 
       - name: Build Release (stripped) and RelWithDebInfo (debug symbols kept)
         run: |
@@ -408,7 +408,7 @@ jobs:
               -DCMAKE_BUILD_TYPE="$type"
             cmake --build "build-$type" -j"$(nproc)"
           done
-          llvm-strip build-Release/src/budyk
+          "llvm-strip-$BUDYK_LLVM" build-Release/src/budyk
           for b in build-Release/src/budyk build-RelWithDebInfo/src/budyk; do
             file "$b"
             file "$b" | grep "ARM aarch64" | grep "statically linked" \
@@ -451,7 +451,7 @@ jobs:
         with:
           operating_system: freebsd
           architecture: arm64
-          version: '14.4'
+          version: '14.5'
           shell: sh
           memory: 4G
           cpu_count: 3
@@ -472,12 +472,12 @@ jobs:
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: budyk-freebsd-14.4-aarch64
+          name: budyk-freebsd-14.5-aarch64
           path: |
-            budyk-*-freebsd14.4-aarch64.tar.gz
-            budyk-*-freebsd14.4-aarch64.tar.gz.sha256
-            budyk-*-freebsd14.4-aarch64-debug.tar.gz
-            budyk-*-freebsd14.4-aarch64-debug.tar.gz.sha256
+            budyk-*-freebsd14.5-aarch64.tar.gz
+            budyk-*-freebsd14.5-aarch64.tar.gz.sha256
+            budyk-*-freebsd14.5-aarch64-debug.tar.gz
+            budyk-*-freebsd14.5-aarch64-debug.tar.gz.sha256
           if-no-files-found: error
           retention-days: 14
 
