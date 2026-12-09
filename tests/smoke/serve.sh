@@ -560,7 +560,7 @@ i=0
 until curl -s -o /dev/null "http://127.0.0.1:$PORT/api/health"; do
     i=$((i + 1)); [ "$i" -lt 100 ] || break; sleep 0.1
 done
-python3 - "$PORT" > "$DIR/flood.out" 2>&1 <<'EOF' || { echo "FAIL: $(cat "$DIR/flood.out")"; echo "--- the flood daemon's log ---"; tail -n 20 "$DIR/flood.log"; fail=1; }
+python3 - "$PORT" > "$DIR/flood.out" 2>&1 <<'EOF' || { echo "FAIL: $(cat "$DIR/flood.out")"; echo "--- the flood daemon's log, its alerts left out ---"; grep -v '^budyk alert: ' "$DIR/flood.log" | tail -n 20; fail=1; }
 import base64, os, socket, sys, time
 port = int(sys.argv[1])
 s = socket.create_connection(("127.0.0.1", port))
