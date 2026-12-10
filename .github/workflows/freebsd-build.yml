@@ -49,7 +49,7 @@ jobs:
         freebsd-version: ['14.5', '15.1']
     name: FreeBSD ${{ matrix.freebsd-version }} full
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # The amd64 binary cross-compiled on this Linux host against the
       # sysroot of 14.5, the oldest supported 14.x (cmake/toolchains/), for
@@ -183,7 +183,7 @@ jobs:
 
       - name: Upload budyk binary
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: budyk-${{ matrix.freebsd-version }}
           path: |
@@ -193,7 +193,7 @@ jobs:
 
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ctest-logs-${{ matrix.freebsd-version }}
           path: |

@@ -49,7 +49,7 @@ jobs:
         link: [static, shared]
     name: Linux build + ctest (${{ matrix.link }})
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # static: libyaml, Lua and Argon2 are budyk-static-deps' (as the
       # release's are), so their packages are not installed and cannot be
@@ -125,7 +125,7 @@ jobs:
 
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ctest-logs-linux-${{ matrix.link }}
           path: build/Testing/
@@ -153,7 +153,7 @@ jobs:
     env:
       FREEBSD_VERSION: '14.5'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Sysroot (base.txz and budyk-static-deps, both checked)
         run: cmake/toolchains/freebsd-sysroot.sh "$FREEBSD_VERSION" ${{ matrix.arch }} "$RUNNER_TEMP/sysroot"
@@ -258,7 +258,7 @@ jobs:
     timeout-minutes: 15
     name: Linux ASan + UBSan
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install toolchain and dependencies
         run: |
@@ -413,7 +413,7 @@ jobs:
     timeout-minutes: 20
     name: Linux TSan
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install toolchain and dependencies
         run: |
@@ -459,7 +459,7 @@ jobs:
     timeout-minutes: 15
     name: Linux cppcheck + clang-tidy
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Whitespace (trailing blanks, tabs, CR, final newline)
         run: tests/check_whitespace.sh
@@ -499,7 +499,7 @@ jobs:
           cmake --build build --target docs
 
       - name: Upload the API reference
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: api-reference
           path: build/docs/html/
@@ -515,7 +515,7 @@ jobs:
     timeout-minutes: 20
     name: Docker image (compose)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build and run with docker compose
         run: |
@@ -589,7 +589,7 @@ jobs:
     timeout-minutes: 15
     name: Linux coverage
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install toolchain and dependencies
         run: |
@@ -639,7 +639,7 @@ jobs:
 
       - name: Upload coverage data
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: coverage-linux
           path: coverage.info

@@ -78,7 +78,7 @@ jobs:
       publish: ${{ steps.v.outputs.publish }}
       tag:     ${{ steps.v.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -136,7 +136,7 @@ jobs:
     timeout-minutes: 25
     name: Linux amd64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -227,7 +227,7 @@ jobs:
           done
 
       - name: Upload artefacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: budyk-linux-amd64
           path: |
@@ -258,7 +258,7 @@ jobs:
         freebsd-version: ['14.5', '15.1']
     name: FreeBSD ${{ matrix.freebsd-version }} amd64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -357,7 +357,7 @@ jobs:
             echo "::endgroup::"
 
       - name: Upload artefacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: budyk-freebsd-${{ matrix.freebsd-version }}-amd64
           path: |
@@ -382,7 +382,7 @@ jobs:
     env:
       FBSD: '14.5'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
@@ -469,7 +469,7 @@ jobs:
             tests/smoke/auth.sh ./budyk-aarch64
 
       - name: Upload artefacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: budyk-freebsd-14.5-aarch64
           path: |
@@ -490,7 +490,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           pattern: budyk-*
@@ -533,10 +533,10 @@ jobs:
     permissions:
       contents: write   # needed by softprops/action-gh-release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           pattern: budyk-*
@@ -570,7 +570,7 @@ jobs:
           wc -l release-notes.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           name: budyk ${{ needs.meta.outputs.tag }}
