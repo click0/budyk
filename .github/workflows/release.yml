@@ -197,11 +197,10 @@ jobs:
             mkdir -p "$STAGE"
             cp "$SRC" "$STAGE/"
             cp LICENSE "$STAGE/"
-            [ -f README.md    ] && cp README.md    "$STAGE/" || true
-            [ -f README.uk.md ] && cp README.uk.md "$STAGE/" || true
-            [ -f CHANGELOG.md ] && cp CHANGELOG.md "$STAGE/" || true
+            # In the repository: a release without one fails, not ships short.
+            cp README.md README.uk.md CHANGELOG.md "$STAGE/"
             mkdir -p "$STAGE/docs"
-            [ -f docs/budyk.8 ] && cp docs/budyk.8 "$STAGE/docs/" || true
+            cp docs/budyk.8 "$STAGE/docs/"
             tar -czf "${STAGE}.tar.gz" "$STAGE"
             sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
           done
@@ -340,11 +339,10 @@ jobs:
               mkdir -p "$STAGE"
               cp "$SRC" "$STAGE/"
               cp LICENSE "$STAGE/"
-              [ -f README.md    ] && cp README.md    "$STAGE/" || true
-              [ -f README.uk.md ] && cp README.uk.md "$STAGE/" || true
-              [ -f CHANGELOG.md ] && cp CHANGELOG.md "$STAGE/" || true
+              # In the repository: a release without one fails, not ships short.
+              cp README.md README.uk.md CHANGELOG.md "$STAGE/"
               mkdir -p "$STAGE/docs"
-              [ -f docs/budyk.8 ] && cp docs/budyk.8 "$STAGE/docs/" || true
+              cp docs/budyk.8 "$STAGE/docs/"
               tar -czf "${STAGE}.tar.gz" "$STAGE"
               # GNU format ("<hash>  <file>"), the same as the Linux
               # sidecars. `sha256 -r` writes one space, and GNU
@@ -430,11 +428,10 @@ jobs:
             mkdir -p "$STAGE"
             cp "$SRC" "$STAGE/"
             cp LICENSE "$STAGE/"
-            [ -f README.md    ] && cp README.md    "$STAGE/" || true
-            [ -f README.uk.md ] && cp README.uk.md "$STAGE/" || true
-            [ -f CHANGELOG.md ] && cp CHANGELOG.md "$STAGE/" || true
+            # In the repository: a release without one fails, not ships short.
+            cp README.md README.uk.md CHANGELOG.md "$STAGE/"
             mkdir -p "$STAGE/docs"
-            [ -f docs/budyk.8 ] && cp docs/budyk.8 "$STAGE/docs/" || true
+            cp docs/budyk.8 "$STAGE/docs/"
             tar -czf "${STAGE}.tar.gz" "$STAGE"
             sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
           done
