@@ -1300,6 +1300,158 @@ int main() {
         budyk_linux_set_proc_root(nullptr);
     }
 
+    // 18. The cgroup: its parsers.
+    {
+        assert(budyk_cgroup_cpuset_count("0-3,8,10-11\n") == 7);
+        assert(budyk_cgroup_cpuset_count("5") == 1);
+        assert(budyk_cgroup_cpuset_count("") == 0 && budyk_cgroup_cpuset_count("\n") == 0);
+        assert(budyk_cgroup_cpuset_count("0-") == 0 && budyk_cgroup_cpuset_count("3-1") == 0);
+        assert(budyk_cgroup_cpuset_count("a") == 0 && budyk_cgroup_cpuset_count("0;1") == 0);
+        uint64_t v = 0;
+        assert(budyk_cgroup_parse_limit("max\n", &v) == 0 && v == UINT64_MAX);
+        assert(budyk_cgroup_parse_limit("1073741824\n", &v) == 0 && v == 1073741824ULL);
+        assert(budyk_cgroup_parse_limit("9223372036854771712\n", &v) == 0 && v == UINT64_MAX);
+        assert(budyk_cgroup_parse_limit("-1", &v) == -1 && budyk_cgroup_parse_limit("", &v) == -1);
+        assert(near(budyk_cgroup_parse_cpu_max("150000 100000\n"), 1.5));
+        assert(budyk_cgroup_parse_cpu_max("max 100000\n") == 0.0);
+        assert(budyk_cgroup_parse_cpu_max("100000 0") == 0.0 && budyk_cgroup_parse_cpu_max("") == 0.0);
+    }
+
+    // 19. cgroup v2: the limits are the lowest of the cgroup's and its
+    //     parents' (a slice's memory.max below the service's), no more
+    //     than the host has; the CPU limit the lowest of the quota, the
+    //     cpuset and the host's CPUs. The used memory leaves the inactive
+    //     page cache out. The first read is a baseline; the second has
+    //     CPU% of the limit, the periods throttled and the OOM kills.
+    {
+        Fixture fx;
+        const std::string mnt = fx.root + "/cg2";
+        const std::string svc = "cg2/system.slice/app.service/";
+        fx.file("self/cgroup", "0::/system.slice/app.service\n");
+        fx.file("self/mountinfo",
+                "29 25 0:25 / " + fx.root + "/elsewhere rw - tmpfs tmpfs rw\n"
+                "30 25 0:26 / " + mnt + " rw,nosuid - cgroup2 cgroup2 rw,nsdelegate\n");
+        fx.file(svc + "memory.current", "700000000\n");
+        fx.file(svc + "memory.stat", "anon 500000000\nfile 200000000\ninactive_file 150000000\n");
+        fx.file(svc + "memory.events", "low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n");
+        fx.file(svc + "memory.max", "1073741824\n");
+        fx.file(svc + "cpu.stat", "usage_usec 5000000\nuser_usec 4000000\nsystem_usec 1000000\n"
+                                  "nr_periods 100\nnr_throttled 5\nthrottled_usec 1000\n");
+        fx.file(svc + "cpu.max", "250000 100000\n");
+        fx.file(svc + "cpuset.cpus.effective", "0-3\n");
+        fx.file("cg2/system.slice/memory.max", "536870912\n");
+        fx.file("cg2/system.slice/cpu.max", "max 100000\n");
+        fx.file("cg2/cpu.stat", "usage_usec 999999999999\n");      // the root: the host's
+        budyk_linux_set_proc_root(fx.root.c_str());
+
+        budyk_cgroup_ctx_c ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        budyk_sample_c s;
+        std::memset(&s, 0, sizeof(s));
+        s.mem.total       = 8ULL << 30;
+        s.cpu.count       = 8;
+        s.timestamp_nanos = 1000000000000ULL;
+        assert(budyk_collect_cgroup_linux(&ctx, &s) == 0);
+        assert(s.cgroup.present && ctx.baseline == 1);
+        assert(s.cgroup.memory_limit == 536870912ULL && s.cgroup.memory_limited);
+        assert(s.cgroup.memory_used == 550000000ULL);
+        assert(s.cgroup.memory_available == 0);                  // over its limit: none left
+        assert(s.cgroup.memory_available_percent == 0.0);
+        assert(near(s.cgroup.cpu_limit, 2.5) && s.cgroup.cpu_limited);
+        assert(s.cgroup.cpu_percent == 0.0 && s.cgroup.oom_kills == 0);
+
+        fx.file(svc + "memory.current", "450000000\n");
+        fx.file(svc + "memory.events", "low 0\nhigh 0\nmax 4\noom 2\noom_kill 2\n");
+        fx.file(svc + "cpu.stat", "usage_usec 6250000\nnr_periods 110\nnr_throttled 7\n");
+        s.timestamp_nanos += 1000000000ULL;
+        assert(budyk_collect_cgroup_linux(&ctx, &s) == 0);
+        assert(ctx.baseline == 0);
+        assert(s.cgroup.memory_used == 300000000ULL);
+        assert(s.cgroup.memory_available == 536870912ULL - 300000000ULL);
+        assert(near(s.cgroup.memory_available_percent, (536870912.0 - 3e8) * 100.0 / 536870912.0));
+        assert(near(s.cgroup.cpu_percent, 50.0));                 // 1.25 s of 2.5 CPUs in 1 s
+        assert(near(s.cgroup.cpu_throttled_percent, 20.0));       // 2 of 10 periods
+        assert(s.cgroup.oom_kills == 1);
+
+        // No limit anywhere: the host's memory and CPUs, not limited.
+        fx.file(svc + "memory.max", "max\n");
+        fx.file("cg2/system.slice/memory.max", "max\n");
+        fx.file(svc + "cpu.max", "max 100000\n");
+        fx.file(svc + "cpuset.cpus.effective", "0-7\n");
+        s.timestamp_nanos += 1000000000ULL;
+        assert(budyk_collect_cgroup_linux(&ctx, &s) == 0);
+        assert(s.cgroup.memory_limit == (8ULL << 30) && !s.cgroup.memory_limited);
+        assert(near(s.cgroup.cpu_limit, 8.0) && !s.cgroup.cpu_limited);
+
+        // The cgroup gone (budyk moved, the directory removed): found
+        // again in the same read, and a baseline in the new one.
+        fx.file("self/cgroup", "0::/other.slice\n");
+        fx.file("cg2/other.slice/memory.current", "1000\n");
+        fx.file("cg2/other.slice/cpu.stat", "usage_usec 10\n");
+        const std::string cmd = "rm -rf " + mnt + "/system.slice";
+        assert(std::system(cmd.c_str()) == 0);
+        s.timestamp_nanos += 1000000000ULL;
+        assert(budyk_collect_cgroup_linux(&ctx, &s) == 0);
+        assert(s.cgroup.present && ctx.baseline == 1 && s.cgroup.memory_used == 1000);
+        budyk_linux_set_proc_root(nullptr);
+    }
+
+    // 20. cgroup v1, as Docker mounts it (the container's cgroup at the
+    //     hierarchy's mount point, its root /docker/<id>): the memory
+    //     limit is memory.stat's hierarchical one, the CPU quota
+    //     cfs_quota_us / cfs_period_us, the usage cpuacct's. A unified
+    //     hierarchy mounted beside it (a hybrid host) has none of the
+    //     controllers, and its root's cpu.stat is the whole host's: not
+    //     read. No cgroup at all is present = 0, not an error.
+    {
+        Fixture fx;
+        fx.file("self/cgroup", "12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n"
+                               "3:cpuset:/docker/abc\n1:name=systemd:/docker/abc\n0::/\n");
+        fx.file("self/mountinfo",
+                "35 30 0:30 /docker/abc " + fx.root + "/v1mem rw - cgroup cgroup rw,memory\n"
+                "36 30 0:31 /docker/abc " + fx.root + "/v1cpu rw - cgroup cgroup rw,cpu,cpuacct\n"
+                "37 30 0:32 /docker/abc " + fx.root + "/v1set rw - cgroup cgroup rw,cpuset\n"
+                "38 30 0:33 / " + fx.root + "/unified rw - cgroup2 cgroup2 rw\n");
+        fx.file("v1mem/memory.usage_in_bytes", "200000000\n");
+        fx.file("v1mem/memory.stat", "cache 60000000\nhierarchical_memory_limit 268435456\n"
+                                     "total_inactive_file 50000000\n");
+        fx.file("v1mem/memory.limit_in_bytes", "9223372036854771712\n");
+        fx.file("v1mem/memory.oom_control", "oom_kill_disable 0\nunder_oom 0\noom_kill 0\n");
+        fx.file("v1cpu/cpu.cfs_quota_us", "50000\n");
+        fx.file("v1cpu/cpu.cfs_period_us", "100000\n");
+        fx.file("v1cpu/cpu.stat", "nr_periods 0\nnr_throttled 0\nthrottled_time 0\n");
+        fx.file("v1cpu/cpuacct.usage", "1000000000\n");
+        fx.file("v1set/cpuset.effective_cpus", "0-1\n");
+        fx.file("unified/cpu.stat", "usage_usec 999999999999\n");
+        fx.file("unified/memory.current", "1\n");
+        budyk_linux_set_proc_root(fx.root.c_str());
+
+        budyk_cgroup_ctx_c ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        budyk_sample_c s;
+        std::memset(&s, 0, sizeof(s));
+        s.mem.total       = 4ULL << 30;
+        s.cpu.count       = 4;
+        s.timestamp_nanos = 2000000000000ULL;
+        assert(budyk_collect_cgroup_linux(&ctx, &s) == 0);
+        assert(s.cgroup.present && !ctx.mem_v2 && !ctx.cpu_v2);
+        assert(s.cgroup.memory_limit == 268435456ULL && s.cgroup.memory_limited);
+        assert(s.cgroup.memory_used == 150000000ULL);
+        assert(near(s.cgroup.cpu_limit, 0.5) && s.cgroup.cpu_limited);
+        fx.file("v1cpu/cpuacct.usage", "1250000000\n");          // 0.25 s
+        fx.file("v1cpu/cpu.stat", "nr_periods 10\nnr_throttled 10\n");
+        s.timestamp_nanos += 1000000000ULL;
+        assert(budyk_collect_cgroup_linux(&ctx, &s) == 0);
+        assert(near(s.cgroup.cpu_percent, 50.0));                 // 0.25 s of 0.5 CPU in 1 s
+        assert(near(s.cgroup.cpu_throttled_percent, 100.0));
+
+        fx.file("self/cgroup", "");
+        budyk_cgroup_ctx_c none;
+        std::memset(&none, 0, sizeof(none));
+        assert(budyk_collect_cgroup_linux(&none, &s) == 0 && !s.cgroup.present);
+        budyk_linux_set_proc_root(nullptr);
+    }
+
     std::printf("test_linux_collector: PASS\n");
     return 0;
 }

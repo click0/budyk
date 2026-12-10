@@ -700,7 +700,12 @@ int main() {
         // record stands for the window before it). The window tier1's
         // oldest falls in is shown folded too: it was dropped for all of
         // it, and level=all had nothing for the part tier1 lost.
-        for (uint64_t ts = 2001; ts <= 9000; ++ts) assert(tm.store(mk(Level::L3, ts)) == 0);
+        // Its oldest left mid-window (a window of 10 from 2001: 7006 is
+        // its sixth), whatever a record's size: one at a window's start
+        // has no window across it.
+        const uint64_t cap = TierManager::capacity_for_mb(1);
+        const uint64_t end = 7006 + cap - 1;
+        for (uint64_t ts = 2001; ts <= end; ++ts) assert(tm.store(mk(Level::L3, ts)) == 0);
         all.clear();
         assert(tm.query_all(0, 0, 1000000, &all) > 0);
         uint64_t oldest_raw = UINT64_MAX;
@@ -711,7 +716,7 @@ int main() {
                 oldest_raw = x.timestamp_nanos;
             }
         }
-        assert(oldest_raw > 2001);                          // tier1 wrapped
+        assert(oldest_raw == 7006);                         // tier1 wrapped
         for (const auto& x : all) {
             if (!x.folded) continue;
             assert(x.level == Level::L2);

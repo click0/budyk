@@ -64,6 +64,16 @@ the code still differ, the code wins and this file says how.
   The lists hold `BUDYK_MAX_ENTITIES` (256) of each, the totals follow
   `BUDYK_MAX_COUNTED` (1024) devices of each kind; past either,
   `collect_one()` logs it once (`CollectContext::cut`).
+  The `cgroup` group is the cgroup budyk runs in (in a container, the
+  container's; `src/collector/linux/cgroup.c`): found from
+  `/proc/self/cgroup` and `mountinfo`, a controller mounted as v1 read
+  there (a hybrid host's unified root has the whole host's cpu.stat),
+  else in v2; each limit the lowest of its own and its parents' up to
+  the mount point (v1's memory: `hierarchical_memory_limit`) and no more
+  than the host's `mem.total` / `cpu.count`, which is why it runs after
+  them. `mem` and `cpu` stay the host's: the compose file runs budyk as
+  the host's monitor (`pid: host`), where a limit on its own container
+  is not the host's. FreeBSD has none (present = false).
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -291,6 +301,9 @@ tests/smoke/swap_devices.sh build/src/budyk  # FreeBSD, root or sudo: 17 swap de
 tests/smoke/net_totals.sh build/src/budyk    # root or sudo: a ping flood over a veth into
                                          # a netns (FreeBSD: an epair renamed as jib names
                                          # it, into a VNET jail) left out of the totals
+tests/smoke/cgroup.sh build/src/budyk    # root or sudo: budyk in a cgroup of 256 MiB and
+                                         # 1.5 CPUs (v2 or v1), two busy loops, an OOM
+                                         # kill; FreeBSD: present false
 tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, its write
                                          # errors and --window; the TUI against a silent
                                          # daemon, behind an idle client, a slow reply
@@ -431,9 +444,9 @@ The gates a local build does not show:
    folded); `write_idx` is advanced only after the `pwrite`. A codec
    version only appends fields; a ring of smaller (older) records is
    converted on start (`convert_ring()`, tests/smoke/upgrade.sh against
-   v0.6.4 and v0.7.0, and against the build itself: rings of the same
-   record format are used as they are; codec v9, 542-byte records,
-   since ICMP). On start
+   v0.6.4, v0.7.0 and v0.8.12, and against the build itself: rings of the same
+   record format are used as they are; codec v10, 606-byte records,
+   since the cgroup group). On start
    `TierManager::init()` also counts in a record that reached its slot but
    not the index (`count_unindexed()`), so a daemon crash loses no stored
    record (`tests/smoke/crash.sh`, `fsck.sh`). `budyk serve` holds an
@@ -496,12 +509,9 @@ The gates a local build does not show:
   a wrap gave a 64-bit host a spike of up to 4 GiB.
 - FreeBSD on ILP32 (i386, armv7) leaves the ICMP group out: its
   `struct icmpstat` fields are `u_long`, the kernel's `uint64_t`.
-- cgroup limits are not read: budyk in a container limited with `-m` or
-  `--cpus` reports the host's memory and CPU count (`/proc/meminfo`,
-  `/proc/stat`), so `mem.available_percent` cannot show the container's
-  own pressure. The filesystem readings in a container are its own
-  mounts (`/proc/self/mountinfo`), not the host's: the compose file
-  shares the host's network and pid namespaces, not its mount table.
+- The filesystem readings in a container are its own mounts
+  (`/proc/self/mountinfo`), not the host's: the compose file shares the
+  host's network and pid namespaces, not its mount table.
 
 ### Kept on purpose for later milestones (do not remove as dead code)
 

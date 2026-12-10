@@ -32,6 +32,7 @@ constexpr Name kGroupNames[] = {
     { "fs",         kGroupFs },
     { "clock",      kGroupClock },
     { "icmp",       kGroupIcmp },
+    { "cgroup",     kGroupCgroup },
 };
 
 // Each collection and the group it comes with.

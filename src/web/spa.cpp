@@ -105,6 +105,7 @@ h1 button:hover { border-color: var(--muted); }
     <div class="row" data-group="cpu"><span class="label">CPU time</span> <span class="muted" id="cpuParts">--</span>    <span class="value">&nbsp;</span></div>
     <div class="row" data-group="mem"><span class="label">Memory</span>   <div class="bar"><i id="memBar"></i></div>     <span class="value" id="mem">--</span></div>
     <div class="row" data-group="swap"><span class="label">Swap</span>     <div class="bar"><i id="swapBar"></i></div>    <span class="value" id="swap">--</span></div>
+    <div class="row hidden" id="cgroupRow"><span class="label">cgroup</span><div class="bar"><i id="cgroupBar"></i></div> <span class="value" id="cgroup">--</span></div>
     <div class="row" data-group="load"><span class="label">Load 1m</span>  <div class="bar"><i id="loadBar"></i></div>    <span class="value" id="load">--</span></div>
     <div class="row" data-group="disk"><span class="label">Disk</span>     <span class="muted" id="disk">--</span>        <span class="value">&nbsp;</span></div>
     <div class="row" data-group="net"><span class="label">Network</span>  <span class="muted" id="net">--</span>         <span class="value">&nbsp;</span></div>
@@ -301,6 +302,21 @@ function render(s) {
     $("fs").title = `the fullest of ${s.fs.count} local filesystem(s)`;
     setBar("fsBar", s.fs.max_used_percent ?? 0, 80, 90);
   }
+  // The cgroup budyk runs in, shown where it has a limit (a container's;
+  // without one it reads as the host does), and only when collected: not
+  // "not collected" on FreeBSD or a host without limits.
+  const cg = s.cgroup;
+  const cgOn = collected(s, "cgroup") && cg?.present && (cg.memory_limited || cg.cpu_limited);
+  show("cgroupRow", cgOn);
+  if (cgOn) {
+    const used = 100 - (cg.memory_available_percent ?? 0);
+    $("cgroup").textContent = `${fmtBytes(cg.memory_available)} free / ${fmtBytes(cg.memory_limit)}`;
+    $("cgroup").title =
+      `memory ${pc(used)} used of ${fmtBytes(cg.memory_limit)}   ` +
+      `CPU ${pc(cg.cpu_percent)} of ${(cg.cpu_limit ?? 0).toFixed(2)}   ` +
+      `throttled ${pc(cg.cpu_throttled_percent)}   OOM kills ${cg.oom_kills ?? 0}`;
+    setBar("cgroupBar", used, 80, 90);
+  }
   show("clockRow", s.clock?.present);
   if (s.clock?.present) {
     $("clock").textContent = (s.clock.synced ? "synchronised" : "NOT synchronised") +
@@ -406,6 +422,11 @@ const METRICS = {
           fmt: v => v.toFixed(0) },
   fs:   { label: "FS used %", group: "fs", pick: s => s.fs?.max_used_percent ?? 0,
           fmt: v => v.toFixed(0) + "%" },
+  cgmem: { label: "cgroup Mem %", group: "cgroup",
+           pick: s => s.cgroup?.present ? 100 - (s.cgroup.memory_available_percent ?? 0) : 0,
+           fmt: v => v.toFixed(0) + "%" },
+  cgcpu: { label: "cgroup CPU %", group: "cgroup", pick: s => s.cgroup?.cpu_percent ?? 0,
+           fmt: v => v.toFixed(0) + "%" },
 };
 // Range presets → window in ms. loadHistory reads every level's ring for
 // the window (level=all), thinned server-side to fit the chart.

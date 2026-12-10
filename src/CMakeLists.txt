@@ -40,6 +40,7 @@ if(BUDYK_PLATFORM STREQUAL "freebsd")
     endif()
 elseif(BUDYK_PLATFORM STREQUAL "linux")
     add_library(budyk_collector STATIC
+        collector/linux/cgroup.c
         collector/linux/cpu.c
         collector/linux/memory.c
         collector/linux/network.c

@@ -78,6 +78,15 @@ int main() {
         s.clock.offset_ms          = -0.75;
         s.clock.synced             = true;
         s.clock.present            = true;
+        s.cgroup.memory_limit      = 536870912;
+        s.cgroup.memory_used       = 134217728;
+        s.cgroup.memory_available  = 402653184;
+        s.cgroup.memory_available_percent = 75.0;
+        s.cgroup.cpu_limit         = 1.5;
+        s.cgroup.cpu_percent       = 40.0;
+        s.cgroup.oom_kills         = 1;
+        s.cgroup.memory_limited    = true;
+        s.cgroup.present           = true;
         s.uptime_seconds           = 7200.5;
 
         std::string j = sample_to_json(s);
@@ -103,6 +112,11 @@ int main() {
         assert(contains(j, "\"fs\":{\"count\":3,\"max_used_percent\":91.5,"));
         assert(contains(j, "\"clock\":{\"offset_ms\":-0.75,\"max_error_ms\":0,"
                            "\"synced\":true,\"present\":true}"));
+        assert(contains(j, "\"cgroup\":{\"memory_limit\":536870912,\"memory_used\":134217728,"
+                           "\"memory_available\":402653184,\"memory_available_percent\":75,"
+                           "\"cpu_limit\":1.5,\"cpu_percent\":40,\"cpu_throttled_percent\":0,"
+                           "\"oom_kills\":1,\"memory_limited\":true,\"cpu_limited\":false,"
+                           "\"present\":true},\"uptime_seconds\":7200.5}"));
         assert(contains(j, "\"net\":{"));
         assert(contains(j, "\"interface_count\":3"));
         assert(contains(j, "\"proc\":{"));

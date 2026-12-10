@@ -283,7 +283,10 @@ smoke-скрипти з крос-зібраним бінарником amd64 н�
   [`addons/docker/`](addons/docker/). Compose запускає budyk із мережею
   і таблицею процесів хоста та читає `config.yaml` поруч із собою:
   `cp config.example.yaml addons/docker/config.yaml`, відредагуйте, потім
-  `docker compose -f addons/docker/docker-compose.yml up -d`. Показники
+  `docker compose -f addons/docker/docker-compose.yml up -d`. `mem` і
+  `cpu` — хостові; ліміт контейнера (`mem_limit`, `cpus`) видно в
+  `cgroup`, так само як і для budyk, запущеного всередині іншого
+  контейнера, щоб стежити за ним. Показники
   файлових систем — це монтування контейнера, а не хоста: підмонтуйте
   те, за чим треба стежити (`/home:/host/home:ro`), або запускайте
   бінарник на хості. Для `security.file_watch` монтуйте каталог файла, за
@@ -479,7 +482,7 @@ collection:
 | Набір | Що в ньому |
 |-------|------------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
-| `standard` | усі групи: наведені вище і `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock` |
+| `standard` | усі групи: наведені вище і `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup` |
 | `full` | `standard` і списки окремих об'єктів `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top` |
 
 У списку можна називати набори, групи й списки. Кожен набір містить
@@ -608,6 +611,7 @@ watch("swap_under_load", {
 | `icmp` | `in_msgs_per_sec`, `out_msgs_per_sec`, `in_errors_per_sec`, `in_dest_unreachs_per_sec`, `present` (ICMP поверх IPv4) |
 | `fs` | `count`, `max_used_percent`, `max_inodes_used_percent`, `present` |
 | `clock` | `offset_ms`, `max_error_ms`, `synced`, `present` |
+| `cgroup` | `memory_limit`, `memory_used` (без неактивного кешу сторінок), `memory_available`, `memory_available_percent`, `memory_limited`, `cpu_limit` (у CPU), `cpu_percent` (від ліміту), `cpu_throttled_percent` (від періодів квоти), `oom_kills` (від попереднього тіку), `present`: cgroup, у якій працює budyk, у контейнері — контейнерна (Linux, cgroup v2 або v1). Кожен ліміт — найменший із власного й батьківських і не більший, ніж є в хоста: без ліміту це пам'ять і CPU хоста, а `memory_limited` / `cpu_limited` хибні. `mem` і `cpu` лишаються хостовими |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | число |
 | `files` | `files["/шлях"].modifies`, `.deletes`, `.tampered` (коли увімкнено `security.file_watch`: запис для кожного шляху під наглядом, і правило, що його читає, виконується, коли шлях змінюється, також між тіками; інакше — порожня таблиця, тож спільний файл правил працює всюди) |

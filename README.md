@@ -275,7 +275,10 @@ FreeBSD 15.1.
   [`addons/docker/`](addons/docker/). The compose file runs budyk with
   the host's network and process table and reads `config.yaml` next to
   it: `cp config.example.yaml addons/docker/config.yaml`, edit it, then
-  `docker compose -f addons/docker/docker-compose.yml up -d`. The
+  `docker compose -f addons/docker/docker-compose.yml up -d`. `mem` and
+  `cpu` are the host's; a limit on the container (`mem_limit`, `cpus`)
+  is in `cgroup`, as it is for budyk run inside another container to
+  watch that one. The
   filesystem readings are the container's mounts, not the host's: mount
   what should be watched (`/home:/host/home:ro`), or run the binary on
   the host for them. For `security.file_watch`, mount the directory of a
@@ -468,7 +471,7 @@ collection:
 | Set | Holds |
 |-----|-------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
-| `standard` | every group: the above and `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock` |
+| `standard` | every group: the above and `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup` |
 | `full` | `standard` and the per-entity lists `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top` |
 
 A list may name sets, groups and lists. Every set includes `minimal`
@@ -597,6 +600,7 @@ Metrics are refreshed every tick as globals:
 | `icmp` | `in_msgs_per_sec`, `out_msgs_per_sec`, `in_errors_per_sec`, `in_dest_unreachs_per_sec`, `present` (ICMP over IPv4) |
 | `fs` | `count`, `max_used_percent`, `max_inodes_used_percent`, `present` |
 | `clock` | `offset_ms`, `max_error_ms`, `synced`, `present` |
+| `cgroup` | `memory_limit`, `memory_used` (the inactive page cache left out), `memory_available`, `memory_available_percent`, `memory_limited`, `cpu_limit` (CPUs), `cpu_percent` (of the limit), `cpu_throttled_percent` (of the quota's periods), `oom_kills` (since the last tick), `present`: the cgroup budyk runs in, in a container the container's (Linux, cgroup v2 or v1). Each limit is the lowest of its own and its parents', and no more than the host has: without one, the host's memory and CPUs, and `memory_limited` / `cpu_limited` false. `mem` and `cpu` stay the host's |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | number |
 | `files` | `files["/path"].modifies`, `.deletes`, `.tampered` (with `security.file_watch` on: an entry for every watched path, and a rule reading it runs when one changes, between ticks too; an empty table otherwise, so a shared rules file runs everywhere) |
