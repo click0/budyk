@@ -53,6 +53,11 @@ converted when the daemon starts. The libraries are 0.8.12's (libyaml
   copy that failed went by in silence. CI's actions run on Node 24
   (checkout v5, upload-artifact v6, download-artifact v7,
   action-gh-release v3): Node 20 is deprecated on GitHub's runners.
+- **The FreeBSD cross builds take LLVM 21 where Ubuntu's archive has no
+  clang 18**, as the toolchain file already did: GitHub's ubuntu-26.04
+  image of 7 December 2026 has none, and installing clang-18 failed
+  the release's aarch64 build. Where the archive has it, clang 18 is
+  still the compiler.
 
 ## [0.8.12] — 2026-12-09
 
