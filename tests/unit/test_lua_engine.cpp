@@ -1613,6 +1613,37 @@ int main() {
         e.shutdown();
     }
 
+    // N+7b. cgroup: the container's memory and CPU against its limits; a
+    //       rule's assignment to it is its error and set back, as for the
+    //       other groups; not collected without the group.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('tight', { cooldown = 0, action = 'log', when = function()\n"
+            "  return cgroup.present and cgroup.memory_limited and cgroup.memory_available_percent < 10\n"
+            "     and cgroup.cpu_limit == 1.5 and cgroup.oom_kills == 2 and cgroup.memory_limit == 512\n"
+            "end })\n"
+            "watch('write', { cooldown = 0, action = 'log', when = function()\n"
+            "  cgroup = nil\n"
+            "  return false\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.cgroup.present = true;
+        x.cgroup.memory_limited = true;
+        x.cgroup.memory_limit = 512;
+        x.cgroup.memory_available_percent = 5.0;
+        x.cgroup.cpu_limit = 1.5;
+        x.cgroup.oom_kills = 2;
+        assert(e.eval_tick(x) == 1);
+        assert(e.rules()[1].last_error.find("cgroup") != std::string::npos);
+        assert(e.eval_tick(x) == 1);                 // set back: the first rule still reads it
+        clear_groups(&x, kGroupCgroup);
+        assert(e.eval_tick(x) == 0);
+        assert(e.rules()[0].last_skip.find("cgroup is not collected at this level") != std::string::npos);
+        e.shutdown();
+    }
+
     // N+8. A "strict globals" guard on _G (a __newindex that raises for
     //      an undeclared global) does not trip the bind: the sample
     //      globals and `files` are raw-set. The bind used to call it

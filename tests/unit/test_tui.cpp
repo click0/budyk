@@ -89,6 +89,13 @@ int main() {
         assert(sample_number(body, "swap", "available", -1.0) == -1.0);
         assert(sample_number("{\"error\":\"unauthenticated\"}", "mem", "total", -1.0) == -1.0);
         assert(sample_number("", "mem", "total", -1.0) == -1.0);
+        // A flag reads 1 or 0: the TUI's cgroup row asks whether it is limited.
+        const std::string flags =
+            "{\"ts\":3,\"cgroup\":{\"memory_limit\":512,\"memory_limited\":true,"
+            "\"cpu_limited\":false,\"present\":true}}";
+        assert(sample_number(flags, "cgroup", "memory_limited", -1.0) == 1.0);
+        assert(sample_number(flags, "cgroup", "cpu_limited", -1.0) == 0.0);
+        assert(sample_number(flags, "cgroup", "memory_limit") == 512.0);
     }
 
     // 5. parse_levels / level_label: the /api/levels table and the

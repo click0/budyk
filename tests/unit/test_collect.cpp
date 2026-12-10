@@ -19,7 +19,7 @@ using namespace budyk;
 namespace {
 
 constexpr uint32_t kRates = kGroupCpu | kGroupDisk | kGroupNet | kGroupTcp | kGroupUdp |
-                           kGroupIcmp;
+                           kGroupIcmp | kGroupCgroup;
 
 Sample tick(CollectContext* ctx, const MetricSet& set) {
     Sample s{};
@@ -72,8 +72,9 @@ int main() {
     //    (cpu did read, so it stays); the gauges are back at once.
     s = tick(&ctx, metric_set_full());
     assert(s.groups == (kGroupsSelectable & ~(kGroupDisk | kGroupNet | kGroupTcp | kGroupUdp |
-                                              kGroupIcmp)));
-    assert(s.baseline == (kGroupDisk | kGroupNet | kGroupTcp | kGroupUdp | kGroupIcmp));
+                                              kGroupIcmp | kGroupCgroup)));
+    assert(s.baseline == (kGroupDisk | kGroupNet | kGroupTcp | kGroupUdp | kGroupIcmp |
+                          kGroupCgroup));
     assert(s.disk.read_bytes_per_sec == 0 && s.disk.device_count == 0);
     assert(s.proc.total > 0);
     assert(ctx.detail->collected == kDetailMounts);

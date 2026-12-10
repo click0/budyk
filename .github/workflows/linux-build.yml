@@ -339,6 +339,12 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/smoke/net_totals.sh build/src/budyk
 
+      - name: The cgroup group in a cgroup of 256 MiB and 1.5 CPUs
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/smoke/cgroup.sh build/src/budyk
+
       - name: The one-shot commands (suggest-rules, tui) on real data
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
@@ -374,6 +380,21 @@ jobs:
             | sha256sum -c -
           tar xzf "$RUNNER_TEMP/old070.tar.gz" -C "$RUNNER_TEMP"
           tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.7.0-linux-amd64/budyk" 18786
+
+      # And the v0.8.12 release's (542-byte records, codec v9, the last
+      # before the cgroup group).
+      - name: Rings of v0.8.12 converted on start
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/old0812.tar.gz" \
+            https://github.com/click0/budyk/releases/download/v0.8.12/budyk-0.8.12-linux-amd64.tar.gz
+          echo "31447814175e2e2cac336f6ab4b5b1b3f68aa14a472360da36687a0515c04a44  $RUNNER_TEMP/old0812.tar.gz" \
+            | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/old0812.tar.gz" -C "$RUNNER_TEMP"
+          tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.8.12-linux-amd64/budyk" 18788
 
       # And rings of this build's own record format (the release before
       # this one, when the codec did not change): used as they are, not
@@ -524,12 +545,40 @@ jobs:
           # config (it was 127.0.0.1:8080 whatever the config said).
           docker compose exec -T budyk /usr/local/bin/budyk-health
 
+      # The same image run as a container of its own, limited with -m and
+      # --cpus, not as the host's monitor: the cgroup group has the
+      # container's limits (cgroup v2, its own cgroup namespace), mem the
+      # host's memory.
+      - name: A limited container's cgroup group
+        run: |
+          set -ex
+          img=$(docker compose -f addons/docker/docker-compose.yml config --images | head -n 1)
+          printf 'listen: 0.0.0.0\nport: 18798\ndata_dir: /tmp/budyk-data\ncollection: { mode: always, l3: { interval: 1 } }\n' \
+            > "$RUNNER_TEMP/limited.yaml"
+          docker run -d --name budyk-limited -m 256m --cpus 1.5 -p 127.0.0.1:18798:18798 \
+            -v "$RUNNER_TEMP/limited.yaml:/etc/budyk/config.yaml:ro" "$img" serve --config /etc/budyk/config.yaml
+          check='import json, sys
+          s = json.load(sys.stdin)["samples"][-1]
+          c = s["cgroup"]
+          assert "cgroup" in s["groups"], s["groups"]
+          assert c["present"] and c["memory_limited"] and c["cpu_limited"], c
+          assert c["memory_limit"] == 256 << 20 and abs(c["cpu_limit"] - 1.5) < 1e-9, c
+          assert s["mem"]["total"] > 256 << 20, s["mem"]'
+          i=0
+          until curl -sf 'http://127.0.0.1:18798/api/samples?last=1' | python3 -c "$check"; do
+            i=$((i + 1))
+            if [ "$i" -ge 20 ]; then docker logs budyk-limited; exit 1; fi
+            sleep 1
+          done
+
       - name: Logs and clean-up
         if: always()
         working-directory: addons/docker
         run: |
           docker compose logs || true
           docker compose down -v || true
+          docker logs budyk-limited || true
+          docker rm -f budyk-limited || true
 
   # Line coverage (gcov/lcov) over the unit tests plus the serve smoke
   # test, which is what covers main.cpp. Spec §5 item 10: core/ and
@@ -579,6 +628,7 @@ jobs:
           tests/smoke/auth.sh build/src/budyk
           tests/smoke/crosscheck.sh build/src/budyk
           tests/smoke/net_totals.sh build/src/budyk
+          tests/smoke/cgroup.sh build/src/budyk
           tests/smoke/cli.sh build/src/budyk
 
       - name: Coverage report (core/ and storage/ >= 85%)

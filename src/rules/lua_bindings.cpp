@@ -639,6 +639,21 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     set_boolean(L, "present",      s.clock.present);
     lua_pop(L, 1);
 
+    // cgroup — the limits of the cgroup budyk runs in, and its use of them.
+    push_group_data(L, "cgroup", state_of(s.groups, s.baseline, budyk::kGroupCgroup));
+    set_integer(L, "memory_limit",             static_cast<lua_Integer>(s.cgroup.memory_limit));
+    set_integer(L, "memory_used",              static_cast<lua_Integer>(s.cgroup.memory_used));
+    set_integer(L, "memory_available",         static_cast<lua_Integer>(s.cgroup.memory_available));
+    set_number (L, "memory_available_percent", s.cgroup.memory_available_percent);
+    set_number (L, "cpu_limit",                s.cgroup.cpu_limit);
+    set_number (L, "cpu_percent",              s.cgroup.cpu_percent);
+    set_number (L, "cpu_throttled_percent",    s.cgroup.cpu_throttled_percent);
+    set_integer(L, "oom_kills",                static_cast<lua_Integer>(s.cgroup.oom_kills));
+    set_boolean(L, "memory_limited",           s.cgroup.memory_limited);
+    set_boolean(L, "cpu_limited",              s.cgroup.cpu_limited);
+    set_boolean(L, "present",                  s.cgroup.present);
+    lua_pop(L, 1);
+
     lua_pushnumber(L, s.uptime_seconds);
     set_global(L, "uptime_seconds");
 }
@@ -712,7 +727,7 @@ namespace {
 // as set: a rule's assignment is found and undone against it.
 const char* const kBound[] = {
     "cpu", "mem", "swap", "load", "disk", "net", "proc", "entropy", "self_",
-    "thermal", "tcp", "udp", "icmp", "fs", "clock", "files", "uptime_seconds",
+    "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "files", "uptime_seconds",
 };
 constexpr const char* kBoundRegKey = "budyk.bound";
 } // namespace

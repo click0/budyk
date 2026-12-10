@@ -109,6 +109,27 @@ struct ClockStats {
     bool     present;
 };
 
+/// The cgroup budyk runs in (Linux; in a container, the container's): its
+/// memory and CPU limits and what it uses of them. mem.* and cpu.* stay
+/// the host's (/proc/meminfo, /proc/stat): in a container run as the
+/// host's monitor (pid: host), a limit on budyk's own container is not
+/// the host's. Each limit is the lowest of the cgroup's and its parents'
+/// that budyk can see, and no more than the host has. present is false
+/// where there is no cgroup to read (FreeBSD; no cgroup filesystem).
+struct CgroupStats {
+    uint64_t memory_limit;              ///< bytes: the limit, the host's memory if none is lower
+    uint64_t memory_used;               ///< bytes in use, the inactive page cache left out
+    uint64_t memory_available;          ///< memory_limit - memory_used
+    double   memory_available_percent;  ///< of memory_limit
+    double   cpu_limit;                 ///< CPUs: the quota, the CPUs it may run on, the host's
+    double   cpu_percent;               ///< of cpu_limit, since the last tick
+    double   cpu_throttled_percent;     ///< of the quota's periods, throttled since the last tick
+    uint32_t oom_kills;                 ///< processes the OOM killer ended in it since the last tick
+    bool     memory_limited;            ///< a memory limit below the host's memory
+    bool     cpu_limited;               ///< a CPU limit below the host's CPUs
+    bool     present;
+};
+
 /// Which metric groups a sample carries (Sample::groups). Every group is
 /// collected today; a record from before codec v8 has the v7 groups.
 enum MetricGroup : uint32_t {
@@ -129,9 +150,10 @@ enum MetricGroup : uint32_t {
     kGroupFs        = 1u << 14,
     kGroupClock     = 1u << 15,
     kGroupIcmp      = 1u << 16,
+    kGroupCgroup    = 1u << 17,
 };
 constexpr uint32_t kGroupsV7  = (1u << 12) - 1;    ///< cpu .. uptime
-constexpr uint32_t kGroupsAll = (1u << 17) - 1;
+constexpr uint32_t kGroupsAll = (1u << 18) - 1;
 
 /// Entropy pool state — L3 / active tier (spec §3.3.3).
 /// On platforms without an entropy_avail surface (currently FreeBSD),
@@ -195,6 +217,7 @@ struct Sample {
     IcmpStats  icmp;
     FsStats    fs;
     ClockStats clock;
+    CgroupStats cgroup;
     uint32_t   groups;        ///< MetricGroup bits
     /// Groups this tick read for the first time in a row: a rate's
     /// baseline, so not in `groups` yet. This tick's only: not stored.

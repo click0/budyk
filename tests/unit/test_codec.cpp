@@ -84,6 +84,17 @@ static Sample make_sample() {
     s.clock.max_error_ms        = 16.5;
     s.clock.synced              = true;
     s.clock.present             = true;
+    s.cgroup.memory_limit             = 512ULL * 1024 * 1024;
+    s.cgroup.memory_used              = 384ULL * 1024 * 1024;
+    s.cgroup.memory_available         = 128ULL * 1024 * 1024;
+    s.cgroup.memory_available_percent = 25.0;
+    s.cgroup.cpu_limit                = 1.5;
+    s.cgroup.cpu_percent              = 66.5;
+    s.cgroup.cpu_throttled_percent    = 12.25;
+    s.cgroup.oom_kills                = 3;
+    s.cgroup.memory_limited           = true;
+    s.cgroup.cpu_limited              = true;
+    s.cgroup.present                  = true;
     s.groups                    = kGroupsAll & ~kGroupThermal;
     s.uptime_seconds         = 123456.789;
     return s;
@@ -154,6 +165,17 @@ static void assert_samples_equal(const Sample& a, const Sample& b) {
     assert(bitwise_eq(a.icmp.in_errors_per_sec,        b.icmp.in_errors_per_sec));
     assert(bitwise_eq(a.icmp.in_dest_unreachs_per_sec, b.icmp.in_dest_unreachs_per_sec));
     assert(a.icmp.present == b.icmp.present);
+    assert(a.cgroup.memory_limit     == b.cgroup.memory_limit);
+    assert(a.cgroup.memory_used      == b.cgroup.memory_used);
+    assert(a.cgroup.memory_available == b.cgroup.memory_available);
+    assert(bitwise_eq(a.cgroup.memory_available_percent, b.cgroup.memory_available_percent));
+    assert(bitwise_eq(a.cgroup.cpu_limit,             b.cgroup.cpu_limit));
+    assert(bitwise_eq(a.cgroup.cpu_percent,           b.cgroup.cpu_percent));
+    assert(bitwise_eq(a.cgroup.cpu_throttled_percent, b.cgroup.cpu_throttled_percent));
+    assert(a.cgroup.oom_kills      == b.cgroup.oom_kills);
+    assert(a.cgroup.memory_limited == b.cgroup.memory_limited);
+    assert(a.cgroup.cpu_limited    == b.cgroup.cpu_limited);
+    assert(a.cgroup.present        == b.cgroup.present);
     assert(a.fs.count == b.fs.count && a.fs.present == b.fs.present);
     assert(bitwise_eq(a.fs.max_used_percent,        b.fs.max_used_percent));
     assert(bitwise_eq(a.fs.max_inodes_used_percent, b.fs.max_inodes_used_percent));
@@ -441,16 +463,16 @@ int main() {
     // 11g. v7 backward compat (budyk 0.6) — version=7, length 256. The
     //      v7 fields parsed; what v8 adds is zero, with no present flag,
     //      and groups says what a v7 record carried. One byte short of
-    //      v9 is rejected.
+    //      v10 is rejected.
     {
         Sample in = make_sample();
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        assert(full == 528 && buf[8] == 9);
+        assert(full == 592 && buf[8] == 10);
         Sample out{};
         assert(sample_decode(buf, full - 1, &out) != 0);
-        buf[8] = 7;                            // version 9 → 7
+        buf[8] = 7;                            // version 10 → 7
         constexpr size_t kV7Size = 256;
         out.tcp.present = true;
         out.proc.zombie = 99;
@@ -462,7 +484,7 @@ int main() {
         assert(out.tcp.established == 0 && out.fs.max_used_percent == 0.0);
         assert(out.groups == kGroupsV7);
         assert(!out.icmp.present && out.icmp.in_msgs_per_sec == 0.0);
-        buf[8] = 10;                           // a version from the future
+        buf[8] = 11;                           // a version from the future
         assert(sample_decode(buf, full, &out) != 0);
     }
 
@@ -476,7 +498,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 8;                            // version 9 → 8
+        buf[8] = 8;                            // version 10 → 8
         constexpr size_t kV8Size = 488;
         Sample out{};
         out.icmp.present = true;
@@ -486,6 +508,28 @@ int main() {
         assert(out.groups == in.groups && out.clock.present && out.udp.present);
         assert(bitwise_eq(out.clock.offset_ms, in.clock.offset_ms));
         assert(!out.icmp.present && out.icmp.in_msgs_per_sec == 0.0);
+    }
+
+    // 11i. v9 backward compat (budyk 0.8.6 to 0.8.12) — version=9, length
+    //      528: all of v9 parsed, ICMP included, the groups as stored; the
+    //      cgroup, which v10 adds, zero (and not in groups: v9 never set
+    //      that bit). One byte short of v9 is rejected.
+    {
+        Sample in = make_sample();
+        in.groups = kGroupsAll & ~uint32_t(kGroupCgroup);
+        uint8_t buf[1024] = {0};
+        size_t  full = 0;
+        assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
+        buf[8] = 9;                            // version 10 → 9
+        constexpr size_t kV9Size = 528;
+        Sample out{};
+        out.cgroup.present      = true;
+        out.cgroup.memory_limit = 7;
+        assert(sample_decode(buf, kV9Size - 1, &out) != 0);
+        assert(sample_decode(buf, kV9Size, &out) == 0);
+        assert(out.groups == in.groups && out.icmp.present);
+        assert(bitwise_eq(out.icmp.in_msgs_per_sec, in.icmp.in_msgs_per_sec));
+        assert(!out.cgroup.present && out.cgroup.memory_limit == 0 && out.cgroup.cpu_limit == 0.0);
     }
 
     // 12. v3 with length that truncates the proc tail — rejected.

@@ -53,6 +53,8 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if (wants(kGroupTcp))     run(kNetstat,      budyk_collect_netstat_linux(&ctx->netstat, &c));
     if (wants(kGroupFs))      run(kGroupFs,      budyk_collect_fs_linux_ex(&c, list(kDetailMounts)));
     if (wants(kGroupClock))   run(kGroupClock,   budyk_collect_clock_linux(&c));
+    // After cpu and mem: their host totals are the cgroup's ceiling.
+    if (wants(kGroupCgroup))  run(kGroupCgroup,  budyk_collect_cgroup_linux(&ctx->cgroup, &c));
 #elif defined(BUDYK_FREEBSD)
     run(kGroupCpu, budyk_collect_cpu_freebsd_ex(&ctx->cpu, &c, list(kDetailCores)));
     run(kGroupMem | kGroupSwap, budyk_collect_memory_freebsd(&c));
@@ -204,9 +206,20 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     s->clock.max_error_ms = c.clock.max_error_ms;
     s->clock.synced       = (c.clock.synced != 0);
     s->clock.present      = (c.clock.present != 0);
+    s->cgroup.memory_limit             = c.cgroup.memory_limit;
+    s->cgroup.memory_used              = c.cgroup.memory_used;
+    s->cgroup.memory_available         = c.cgroup.memory_available;
+    s->cgroup.memory_available_percent = c.cgroup.memory_available_percent;
+    s->cgroup.cpu_limit                = c.cgroup.cpu_limit;
+    s->cgroup.cpu_percent              = c.cgroup.cpu_percent;
+    s->cgroup.cpu_throttled_percent    = c.cgroup.cpu_throttled_percent;
+    s->cgroup.oom_kills                = c.cgroup.oom_kills;
+    s->cgroup.memory_limited           = (c.cgroup.memory_limited != 0);
+    s->cgroup.cpu_limited              = (c.cgroup.cpu_limited != 0);
+    s->cgroup.present                  = (c.cgroup.present != 0);
     s->uptime_seconds         = c.uptime_seconds;
 
-    constexpr uint32_t kRateGroups = kGroupCpu | kGroupDisk | kGroupNet | kNetstat;
+    constexpr uint32_t kRateGroups = kGroupCpu | kGroupDisk | kGroupNet | kNetstat | kGroupCgroup;
     constexpr uint32_t kRateLists  = kDetailCores | kDetailDisks | kDetailInterfaces |
                                      kDetailProcesses;
     // A list goes with its group's collector.
@@ -244,6 +257,8 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
         have       &= ~kGroupCpu;
         have_lists &= ~kDetailCores;
     }
+    // The first read of a cgroup, or of another one budyk moved to.
+    if (ctx->cgroup.baseline != 0) have &= ~kGroupCgroup;
     ctx->last_wall_ns = s->timestamp_nanos;
     ctx->last_mono_ns = mono;
     ctx->last_groups = read;

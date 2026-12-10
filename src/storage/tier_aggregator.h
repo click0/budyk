@@ -15,22 +15,27 @@ namespace budyk {
 /// Per field (spec §1 leaves the choice open):
 ///   mean      cpu.*_percent, mem.available(+_percent),
 ///             swap.used(+_percent), load.*, disk.*_bytes_per_sec,
-///             net.*_bytes_per_sec, tcp / udp / icmp.*_per_sec — what
-///             the window looked like on average; byte counts are rounded
+///             net.*_bytes_per_sec, tcp / udp / icmp.*_per_sec,
+///             cgroup.memory_used, memory_available(+_percent),
+///             cpu_percent, cpu_throttled_percent — what the window
+///             looked like on average; byte counts are rounded
 ///   max       proc.* (every state, threads), tcp.established,
 ///             tcp.time_wait, thermal.max_celsius, self_.rss_bytes,
 ///             fs.max_used_percent, fs.max_inodes_used_percent,
 ///             clock.max_error_ms — a spike inside the window stays
 ///             visible; clock.offset_ms keeps the largest |offset|
 ///   min       entropy.available_bits — so does a drained pool
-///   sum       file_watch.events_this_tick — events in the whole window
+///   sum       file_watch.events_this_tick, cgroup.oom_kills — events in
+///             the whole window
 ///   any       the present flags
 ///   all       clock.synced (of the samples that read the clock)
 ///   last      timestamp_nanos (the window's end), the counts and totals
 ///             (cpu.count, mem.total, swap.total, disk.device_count,
 ///             net.interface_count, thermal.sensor_count, fs.count,
-///             file_watch.watched_count), uptime_seconds and the
+///             file_watch.watched_count), uptime_seconds, the
 ///             cumulative self_ fields (peak_rss_bytes, cpu_*_seconds)
+///             and the cgroup's limits (memory_limit, cpu_limit and
+///             their limited flags)
 /// Each group comes from the samples that have it (Sample::groups): its
 /// means divide by their number, its last fields are the last of them,
 /// and the result has every group some sample had. A group no sample had
@@ -54,7 +59,7 @@ public:
     void   reset();
 
 private:
-    static constexpr unsigned kGroupCount = 17;   ///< MetricGroup bits
+    static constexpr unsigned kGroupCount = 18;   ///< MetricGroup bits
 
     Level    out_level_;
     size_t   n_;
@@ -78,6 +83,7 @@ private:
     double   tcp_rate_sum_[6];      ///< active, passive, retransmits, in, out, errors
     double   udp_rate_sum_[4];      ///< in, out, no port, errors
     double   icmp_rate_sum_[4];     ///< in, out, errors in, unreachable in
+    double   cgroup_sum_[5];        ///< memory used, available, available %, CPU %, throttled %
 
     /// Extremes, sums, flags.
     uint32_t proc_total_max_;
@@ -93,6 +99,8 @@ private:
     TcpStats     tcp_;        ///< established / time_wait max, present
     bool         udp_present_;
     bool         icmp_present_;
+    uint64_t     cgroup_oom_sum_;
+    bool         cgroup_present_;
     FsStats      fs_max_;     ///< the two percentages max, present
     ClockStats   clock_;      ///< offset (largest |x|), max error, synced, present
 

@@ -303,6 +303,36 @@ int main() {
         assert(out.timestamp_nanos == 5000);
     }
 
+    // 10. The cgroup: its use a mean, its OOM kills summed (every kill in
+    //     the window counts), its limits the last, present if any had it.
+    {
+        TierAggregator agg(Level::L2);
+        for (int i = 0; i < 4; ++i) {
+            Sample x = mk(6000 + static_cast<uint64_t>(i), Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+            x.cgroup.memory_limit             = i < 3 ? 1024 : 512;    // lowered in the window
+            x.cgroup.memory_used              = 100 * static_cast<uint64_t>(i + 1);   // → 250
+            x.cgroup.memory_available         = 400;
+            x.cgroup.memory_available_percent = 10.0 * (i + 1);       // → 25
+            x.cgroup.cpu_limit                = 1.5;
+            x.cgroup.cpu_percent              = i == 0 ? 100.0 : 0.0; // → 25
+            x.cgroup.cpu_throttled_percent    = 8.0;
+            x.cgroup.oom_kills                = i == 1 || i == 3 ? 2 : 0;   // → 4
+            x.cgroup.memory_limited           = i == 3;
+            x.cgroup.cpu_limited              = true;
+            x.cgroup.present                  = i == 2;
+            agg.add(x);
+        }
+        Sample out{};
+        assert(agg.fold(&out));
+        assert((out.groups & kGroupCgroup) != 0 && out.cgroup.present);
+        assert(out.cgroup.memory_used == 250 && out.cgroup.memory_available == 400);
+        assert(near(out.cgroup.memory_available_percent, 25.0));
+        assert(near(out.cgroup.cpu_percent, 25.0) && near(out.cgroup.cpu_throttled_percent, 8.0));
+        assert(out.cgroup.oom_kills == 4);
+        assert(out.cgroup.memory_limit == 512 && out.cgroup.memory_limited);
+        assert(near(out.cgroup.cpu_limit, 1.5) && out.cgroup.cpu_limited);
+    }
+
     std::printf("test_tier_aggregator: PASS\n");
     return 0;
 }

@@ -372,6 +372,8 @@ double sample_number(const std::string& body, const char* section,
     if (pos == std::string::npos || pos >= end) return fallback;
     pos += needle.size();
     while (pos < end && (body[pos] == ' ' || body[pos] == '\t')) ++pos;
+    if (body.compare(pos, 4, "true") == 0)  return 1.0;
+    if (body.compare(pos, 5, "false") == 0) return 0.0;
     char* endp = nullptr;
     const double v = std::strtod(body.c_str() + pos, &endp);
     if (endp == body.c_str() + pos) return fallback;
@@ -767,6 +769,20 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
             if (has(5, "Swap", "swap"))
                 ::mvprintw(5, 0, "Swap   %5.1f%% %s",
                            swap_us, bar(swap_us, barw).c_str());
+            // The cgroup budyk runs in, where it has a limit (a
+            // container's); nothing where it has none, or none to read.
+            if (tui_detail::sample_has_group(b, "cgroup") &&
+                sample_number(b, "cgroup", "present") != 0.0 &&
+                (sample_number(b, "cgroup", "memory_limited") != 0.0 ||
+                 sample_number(b, "cgroup", "cpu_limited") != 0.0)) {
+                const double cg_used = 100.0 - sample_number(b, "cgroup", "memory_available_percent");
+                ::mvprintw(6, 0, "cgroup %5.1f%% %s of %s   CPU %.0f%% of %.2f   %.0f%% throttled",
+                           cg_used, bar(cg_used, barw).c_str(),
+                           fmt_bytes(static_cast<uint64_t>(sample_number(b, "cgroup", "memory_limit"))).c_str(),
+                           sample_number(b, "cgroup", "cpu_percent"),
+                           sample_number(b, "cgroup", "cpu_limit"),
+                           sample_number(b, "cgroup", "cpu_throttled_percent"));
+            }
             if (has(7, "Load", "load"))
                 ::mvprintw(7, 0, "Load   %.2f / %.2f / %.2f", load1, load5, load15);
             if (has(8, "Disk", "disk"))

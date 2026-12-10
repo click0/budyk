@@ -227,6 +227,23 @@ std::string sample_to_json(const Sample& s) {
     out.append(s.clock.present ? "true" : "false");
     out.append("},");
 
+    out.append("\"cgroup\":{");
+    append_kv_uint  (&out, "memory_limit",             s.cgroup.memory_limit);             out.push_back(',');
+    append_kv_uint  (&out, "memory_used",              s.cgroup.memory_used);              out.push_back(',');
+    append_kv_uint  (&out, "memory_available",         s.cgroup.memory_available);         out.push_back(',');
+    append_kv_double(&out, "memory_available_percent", s.cgroup.memory_available_percent); out.push_back(',');
+    append_kv_double(&out, "cpu_limit",                s.cgroup.cpu_limit);                out.push_back(',');
+    append_kv_double(&out, "cpu_percent",              s.cgroup.cpu_percent);              out.push_back(',');
+    append_kv_double(&out, "cpu_throttled_percent",    s.cgroup.cpu_throttled_percent);    out.push_back(',');
+    append_kv_uint  (&out, "oom_kills",                s.cgroup.oom_kills);                out.push_back(',');
+    out.append("\"memory_limited\":");
+    out.append(s.cgroup.memory_limited ? "true" : "false");
+    out.append(",\"cpu_limited\":");
+    out.append(s.cgroup.cpu_limited ? "true" : "false");
+    out.append(",\"present\":");
+    out.append(s.cgroup.present ? "true" : "false");
+    out.append("},");
+
     append_kv_double(&out, "uptime_seconds", s.uptime_seconds);
     out.push_back('}');
     return out;

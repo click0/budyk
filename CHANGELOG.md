@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The `cgroup` group: a container's limits and its use of them.**
+  budyk in a container limited with `-m` or `--cpus` reported the
+  host's memory and CPU count, and a rule could not see the container's
+  own pressure. The new group is the cgroup budyk runs in, in a
+  container the container's (Linux, cgroup v2 or v1):
+  `memory_limit`, `memory_used` (the inactive page cache left out, as
+  `docker stats` does), `memory_available` and
+  `memory_available_percent`, `cpu_limit` (CPUs: the quota, the cpuset,
+  the host's), `cpu_percent` of that limit, `cpu_throttled_percent` of
+  the quota's periods, `oom_kills` since the last tick, the
+  `memory_limited` and `cpu_limited` flags, and `present`. Each limit is
+  the lowest of the cgroup's and its parents' and no more than the host
+  has, so without one the group reads as the host does. It is in the
+  rules (`cgroup.memory_available_percent < 10`), the API, the history
+  (folded as the other groups are: the use averaged, the OOM kills
+  summed) and on the dashboard: a row where there is a limit, and two
+  history charts. `mem` and `cpu` stay the host's: the compose file
+  runs budyk as the host's monitor (`pid: host`), and a limit on its
+  own container is not the host's. FreeBSD has no cgroups: `present` is
+  false there.
+
+### Changed
+
+- **Records grow to 606 bytes (codec v10)** for the cgroup group. A ring
+  of 0.8.6 to 0.8.12 (542-byte records) or older is converted when the
+  daemon starts, as on the earlier upgrades (`tests/smoke/upgrade.sh`
+  against 0.8.12). A 0.8.12 daemon does not open the converted rings.
+
 ## [0.8.12] — 2026-12-09
 
 A dashboard on FreeBSD under an alerts flood. The hub writes to a

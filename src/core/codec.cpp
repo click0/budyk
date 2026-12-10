@@ -19,7 +19,8 @@ constexpr uint32_t kVersionV6    = 6;
 constexpr uint32_t kVersionV7    = 7;
 constexpr uint32_t kVersionV8    = 8;
 constexpr uint32_t kVersionV9    = 9;
-constexpr uint32_t kVersionWrite = kVersionV9;
+constexpr uint32_t kVersionV10   = 10;
+constexpr uint32_t kVersionWrite = kVersionV10;
 
 // v1 layout (unchanged — still decoded for records written before the bump).
 constexpr size_t kEncodedSizeV1 =
@@ -82,9 +83,19 @@ constexpr size_t kEncodedSizeV9 =
       kEncodedSizeV8
     + 4 * 8 + 1 + 7;
 
+// v10 appends the cgroup: memory limit, used, available, available %,
+// CPU limit, CPU %, throttled %, OOM kills, the two limited flags and
+// present (64 bytes).
+constexpr size_t kEncodedSizeV10 =
+      kEncodedSizeV9
+    + 3 * 8 + 8                 // memory: limit, used, available; available %
+    + 3 * 8                     // cpu: limit, %, throttled %
+    + 4 + 1 + 1 + 1 + 1;        // oom_kills, memory_limited, cpu_limited, present, pad
+
 constexpr size_t kMinSize[] = {
     0, kEncodedSizeV1, kEncodedSizeV2, kEncodedSizeV3, kEncodedSizeV4,
     kEncodedSizeV5, kEncodedSizeV6, kEncodedSizeV7, kEncodedSizeV8, kEncodedSizeV9,
+    kEncodedSizeV10,
 };
 
 inline void put_u8 (uint8_t*& p, uint8_t  v)         { *p++ = v; }
@@ -101,11 +112,11 @@ inline void     skip   (const uint8_t*& p, size_t n) { p += n; }
 
 } // namespace
 
-size_t sample_max_encoded_size() { return kEncodedSizeV9; }
+size_t sample_max_encoded_size() { return kEncodedSizeV10; }
 
 int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     if (s == nullptr || buf == nullptr || out_len == nullptr) return -1;
-    if (cap < kEncodedSizeV9) return -2;
+    if (cap < kEncodedSizeV10) return -2;
 
     auto* p = static_cast<uint8_t*>(buf);
     std::memcpy(p, kMagic, 8); p += 8;
@@ -227,7 +238,20 @@ int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     put_u8 (p, s->icmp.present ? 1 : 0);
     put_pad(p, 7);
 
-    *out_len = kEncodedSizeV9;
+    put_u64(p, s->cgroup.memory_limit);
+    put_u64(p, s->cgroup.memory_used);
+    put_u64(p, s->cgroup.memory_available);
+    put_f64(p, s->cgroup.memory_available_percent);
+    put_f64(p, s->cgroup.cpu_limit);
+    put_f64(p, s->cgroup.cpu_percent);
+    put_f64(p, s->cgroup.cpu_throttled_percent);
+    put_u32(p, s->cgroup.oom_kills);
+    put_u8 (p, s->cgroup.memory_limited ? 1 : 0);
+    put_u8 (p, s->cgroup.cpu_limited ? 1 : 0);
+    put_u8 (p, s->cgroup.present ? 1 : 0);
+    put_pad(p, 1);
+
+    *out_len = kEncodedSizeV10;
     return 0;
 }
 
@@ -240,7 +264,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     p += 8;
 
     uint32_t version = get_u32(p);
-    if (version < kVersionV1 || version > kVersionV9) return -4;
+    if (version < kVersionV1 || version > kVersionV10) return -4;
     if (len < kMinSize[version])                       return -2;
     (void)get_u32(p);
 
@@ -339,7 +363,8 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->proc.zombie   = out->proc.threads = 0;
     out->cpu.user_percent = out->cpu.system_percent = out->cpu.iowait_percent = 0.0;
     out->cpu.irq_percent  = out->cpu.steal_percent  = out->cpu.idle_percent   = 0.0;
-    out->icmp = IcmpStats{};
+    out->icmp   = IcmpStats{};
+    out->cgroup = CgroupStats{};
     if (version < kVersionV8) {
         // Before v8 every group a record held was always collected, and
         // what it holds is its version's: v1 cpu, mem, swap, load and
@@ -411,6 +436,20 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->icmp.in_dest_unreachs_per_sec = get_f64(p);
     out->icmp.present                  = (get_u8(p) != 0);
     skip(p, 7);
+
+    if (version < kVersionV10) return 0;   // no cgroup before v10; groups says so
+    out->cgroup.memory_limit             = get_u64(p);
+    out->cgroup.memory_used              = get_u64(p);
+    out->cgroup.memory_available         = get_u64(p);
+    out->cgroup.memory_available_percent = get_f64(p);
+    out->cgroup.cpu_limit                = get_f64(p);
+    out->cgroup.cpu_percent              = get_f64(p);
+    out->cgroup.cpu_throttled_percent    = get_f64(p);
+    out->cgroup.oom_kills                = get_u32(p);
+    out->cgroup.memory_limited           = (get_u8(p) != 0);
+    out->cgroup.cpu_limited              = (get_u8(p) != 0);
+    out->cgroup.present                  = (get_u8(p) != 0);
+    skip(p, 1);
     return 0;
 }
 

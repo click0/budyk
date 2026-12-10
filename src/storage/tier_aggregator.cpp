@@ -50,6 +50,9 @@ void TierAggregator::reset() {
     for (double& v : udp_rate_sum_) v = 0.0;
     for (double& v : icmp_rate_sum_) v = 0.0;
     icmp_present_ = false;
+    for (double& v : cgroup_sum_) v = 0.0;
+    cgroup_oom_sum_ = 0;
+    cgroup_present_ = false;
     proc_max_    = ProcessStats{};
     tcp_         = TcpStats{};
     udp_present_ = false;
@@ -154,6 +157,16 @@ void TierAggregator::add(const Sample& s) {
         for (int i = 0; i < 4; ++i) icmp_rate_sum_[i] += rates[i];
         icmp_present_ = icmp_present_ || s.icmp.present;
     }
+    if ((g & kGroupCgroup) != 0) {
+        const double v[5] = { static_cast<double>(s.cgroup.memory_used),
+                              static_cast<double>(s.cgroup.memory_available),
+                              s.cgroup.memory_available_percent, s.cgroup.cpu_percent,
+                              s.cgroup.cpu_throttled_percent };
+        for (int i = 0; i < 5; ++i) cgroup_sum_[i] += v[i];
+        cgroup_oom_sum_ += s.cgroup.oom_kills;
+        cgroup_present_  = cgroup_present_ || s.cgroup.present;
+        last_.cgroup     = s.cgroup;
+    }
     if ((g & kGroupFs) != 0) {
         fs_max_.max_used_percent        = std::max(fs_max_.max_used_percent, s.fs.max_used_percent);
         fs_max_.max_inodes_used_percent = std::max(fs_max_.max_inodes_used_percent,
@@ -251,6 +264,13 @@ bool TierAggregator::fold(Sample* out) {
     r.icmp.in_errors_per_sec        = icmp_rate_sum_[2] * inv_n(kGroupIcmp);
     r.icmp.in_dest_unreachs_per_sec = icmp_rate_sum_[3] * inv_n(kGroupIcmp);
     r.icmp.present                  = icmp_present_;
+    r.cgroup.memory_used              = mean_u64(cgroup_sum_[0], inv_n(kGroupCgroup));
+    r.cgroup.memory_available         = mean_u64(cgroup_sum_[1], inv_n(kGroupCgroup));
+    r.cgroup.memory_available_percent = cgroup_sum_[2] * inv_n(kGroupCgroup);
+    r.cgroup.cpu_percent              = cgroup_sum_[3] * inv_n(kGroupCgroup);
+    r.cgroup.cpu_throttled_percent    = cgroup_sum_[4] * inv_n(kGroupCgroup);
+    r.cgroup.oom_kills = static_cast<uint32_t>(std::min<uint64_t>(cgroup_oom_sum_, UINT32_MAX));
+    r.cgroup.present   = cgroup_present_;
     r.fs.max_used_percent        = fs_max_.max_used_percent;
     r.fs.max_inodes_used_percent = fs_max_.max_inodes_used_percent;
     r.fs.present                 = fs_max_.present;

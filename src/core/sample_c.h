@@ -122,6 +122,23 @@ typedef struct {
     uint8_t  present;       /**< 0 = platform has no entropy_avail surface */
 } budyk_entropy_c;
 
+/** The cgroup budyk runs in (budyk::CgroupStats): its memory and CPU
+ * limits, the lowest of its own and its parents' and no more than the
+ * host has, and what it uses of them. */
+typedef struct {
+    uint64_t memory_limit;
+    uint64_t memory_used;               /**< the inactive page cache left out */
+    uint64_t memory_available;
+    double   memory_available_percent;
+    double   cpu_limit;                 /**< CPUs */
+    double   cpu_percent;               /**< of cpu_limit */
+    double   cpu_throttled_percent;     /**< of the quota's periods */
+    uint32_t oom_kills;                 /**< since the last read */
+    uint8_t  memory_limited;
+    uint8_t  cpu_limited;
+    uint8_t  present;                   /**< 0 = no cgroup to read */
+} budyk_cgroup_c;
+
 typedef struct {
     uint64_t rss_bytes;
     uint64_t peak_rss_bytes;
@@ -153,6 +170,7 @@ typedef struct {
     budyk_icmp_c    icmp;
     budyk_fs_c      fs;
     budyk_clock_c   clock;
+    budyk_cgroup_c  cgroup;
     double          uptime_seconds;
 } budyk_sample_c;
 
@@ -448,6 +466,41 @@ const char* budyk_linux_sys_root(void);
 int budyk_collect_fs_linux     (budyk_sample_c* s);
 int budyk_collect_fs_linux_ex  (budyk_sample_c* s, budyk_detail_c* d);
 int budyk_collect_clock_linux  (budyk_sample_c* s);
+
+/** Where the cgroup collector reads, found from `<proc>/self/cgroup` and
+ * `<proc>/self/mountinfo` (cgroup v2, or v1's memory, cpu, cpuacct and
+ * cpuset hierarchies), and its previous counters for the rates. Zero it
+ * once and pass the same one every time. */
+typedef struct {
+    char     mem_dir[512];      /**< "" = none found */
+    char     cpu_dir[512];      /**< cpu.max / cpu.stat (v2), cpu.cfs_* / cpu.stat (v1) */
+    char     acct_dir[512];     /**< v1's cpuacct.usage; v2: cpu_dir */
+    char     cpuset_dir[512];
+    char     mem_top[512];      /**< the mount points: a limit is looked for from */
+    char     cpu_top[512];      /**< each dir up to these */
+    uint8_t  mem_v2, cpu_v2;    /**< which hierarchy each is in */
+    uint8_t  resolved;
+    uint64_t usage_ns, periods, throttled, oom_kills;   /**< at the previous read */
+    uint64_t prev_ns;
+    int      has_prev;
+    /** This read is a baseline, not a reading: the first, or the dirs
+     * changed since the previous one (budyk moved to another cgroup). */
+    int      baseline;
+} budyk_cgroup_ctx_c;
+
+/** The cgroup's limits and use into s->cgroup. Reads s->mem.total and
+ * s->cpu.count as the host's (collect memory and CPU first) and
+ * s->timestamp_nanos for the rates. No cgroup to read is present = 0
+ * and 0, not an error. src/collector/linux/cgroup.c. */
+int budyk_collect_cgroup_linux(budyk_cgroup_ctx_c* ctx, budyk_sample_c* s);
+/** Parsers behind it, exported for the fixture tests: the CPUs of a
+ * cpuset list ("0-3,8,10-11": 7), 0 for an empty or malformed one; a
+ * limit file's value (memory.max, memory.limit_in_bytes: "max", or a
+ * v1 limit of 2^62 or more, is none: UINT64_MAX), -1 when unreadable;
+ * the quota of a cpu.max line ("150000 100000": 1.5, "max ...": 0). */
+uint32_t budyk_cgroup_cpuset_count(const char* list);
+int      budyk_cgroup_parse_limit(const char* text, uint64_t* out);
+double   budyk_cgroup_parse_cpu_max(const char* text);
 
 /// FreeBSD collectors. Same shape as Linux ones; built only when
 /// BUDYK_PLATFORM=freebsd. Returns 0 on success, negative errno on failure.

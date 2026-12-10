@@ -22,6 +22,7 @@ void clear_groups(Sample* s, uint32_t groups) {
     if ((groups & kGroupIcmp)      != 0) s->icmp       = IcmpStats{};
     if ((groups & kGroupFs)        != 0) s->fs         = FsStats{};
     if ((groups & kGroupClock)     != 0) s->clock      = ClockStats{};
+    if ((groups & kGroupCgroup)    != 0) s->cgroup     = CgroupStats{};
     s->groups &= ~groups;
 }
 

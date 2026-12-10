@@ -35,7 +35,8 @@ std::string json_quote(const std::string& s);
 
 /// The number at `section`.`key` in the newest sample of an /api/samples
 /// body, e.g. ("mem", "total"). section == nullptr looks up a top-level
-/// sample field such as "uptime_seconds". fallback if it isn't there.
+/// sample field such as "uptime_seconds"; true and false read 1 and 0
+/// (cgroup.memory_limited). fallback if it isn't there.
 double sample_number(const std::string& body, const char* section,
                      const char* key, double fallback = 0.0);
 
