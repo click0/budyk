@@ -7,17 +7,25 @@
 #
 # The compiler is clang 18, the cross toolchain's first choice
 # (BUDYK_FREEBSD_CLANG_VERSIONS in cmake/toolchains/freebsd.cmake: 18,
-# then 21): clang-18, lld-18 and llvm-18. Each TOOL (clang-tidy, ...) is
+# then 21): clang-18, lld-18 and llvm-18; where the archive has no
+# clang-18 (GitHub's ubuntu-26.04 image of 2026-12-07 found none), 21,
+# as the toolchain itself falls back. Each TOOL (clang-tidy, ...) is
 # of the version of SYSROOT's libc++ instead, N (FreeBSD 14.5: 21), since
 # it reads those headers and clang-tidy 18 misreads 14.5's libc++ 21:
-# TOOL-N. In a GitHub job, BUDYK_LLVM=18 (the compiler's: llvm-strip-18)
+# TOOL-N. In a GitHub job, BUDYK_LLVM (the compiler's: llvm-strip-18)
 # and BUDYK_LIBCXX_LLVM=N (clang-tidy-N) go into its environment and
-# /usr/lib/llvm-18/bin first on its PATH for the steps after (the
-# versioned packages have no plain llvm-strip, llvm-ar, ...).
+# /usr/lib/llvm-<compiler's>/bin first on its PATH for the steps after
+# (the versioned packages have no plain llvm-strip, llvm-ar, ...).
 set -eu
 SYSROOT=${1:?usage: apt-install-llvm.sh SYSROOT [TOOL...]}
 shift
+# The package lists first: whether the archive has clang-18 is theirs.
+"$(dirname "$0")/apt-install.sh" || exit 1
 CC_LLVM=18
+if ! apt-cache policy clang-18 2> /dev/null | grep -q 'Candidate: [0-9]'; then
+    echo "apt-install-llvm.sh: the archive has no clang-18: LLVM 21, the toolchain's next"
+    CC_LLVM=21
+fi
 config=$SYSROOT/usr/include/c++/v1/__config
 v=$(sed -nE 's/^#[[:space:]]*define[[:space:]]+_LIBCPP_VERSION[[:space:]]+([0-9]+).*/\1/p' "$config" | head -1)
 [ -n "$v" ] || { echo "apt-install-llvm.sh: no _LIBCPP_VERSION in $config" >&2; exit 1; }

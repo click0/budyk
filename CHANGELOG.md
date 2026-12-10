@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.13] — 2026-12-10
+
+A container's limits. budyk in a container limited with `-m` or
+`--cpus` reported the host's memory and CPU count; the new `cgroup`
+group is the cgroup budyk runs in, in a container the container's
+(Linux, cgroup v2 or v1): its memory and CPU limits, what it uses of
+them, the quota's periods throttled and the OOM kills, in the rules, the
+API, the history and on the dashboard. `mem` and `cpu` stay the host's.
+Records grow to 606 bytes (codec v10): the rings of 0.8.6 to 0.8.12 are
+converted when the daemon starts. The libraries are 0.8.12's (libyaml
+0.2.7, Lua 5.4.8, Argon2 20190702), from budyk-static-deps 1.0.1.
+
 ### Added
 
 - **The `cgroup` group: a container's limits and its use of them.**
@@ -36,6 +48,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of 0.8.6 to 0.8.12 (542-byte records) or older is converted when the
   daemon starts, as on the earlier upgrades (`tests/smoke/upgrade.sh`
   against 0.8.12). A 0.8.12 daemon does not open the converted rings.
+- **A release tarball has its READMEs, CHANGELOG and man page, or the
+  release fails.** The build copied each only if it was there, and a
+  copy that failed went by in silence. CI's actions run on Node 24
+  (checkout v5, upload-artifact v6, download-artifact v7,
+  action-gh-release v3): Node 20 is deprecated on GitHub's runners.
+- **The FreeBSD cross builds take LLVM 21 where Ubuntu's archive has no
+  clang 18**, as the toolchain file already did: GitHub's ubuntu-26.04
+  image of 7 December 2026 has none, and installing clang-18 failed
+  the release's aarch64 build. Where the archive has it, clang 18 is
+  still the compiler.
 
 ## [0.8.12] — 2026-12-09
 
@@ -2836,6 +2858,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.13]: https://github.com/click0/budyk/releases/tag/v0.8.13
 [0.8.12]: https://github.com/click0/budyk/releases/tag/v0.8.12
 [0.8.11]: https://github.com/click0/budyk/releases/tag/v0.8.11
 [0.8.10]: https://github.com/click0/budyk/releases/tag/v0.8.10
