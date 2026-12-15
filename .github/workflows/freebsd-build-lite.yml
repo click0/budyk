@@ -31,42 +31,52 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Build + test on FreeBSD
-        uses: cross-platform-actions/action@v1.6.0
-        timeout-minutes: 20
+      - name: Start a FreeBSD VM
+        uses: cross-platform-actions/action@v1.8.0
+        timeout-minutes: 10
         with:
           operating_system: freebsd
           version: '14.5'
           shell: sh
-          run: |
-            set -ex
 
-            echo "::group::Install dependencies"
-            # cmake-core: 15's packages have no cmake metaport.
-            sudo pkg install -y cmake-core pkgconf lua54 libyaml libargon2
-            echo "::endgroup::"
+      # In the VM, through cpa.sh: the script comes in on its shell's
+      # stdin, so the braces have the shell read all of it before it
+      # runs, and a command that reads its stdin reads /dev/null, not
+      # the rest of the script.
+      - name: Build + test on FreeBSD
+        timeout-minutes: 20
+        shell: cpa.sh {0}
+        run: |
+          {
+          set -ex
 
-            echo "::group::System info"
-            uname -a
-            c++ --version
-            NCPU=$(sysctl -n hw.ncpu)
-            # Cap parallelism to avoid VM OOM on larger objects.
-            JOBS=$(( NCPU < 3 ? NCPU : 2 ))
-            echo "ncpu=$NCPU jobs=$JOBS"
-            echo "::endgroup::"
+          echo "::group::Install dependencies"
+          # cmake-core: 15's packages have no cmake metaport.
+          sudo pkg install -y cmake-core pkgconf lua54 libyaml libargon2
+          echo "::endgroup::"
 
-            echo "::group::Configure"
-            cmake -B build \
-              -DBUDYK_PLATFORM=freebsd \
-              -DSTATIC_LINK=OFF \
-              -DBUILD_TESTS=ON \
-              -DENABLE_WERROR=ON
-            echo "::endgroup::"
+          echo "::group::System info"
+          uname -a
+          c++ --version
+          NCPU=$(sysctl -n hw.ncpu)
+          # Cap parallelism to avoid VM OOM on larger objects.
+          JOBS=$(( NCPU < 3 ? NCPU : 2 ))
+          echo "ncpu=$NCPU jobs=$JOBS"
+          echo "::endgroup::"
 
-            echo "::group::Build"
-            cmake --build build -j"$JOBS"
-            echo "::endgroup::"
+          echo "::group::Configure"
+          cmake -B build \
+            -DBUDYK_PLATFORM=freebsd \
+            -DSTATIC_LINK=OFF \
+            -DBUILD_TESTS=ON \
+            -DENABLE_WERROR=ON
+          echo "::endgroup::"
 
-            echo "::group::Run ctest"
-            ctest --test-dir build --output-on-failure
-            echo "::endgroup::"
+          echo "::group::Build"
+          cmake --build build -j"$JOBS"
+          echo "::endgroup::"
+
+          echo "::group::Run ctest"
+          ctest --test-dir build --output-on-failure
+          echo "::endgroup::"
+          } < /dev/null

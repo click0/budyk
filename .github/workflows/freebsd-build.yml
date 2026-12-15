@@ -71,115 +71,125 @@ jobs:
           cp "$RUNNER_TEMP/build-cross/src/budyk" budyk-cross
           file budyk-cross
 
-      - name: Build + test on FreeBSD
-        uses: cross-platform-actions/action@v1.6.0
-        timeout-minutes: 45
+      - name: Start a FreeBSD VM
+        uses: cross-platform-actions/action@v1.8.0
+        timeout-minutes: 10
         with:
           operating_system: freebsd
           version: ${{ matrix.freebsd-version }}
           shell: sh
           memory: 6G
           cpu_count: 3
-          run: |
-            set -ex
 
-            echo "::group::Install dependencies"
-            # curl and python3: the smoke scripts' HTTP and WebSocket clients.
-            # cmake-core: FreeBSD 15's packages no longer have the cmake
-            # metaport (14's have both); cmake-core holds bin/cmake.
-            sudo pkg install -y cmake-core pkgconf lua54 libyaml libargon2 curl python3
+      # In the VM, through cpa.sh: the script comes in on its shell's
+      # stdin, so the braces have the shell read all of it before it
+      # runs, and a command that reads its stdin reads /dev/null, not
+      # the rest of the script.
+      - name: Build + test on FreeBSD
+        timeout-minutes: 45
+        shell: cpa.sh {0}
+        run: |
+          {
+          set -ex
+
+          echo "::group::Install dependencies"
+          # curl and python3: the smoke scripts' HTTP and WebSocket clients.
+          # cmake-core: FreeBSD 15's packages no longer have the cmake
+          # metaport (14's have both); cmake-core holds bin/cmake.
+          sudo pkg install -y cmake-core pkgconf lua54 libyaml libargon2 curl python3
+          echo "::endgroup::"
+
+          echo "::group::System info"
+          uname -a
+          c++ --version
+          NCPU=$(sysctl -n hw.ncpu)
+          JOBS=$(( NCPU < 3 ? NCPU : 2 ))
+          echo "ncpu=$NCPU jobs=$JOBS"
+          df -h
+          echo "::endgroup::"
+
+          echo "::group::Configure"
+          cmake -B build \
+            -DBUDYK_PLATFORM=freebsd \
+            -DSTATIC_LINK=OFF \
+            -DBUILD_TESTS=ON \
+            -DENABLE_WERROR=ON
+          echo "::endgroup::"
+
+          echo "::group::Build"
+          cmake --build build -j"$JOBS"
+          ls -la build/src/budyk || true
+          file build/src/budyk || true
+          echo "::endgroup::"
+
+          echo "::group::Run ctest"
+          ctest --test-dir build --output-on-failure
+          echo "::endgroup::"
+
+          echo "::group::Static build + ctest (the release configuration)"
+          # The static libyaml, Lua and Argon2 as the release takes them:
+          # budyk-static-deps, pinned in cmake/static-deps.sh (FreeBSD's
+          # libyaml package has no static archive since 0.2.7).
+          cmake/static-deps.sh host /tmp/budyk-static-deps
+          cmake -B build-static \
+            -DBUDYK_PLATFORM=freebsd \
+            -DSTATIC_LINK=ON \
+            -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
+            -DBUILD_TESTS=ON \
+            -DENABLE_WERROR=ON
+          # The packages are installed too (the shared build above):
+          # the static one must have taken the archive's.
+          tests/check_static_deps.sh build-static /tmp/budyk-static-deps
+          cmake --build build-static -j"$JOBS"
+          file build-static/src/budyk
+          file build-static/src/budyk | grep -q "statically linked"
+          build-static/src/budyk version
+          ctest --test-dir build-static --output-on-failure
+          echo "::endgroup::"
+
+          echo "::group::Smoke tests (static binary)"
+          tests/smoke/serve.sh build-static/src/budyk
+          tests/smoke/crash.sh build-static/src/budyk
+          tests/smoke/warm_grace.sh build-static/src/budyk
+          tests/smoke/escalate.sh build-static/src/budyk
+          tests/smoke/fsck.sh build-static/src/budyk
+          tests/smoke/modes.sh build-static/src/budyk
+          tests/smoke/auth.sh build-static/src/budyk
+          tests/smoke/resources.sh build-static/src/budyk
+          tests/smoke/crosscheck.sh build-static/src/budyk
+          tests/smoke/swap_devices.sh build-static/src/budyk
+          tests/smoke/net_totals.sh build-static/src/budyk
+          tests/smoke/cgroup.sh build-static/src/budyk
+          tests/smoke/cli.sh build-static/src/budyk
+          echo "::endgroup::"
+
+          if [ -e budyk-cross ]; then
+            echo "::group::Smoke tests (the binary cross-compiled on Linux for 14.5)"
+            file budyk-cross
+            ./budyk-cross version
+            tests/smoke/serve.sh ./budyk-cross
+            tests/smoke/crash.sh ./budyk-cross
+            tests/smoke/warm_grace.sh ./budyk-cross
+            tests/smoke/escalate.sh ./budyk-cross
+            tests/smoke/fsck.sh ./budyk-cross
+            tests/smoke/modes.sh ./budyk-cross
+            tests/smoke/auth.sh ./budyk-cross
             echo "::endgroup::"
+          fi
 
-            echo "::group::System info"
-            uname -a
-            c++ --version
-            NCPU=$(sysctl -n hw.ncpu)
-            JOBS=$(( NCPU < 3 ? NCPU : 2 ))
-            echo "ncpu=$NCPU jobs=$JOBS"
-            df -h
-            echo "::endgroup::"
+          # The port as the ports framework builds it, its package and
+          # the rc.d service it installs (never exercised before: the
+          # service could not start, the port could not be packaged).
+          echo "::group::The port, its package and its service (addons/freebsd/test-port.sh)"
+          sudo pkg install -y git-tiny ninja
+          addons/freebsd/test-port.sh "$HOME/port-test"
+          echo "::endgroup::"
 
-            echo "::group::Configure"
-            cmake -B build \
-              -DBUDYK_PLATFORM=freebsd \
-              -DSTATIC_LINK=OFF \
-              -DBUILD_TESTS=ON \
-              -DENABLE_WERROR=ON
-            echo "::endgroup::"
-
-            echo "::group::Build"
-            cmake --build build -j"$JOBS"
-            ls -la build/src/budyk || true
-            file build/src/budyk || true
-            echo "::endgroup::"
-
-            echo "::group::Run ctest"
-            ctest --test-dir build --output-on-failure
-            echo "::endgroup::"
-
-            echo "::group::Static build + ctest (the release configuration)"
-            # The static libyaml, Lua and Argon2 as the release takes them:
-            # budyk-static-deps, pinned in cmake/static-deps.sh (FreeBSD's
-            # libyaml package has no static archive since 0.2.7).
-            cmake/static-deps.sh host /tmp/budyk-static-deps
-            cmake -B build-static \
-              -DBUDYK_PLATFORM=freebsd \
-              -DSTATIC_LINK=ON \
-              -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
-              -DBUILD_TESTS=ON \
-              -DENABLE_WERROR=ON
-            # The packages are installed too (the shared build above):
-            # the static one must have taken the archive's.
-            tests/check_static_deps.sh build-static /tmp/budyk-static-deps
-            cmake --build build-static -j"$JOBS"
-            file build-static/src/budyk
-            file build-static/src/budyk | grep -q "statically linked"
-            build-static/src/budyk version
-            ctest --test-dir build-static --output-on-failure
-            echo "::endgroup::"
-
-            echo "::group::Smoke tests (static binary)"
-            tests/smoke/serve.sh build-static/src/budyk
-            tests/smoke/crash.sh build-static/src/budyk
-            tests/smoke/warm_grace.sh build-static/src/budyk
-            tests/smoke/escalate.sh build-static/src/budyk
-            tests/smoke/fsck.sh build-static/src/budyk
-            tests/smoke/modes.sh build-static/src/budyk
-            tests/smoke/auth.sh build-static/src/budyk
-            tests/smoke/resources.sh build-static/src/budyk
-            tests/smoke/crosscheck.sh build-static/src/budyk
-            tests/smoke/swap_devices.sh build-static/src/budyk
-            tests/smoke/net_totals.sh build-static/src/budyk
-            tests/smoke/cgroup.sh build-static/src/budyk
-            tests/smoke/cli.sh build-static/src/budyk
-            echo "::endgroup::"
-
-            if [ -e budyk-cross ]; then
-              echo "::group::Smoke tests (the binary cross-compiled on Linux for 14.5)"
-              file budyk-cross
-              ./budyk-cross version
-              tests/smoke/serve.sh ./budyk-cross
-              tests/smoke/crash.sh ./budyk-cross
-              tests/smoke/warm_grace.sh ./budyk-cross
-              tests/smoke/escalate.sh ./budyk-cross
-              tests/smoke/fsck.sh ./budyk-cross
-              tests/smoke/modes.sh ./budyk-cross
-              tests/smoke/auth.sh ./budyk-cross
-              echo "::endgroup::"
-            fi
-
-            # The port as the ports framework builds it, its package and
-            # the rc.d service it installs (never exercised before: the
-            # service could not start, the port could not be packaged).
-            echo "::group::The port, its package and its service (addons/freebsd/test-port.sh)"
-            sudo pkg install -y git-tiny ninja
-            addons/freebsd/test-port.sh "$HOME/port-test"
-            echo "::endgroup::"
-
-            echo "::group::Disk usage"
-            df -h
-            du -sh build 2>/dev/null || true
-            echo "::endgroup::"
+          echo "::group::Disk usage"
+          df -h
+          du -sh build 2>/dev/null || true
+          echo "::endgroup::"
+          } < /dev/null
 
       - name: Upload budyk binary
         if: success()
@@ -190,6 +200,13 @@ jobs:
             build/src/budyk
           if-no-files-found: warn
           retention-days: 14
+
+      # A cpa.sh step that fails does not bring the VM's files back (the
+      # `run` input did, whatever the outcome): the test logs, for the
+      # step below.
+      - name: The VM's files back after a failure
+        if: failure()
+        run: cpa.sh --sync-files vm-to-runner
 
       - name: Upload test logs on failure
         if: failure()

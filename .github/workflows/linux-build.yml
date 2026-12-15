@@ -194,10 +194,10 @@ jobs:
           cp "$RUNNER_TEMP/build/src/budyk" arm/
           cp "$RUNNER_TEMP"/build/tests/test_* arm/
 
-      - name: Unit and smoke tests on FreeBSD arm64 (emulated)
+      - name: Start a FreeBSD arm64 (emulated) VM
         if: matrix.arch == 'aarch64'
-        uses: cross-platform-actions/action@v1.6.0
-        timeout-minutes: 25
+        uses: cross-platform-actions/action@v1.8.0
+        timeout-minutes: 20
         with:
           operating_system: freebsd
           architecture: arm64
@@ -205,33 +205,44 @@ jobs:
           shell: sh
           memory: 4G
           cpu_count: 3
-          run: |
-            set -e
-            uname -a
-            sudo pkg install -y curl python3
-            failed=
-            for t in arm/test_*; do
-              case "$t" in
-                */test_rule_files) arg=rules ;;
-                */test_rule_perf)  arg=0 ;;   # emulated: the time is only reported
-                *)                 arg= ;;
-              esac
-              if "$t" $arg > "$t.log" 2>&1; then
-                echo "ok   $t"
-              else
-                echo "FAIL $t"; tail -20 "$t.log"; failed="$failed $t"
-              fi
-            done
-            [ -z "$failed" ] || { echo "FAIL:$failed"; exit 1; }
-            tests/smoke/serve.sh arm/budyk
-            tests/smoke/crash.sh arm/budyk
-            tests/smoke/warm_grace.sh arm/budyk
-            tests/smoke/escalate.sh arm/budyk
-            tests/smoke/fsck.sh arm/budyk
-            tests/smoke/modes.sh arm/budyk
-            tests/smoke/auth.sh arm/budyk
-            tests/smoke/crosscheck.sh arm/budyk
-            tests/smoke/cli.sh arm/budyk
+
+      # In the VM, through cpa.sh: the script comes in on its shell's
+      # stdin, so the braces have the shell read all of it before it
+      # runs, and a command that reads its stdin reads /dev/null, not
+      # the rest of the script.
+      - name: Unit and smoke tests on FreeBSD arm64 (emulated)
+        if: matrix.arch == 'aarch64'
+        timeout-minutes: 25
+        shell: cpa.sh {0}
+        run: |
+          {
+          set -e
+          uname -a
+          sudo pkg install -y curl python3
+          failed=
+          for t in arm/test_*; do
+            case "$t" in
+              */test_rule_files) arg=rules ;;
+              */test_rule_perf)  arg=0 ;;   # emulated: the time is only reported
+              *)                 arg= ;;
+            esac
+            if "$t" $arg > "$t.log" 2>&1; then
+              echo "ok   $t"
+            else
+              echo "FAIL $t"; tail -20 "$t.log"; failed="$failed $t"
+            fi
+          done
+          [ -z "$failed" ] || { echo "FAIL:$failed"; exit 1; }
+          tests/smoke/serve.sh arm/budyk
+          tests/smoke/crash.sh arm/budyk
+          tests/smoke/warm_grace.sh arm/budyk
+          tests/smoke/escalate.sh arm/budyk
+          tests/smoke/fsck.sh arm/budyk
+          tests/smoke/modes.sh arm/budyk
+          tests/smoke/auth.sh arm/budyk
+          tests/smoke/crosscheck.sh arm/budyk
+          tests/smoke/cli.sh arm/budyk
+          } < /dev/null
 
       # The static-analysis job leaves out the FreeBSD collectors and sees
       # only the Linux side of every #ifdef; with the sysroot's headers,
