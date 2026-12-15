@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.14] — 2026-12-15
+
+How the FreeBSD binaries are built, not what they do: the daemon is
+0.8.13's, as are the libraries (libyaml 0.2.7, Lua 5.4.8, Argon2
+20190702, from budyk-static-deps 1.0.1) and the record format (codec
+v10): the rings of 0.8.13 are used as they are.
+
+### Changed
+
+- **The FreeBSD virtual machines of CI and of the release run their
+  scripts through the `cpa.sh` shell** of cross-platform-actions 1.8.0,
+  not its deprecated `run` input: a step starts the VM, the next runs
+  the script in it. The script comes in on the VM shell's standard
+  input, so it is one `{ ... } < /dev/null` group: a command that read
+  its standard input would have read the rest of the script, and bash,
+  reading a script from a pipe, ended it there with exit 0. The
+  release's FreeBSD amd64 binaries are built this way, and the aarch64
+  binary's smoke tests run this way.
+
 ## [0.8.13] — 2026-12-10
 
 A container's limits. budyk in a container limited with `-m` or
@@ -2858,6 +2877,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.14]: https://github.com/click0/budyk/releases/tag/v0.8.14
 [0.8.13]: https://github.com/click0/budyk/releases/tag/v0.8.13
 [0.8.12]: https://github.com/click0/budyk/releases/tag/v0.8.12
 [0.8.11]: https://github.com/click0/budyk/releases/tag/v0.8.11
