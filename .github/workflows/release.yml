@@ -262,97 +262,106 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      - name: Start a FreeBSD VM
+        uses: cross-platform-actions/action@v1.8.0
+        timeout-minutes: 10
+        with:
+          operating_system: freebsd
+          version: ${{ matrix.freebsd-version }}
+          shell: sh
+          memory: 6G
+          cpu_count: 3
+
+      # In the VM, through cpa.sh: the script comes in on its shell's
+      # stdin, so the braces have the shell read all of it before it
+      # runs, and a command that reads its stdin reads /dev/null, not
+      # the rest of the script.
       - name: Build on FreeBSD
-        uses: cross-platform-actions/action@v1.6.0
         timeout-minutes: 65
         env:
           VER: ${{ needs.meta.outputs.version }}
           FBSD: ${{ matrix.freebsd-version }}
-        with:
-          operating_system: freebsd
-          version: ${{ matrix.freebsd-version }}
-          environment_variables: VER FBSD
-          shell: sh
-          memory: 6G
-          cpu_count: 3
-          run: |
-            set -ex
+        shell: cpa.sh {0} --environment-variables VER FBSD
+        run: |
+          {
+          set -ex
 
-            echo "::group::Install dependencies"
-            # cmake-core: 15's packages have no cmake metaport. libyaml,
-            # Lua and Argon2 are budyk-static-deps' static archives, pinned
-            # in cmake/static-deps.sh, not packages: FreeBSD's libyaml has
-            # no static archive since 0.2.7, and the FreeBSD binaries
-            # (these and the aarch64 cross build's sysroot) take the same
-            # three from one place.
-            sudo pkg install -y cmake-core pkgconf
-            cmake/static-deps.sh host /tmp/budyk-static-deps
-            echo "::endgroup::"
+          echo "::group::Install dependencies"
+          # cmake-core: 15's packages have no cmake metaport. libyaml,
+          # Lua and Argon2 are budyk-static-deps' static archives, pinned
+          # in cmake/static-deps.sh, not packages: FreeBSD's libyaml has
+          # no static archive since 0.2.7, and the FreeBSD binaries
+          # (these and the aarch64 cross build's sysroot) take the same
+          # three from one place.
+          sudo pkg install -y cmake-core pkgconf
+          cmake/static-deps.sh host /tmp/budyk-static-deps
+          echo "::endgroup::"
 
-            NCPU=$(sysctl -n hw.ncpu)
-            JOBS=$(( NCPU < 3 ? NCPU : 2 ))
+          NCPU=$(sysctl -n hw.ncpu)
+          JOBS=$(( NCPU < 3 ? NCPU : 2 ))
 
-            echo "::group::Build Release (stripped)"
-            cmake -B build-release \
-              -DBUDYK_PLATFORM=freebsd \
-              -DSTATIC_LINK=ON \
-              -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
-              -DBUILD_TESTS=OFF \
-              -DCMAKE_BUILD_TYPE=Release
-            tests/check_static_deps.sh build-release /tmp/budyk-static-deps
-            cmake --build build-release -j"$JOBS"
-            strip build-release/src/budyk || true
-            file build-release/src/budyk
-            file build-release/src/budyk | grep -q "statically linked"
-            echo "::endgroup::"
+          echo "::group::Build Release (stripped)"
+          cmake -B build-release \
+            -DBUDYK_PLATFORM=freebsd \
+            -DSTATIC_LINK=ON \
+            -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
+            -DBUILD_TESTS=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+          tests/check_static_deps.sh build-release /tmp/budyk-static-deps
+          cmake --build build-release -j"$JOBS"
+          strip build-release/src/budyk || true
+          file build-release/src/budyk
+          file build-release/src/budyk | grep -q "statically linked"
+          echo "::endgroup::"
 
-            echo "::group::Build RelWithDebInfo (debug symbols kept)"
-            cmake -B build-debug \
-              -DBUDYK_PLATFORM=freebsd \
-              -DSTATIC_LINK=ON \
-              -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
-              -DBUILD_TESTS=OFF \
-              -DCMAKE_BUILD_TYPE=RelWithDebInfo
-            tests/check_static_deps.sh build-debug /tmp/budyk-static-deps
-            cmake --build build-debug -j"$JOBS"
-            # Do NOT strip.
-            file build-debug/src/budyk
-            file build-debug/src/budyk | grep -q "statically linked"
-            echo "::endgroup::"
+          echo "::group::Build RelWithDebInfo (debug symbols kept)"
+          cmake -B build-debug \
+            -DBUDYK_PLATFORM=freebsd \
+            -DSTATIC_LINK=ON \
+            -DCMAKE_PREFIX_PATH=/tmp/budyk-static-deps \
+            -DBUILD_TESTS=OFF \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          tests/check_static_deps.sh build-debug /tmp/budyk-static-deps
+          cmake --build build-debug -j"$JOBS"
+          # Do NOT strip.
+          file build-debug/src/budyk
+          file build-debug/src/budyk | grep -q "statically linked"
+          echo "::endgroup::"
 
-            # Each binary runs here before it ships, and says its version
-            # (a dry run's VER is the version and a commit: 0.8.0-1a2b3c4d).
-            for b in build-release build-debug; do
-              "$b/src/budyk" version
-              "$b/src/budyk" version | grep -qx "budyk ${VER%%-*}"
-            done
+          # Each binary runs here before it ships, and says its version
+          # (a dry run's VER is the version and a commit: 0.8.0-1a2b3c4d).
+          for b in build-release build-debug; do
+            "$b/src/budyk" version
+            "$b/src/budyk" version | grep -qx "budyk ${VER%%-*}"
+          done
 
-            echo "::group::Stage tarballs"
-            for variant in release debug; do
-              if [ "$variant" = "release" ]; then
-                SRC=build-release/src/budyk
-                STAGE="budyk-${VER}-freebsd${FBSD}-amd64"
-              else
-                SRC=build-debug/src/budyk
-                STAGE="budyk-${VER}-freebsd${FBSD}-amd64-debug"
-              fi
-              mkdir -p "$STAGE"
-              cp "$SRC" "$STAGE/"
-              cp LICENSE "$STAGE/"
-              # In the repository: a release without one fails, not ships short.
-              cp README.md README.uk.md CHANGELOG.md "$STAGE/"
-              mkdir -p "$STAGE/docs"
-              cp docs/budyk.8 "$STAGE/docs/"
-              tar -czf "${STAGE}.tar.gz" "$STAGE"
-              # GNU format ("<hash>  <file>"), the same as the Linux
-              # sidecars. `sha256 -r` writes one space, and GNU
-              # `sha256sum -c` given both formats at once misreads the
-              # two-space lines.
-              printf '%s  %s\n' "$(sha256 -q "${STAGE}.tar.gz")" "${STAGE}.tar.gz" \
-                > "${STAGE}.tar.gz.sha256"
-            done
-            ls -la budyk-*.tar.gz*
-            echo "::endgroup::"
+          echo "::group::Stage tarballs"
+          for variant in release debug; do
+            if [ "$variant" = "release" ]; then
+              SRC=build-release/src/budyk
+              STAGE="budyk-${VER}-freebsd${FBSD}-amd64"
+            else
+              SRC=build-debug/src/budyk
+              STAGE="budyk-${VER}-freebsd${FBSD}-amd64-debug"
+            fi
+            mkdir -p "$STAGE"
+            cp "$SRC" "$STAGE/"
+            cp LICENSE "$STAGE/"
+            # In the repository: a release without one fails, not ships short.
+            cp README.md README.uk.md CHANGELOG.md "$STAGE/"
+            mkdir -p "$STAGE/docs"
+            cp docs/budyk.8 "$STAGE/docs/"
+            tar -czf "${STAGE}.tar.gz" "$STAGE"
+            # GNU format ("<hash>  <file>"), the same as the Linux
+            # sidecars. `sha256 -r` writes one space, and GNU
+            # `sha256sum -c` given both formats at once misreads the
+            # two-space lines.
+            printf '%s  %s\n' "$(sha256 -q "${STAGE}.tar.gz")" "${STAGE}.tar.gz" \
+              > "${STAGE}.tar.gz.sha256"
+          done
+          ls -la budyk-*.tar.gz*
+          echo "::endgroup::"
+          } < /dev/null
 
       - name: Upload artefacts
         uses: actions/upload-artifact@v6
@@ -441,9 +450,9 @@ jobs:
 
       # The build trees are gone, so the VM gets the sources, the tarballs
       # and the binary under test only.
-      - name: Smoke tests on FreeBSD arm64
-        uses: cross-platform-actions/action@v1.6.0
-        timeout-minutes: 75
+      - name: Start a FreeBSD arm64 (emulated) VM
+        uses: cross-platform-actions/action@v1.8.0
+        timeout-minutes: 20
         with:
           operating_system: freebsd
           architecture: arm64
@@ -451,19 +460,29 @@ jobs:
           shell: sh
           memory: 4G
           cpu_count: 3
-          run: |
-            set -ex
-            uname -a
-            sudo pkg install -y curl python3
-            file budyk-aarch64
-            ./budyk-aarch64 version
-            tests/smoke/serve.sh ./budyk-aarch64
-            tests/smoke/crash.sh ./budyk-aarch64
-            tests/smoke/warm_grace.sh ./budyk-aarch64
-            tests/smoke/escalate.sh ./budyk-aarch64
-            tests/smoke/fsck.sh ./budyk-aarch64
-            tests/smoke/modes.sh ./budyk-aarch64
-            tests/smoke/auth.sh ./budyk-aarch64
+
+      # In the VM, through cpa.sh: the script comes in on its shell's
+      # stdin, so the braces have the shell read all of it before it
+      # runs, and a command that reads its stdin reads /dev/null, not
+      # the rest of the script.
+      - name: Smoke tests on FreeBSD arm64
+        timeout-minutes: 75
+        shell: cpa.sh {0}
+        run: |
+          {
+          set -ex
+          uname -a
+          sudo pkg install -y curl python3
+          file budyk-aarch64
+          ./budyk-aarch64 version
+          tests/smoke/serve.sh ./budyk-aarch64
+          tests/smoke/crash.sh ./budyk-aarch64
+          tests/smoke/warm_grace.sh ./budyk-aarch64
+          tests/smoke/escalate.sh ./budyk-aarch64
+          tests/smoke/fsck.sh ./budyk-aarch64
+          tests/smoke/modes.sh ./budyk-aarch64
+          tests/smoke/auth.sh ./budyk-aarch64
+          } < /dev/null
 
       - name: Upload artefacts
         uses: actions/upload-artifact@v6
