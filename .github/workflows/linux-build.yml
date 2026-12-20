@@ -99,6 +99,25 @@ jobs:
       - name: Run ctest
         run: ctest --test-dir build --output-on-failure
 
+      # A rule's exec() on the daemon, turned on by the config and by
+      # --enable-exec; then -DENABLE_EXEC=OFF, the rules' exec() left out
+      # of the binary: the unit tests (exec()'s own left out, one of the
+      # stub in) and the daemon, which says so at start and runs nothing.
+      - name: exec() built in, and left out (ENABLE_EXEC=OFF)
+        if: matrix.link == 'shared'
+        run: |
+          set -ex
+          tests/smoke/exec.sh build/src/budyk
+          cmake -B build-noexec \
+            -DBUDYK_PLATFORM=linux \
+            -DSTATIC_LINK=OFF \
+            -DENABLE_EXEC=OFF \
+            -DBUILD_TESTS=ON \
+            -DENABLE_WERROR=ON
+          cmake --build build-noexec -j"$(nproc)"
+          ctest --test-dir build-noexec --output-on-failure
+          tests/smoke/exec.sh build-noexec/src/budyk off
+
       # Spec §5 items 2-6 on the release configuration: RSS, CPU and disk
       # idle and with a client, L1 -> L3, catch-up, the binary's size.
       - name: Resource figures (spec §5)
@@ -331,6 +350,12 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/smoke/modes.sh build/src/budyk
+
+      - name: A rule's exec(), by the config and by --enable-exec
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/smoke/exec.sh build/src/budyk
 
       - name: Login, sessions and the WebSocket
         env:

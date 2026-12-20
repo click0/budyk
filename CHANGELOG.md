@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`-DENABLE_EXEC=OFF` leaves the rules' `exec()` out of the binary**,
+  for a host where no rule may run a program whatever its config says.
+  The option has been in `CMakeLists.txt` from the start, OFF and read by
+  nothing: every build had `exec()`, off until `--enable-exec` or
+  `rules.exec.enabled`. Now it is on by default, so every build still
+  has it, and OFF leaves a stub: `exec()` fails with
+  "exec is not in this budyk: it was built with -DENABLE_EXEC=OFF", in a
+  rule and in the rules file alike, and `budyk serve` says so at start
+  when `--enable-exec` or `rules.exec.enabled` asks for it, and starts
+  all the same. The alert senders still run curl(1). A build directory
+  that cached the old option's OFF takes the new default.
 - **Fuzz tests** (`tests/fuzz/`): libFuzzer targets for what budyk
   reads from outside: an HTTP request's head (`http_take_head()`, now
   apart from the socket in `src/web/http_parse.h`) and the routes

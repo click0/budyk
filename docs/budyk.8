@@ -21,6 +21,13 @@ let the rules run programs and stop processes, as
 and
 .I rules.freeze.enabled
 do.
+A budyk built with
+.B ENABLE_EXEC=OFF
+has no
+.BR exec() :
+it says so at start when either asks for it, and a rule calling
+.B exec()
+gets an error.
 .TP
 \fBtui\fR [\fB\-\-host\fR \fIaddress\fR] [\fB\-\-port\fR \fIport\fR]
 Start the terminal UI against the daemon at the IPv4

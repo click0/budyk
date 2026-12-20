@@ -205,7 +205,11 @@ source, pinned by hash, which the configure step downloads
 instead; `-DBUNDLED_LIBYAML=ON` builds it so on any system).
 `-DENABLE_LLM=OFF` leaves the LLM client out of the binary: `budyk
 suggest-rules --ai` then says so, and the local suggestions remain (the
-FreeBSD port and the Docker image are built so).
+FreeBSD port and the Docker image are built so). `-DENABLE_EXEC=OFF`
+leaves the rules' `exec()` out, for a host where no rule may run a
+program whatever its config says: `exec()` then fails with an error that
+says why, and `budyk serve` says so at start when `--enable-exec` or
+`rules.exec.enabled` asks for it. The alert senders still run curl(1).
 
 With Doxygen installed, `cmake --build build --target docs` writes the
 API reference of the headers in `src/` to `build/docs/html/index.html`.
@@ -577,7 +581,7 @@ Functions available to rules:
 |----------|---------|
 | `alert(name, severity, message)` | Raise an alert: logged, sent to every configured channel and to the dashboards, kept for `/api/alerts`. `severity` is `"info"`, `"warning"` (default) or `"critical"`. The name is cut to 256 bytes and the message to 4096, marked `… (N bytes cut)`; past 256 alerts in one tick the rest reach the log and the channels, not the dashboards. |
 | `print(...)` | Write to the daemon log (the bytes written count against `rules.limits.instructions`, as an `alert()`'s do and `collectgarbage()` counts the heap it walks; `collectgarbage("stop")` and the tuning options are not available). |
-| `exec(cmd [, timeout_s])` | Run a program: a string or an argv table, absolute path, 30 s timeout by default (in the rules file itself it returns the command as an action instead, see above). **Off by default.** Enable with `rules.exec.enabled` or `--enable-exec`, and restrict it with `rules.exec.allow`. The command runs in the background: the call returns `{ queued = true }` at once (or `{ queued = false, error = "exec queue full" }`), the rules carry on, and the outcome is logged. To run it inline and get its result, `exec(cmd, { timeout = 5, wait = true })` returns `{ ok, exit_status, signal, timed_out, elapsed_seconds }`; the tick waits, so that timeout is capped at 60 s. |
+| `exec(cmd [, timeout_s])` | Run a program: a string or an argv table, absolute path, 30 s timeout by default (in the rules file itself it returns the command as an action instead, see above). **Off by default.** Enable with `rules.exec.enabled` or `--enable-exec`, and restrict it with `rules.exec.allow`; a budyk built with `-DENABLE_EXEC=OFF` has none. The command runs in the background: the call returns `{ queued = true }` at once (or `{ queued = false, error = "exec queue full" }`), the rules carry on, and the outcome is logged. To run it inline and get its result, `exec(cmd, { timeout = 5, wait = true })` returns `{ ok, exit_status, signal, timed_out, elapsed_seconds }`; the tick waits, so that timeout is capped at 60 s. |
 | `freeze(pid)` / `unfreeze(pid)` | Send `SIGSTOP` / `SIGCONT`. **Off by default.** Enable with `rules.freeze.enabled` or `--enable-freeze`, and restrict by process name with `rules.freeze.allow`. |
 | `collected(name)` | Whether the sample has a group (`"disk"`, `"self"`) or list (`"disk.devices"`); see [What each level collects](#what-each-level-collects). Raises for an unknown name. |
 | `escalate(level [, seconds])` | Keep a collection level active for `seconds` (default 60): a [custom level](#custom-levels)'s name, `"L2"` or `"L3"`. Takes effect for the current sleep. Raises for an unknown level. |

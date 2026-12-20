@@ -354,11 +354,18 @@ int main() {
         const std::string with_exec =
             "watch('x', { when = function() return true end, action = exec({'/bin/true'}) })\n";
         std::string why;
-        assert(check_suggested_rules(with_exec, &why) == 1);            // the default: exec on
         CheckOptions off;
         off.enable_exec = false;
         assert(check_suggested_rules(with_exec, &why, &off) == -1);
+#ifdef BUDYK_EXEC_BUILT
         assert(contains(why, "exec is disabled"));
+        assert(check_suggested_rules(with_exec, &why) == 1);            // the default: exec on
+#else
+        // A build without exec() (ENABLE_EXEC=OFF): no reply calling it
+        // passes, whatever the config says.
+        assert(contains(why, "-DENABLE_EXEC=OFF"));
+        assert(check_suggested_rules(with_exec, &why) == -1 && contains(why, "-DENABLE_EXEC=OFF"));
+#endif
         CheckOptions lv;
         lv.level_names.push_back("burst");
         const std::string esc =

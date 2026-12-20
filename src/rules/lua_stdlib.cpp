@@ -22,9 +22,11 @@ namespace {
 
 constexpr const char* kEngineRegKey = "budyk.engine";
 
+#ifdef BUDYK_EXEC_BUILT
 // The bytes exec()'s arguments may hold together (a queued job keeps a
 // copy outside the Lua heap's limit).
 constexpr size_t kMaxExecArgvBytes = 64 * 1024;
+#endif
 
 budyk::LuaEngine* engine_from(lua_State* L) {
     lua_getfield(L, LUA_REGISTRYINDEX, kEngineRegKey);
@@ -293,6 +295,7 @@ int l_escalate(lua_State* L) {
     return 1;
 }
 
+#ifdef BUDYK_EXEC_BUILT
 // What exec_impl did, for l_exec to hand back to Lua once exec_impl's
 // C++ objects are gone.
 struct ExecOutcome {
@@ -603,6 +606,15 @@ int deferred_exec(lua_State* L) {
     lua_pushvalue(L, lua_upvalueindex(2));
     return l_exec(L);
 }
+#else
+// A build with -DENABLE_EXEC=OFF: none of the above is in the binary,
+// and exec() says why it runs nothing, whatever --enable-exec or
+// rules.exec.enabled say (serve warns about those at start). Written in
+// the rules file itself, it fails the load, as exec() turned off does.
+int l_exec(lua_State* L) {
+    return luaL_error(L, "%s", budyk::kExecNotBuilt);
+}
+#endif // BUDYK_EXEC_BUILT
 
 // Shared implementation of freeze() and unfreeze(). `stop == true` sends
 // SIGSTOP; `stop == false` sends SIGCONT. Both share the gate, the
