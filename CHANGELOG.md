@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.15] — 2026-12-20
+
+budyk in a container watches the host's filesystems (`--host-root`,
+the compose file's `/host`), a build can leave the rules' `exec()` out
+(`-DENABLE_EXEC=OFF`), and libFuzzer targets cover what budyk reads
+from outside. A 32-bit Linux kernel's device counters are counted
+round their wrap, and the TUI no longer casts a number out of its
+type's range. The record format is 0.8.14's (codec v10), so its rings
+are used as they are; the libraries are too (libyaml 0.2.7, Lua 5.4.8,
+Argon2 20190702, from budyk-static-deps 1.0.1).
+
 ### Added
 
 - **The host's filesystems from a container**: `collection.host_root`
@@ -55,7 +66,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   maximum above it, and a bar of NaN percent is empty. budyk itself
   sends no such number; whatever else answers on the port may. Found
   by the TUI's fuzz target.
-
 - **A 32-bit Linux kernel's device counters are counted round their
   wrap.** There (an armv7 board, an i686 host) `/proc/net/dev`'s bytes
   and packets and diskstats' I/Os and sectors are 32-bit and wrap at
@@ -2938,6 +2948,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.15]: https://github.com/click0/budyk/releases/tag/v0.8.15
 [0.8.14]: https://github.com/click0/budyk/releases/tag/v0.8.14
 [0.8.13]: https://github.com/click0/budyk/releases/tag/v0.8.13
 [0.8.12]: https://github.com/click0/budyk/releases/tag/v0.8.12
