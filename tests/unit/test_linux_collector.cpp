@@ -550,6 +550,51 @@ int main() {
         budyk_linux_set_proc_root(nullptr);
     }
 
+    // 7b'. collection.host_root: in a container with the host's / mounted
+    //      (the compose file's /host), the host's mount table,
+    //      <host_root>/proc/1/mountinfo, not this process's, and statvfs()
+    //      of each point under the root, named as the host names it. The
+    //      first point is there only under the root: read without it, it
+    //      would be skipped and "/" (this machine's own) counted instead.
+    //      A point the container does not have is skipped; a trailing '/'
+    //      is the same root; "" and "/" are none.
+    {
+        Fixture fx;
+        const std::string host = fx.root + "/host";
+        assert(::mkdir(host.c_str(), 0700) == 0);
+        assert(::mkdir((host + "/budyk_fixture_point").c_str(), 0700) == 0);
+        fx.file("host/proc/1/mountinfo",
+            "2 1 8:2 / /budyk_fixture_point rw,relatime - ext4 /dev/sda2 rw\n"
+            "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"            // the same filesystem here
+            "3 1 8:3 / /budyk_not_in_the_container rw - ext4 /dev/sda3 rw\n"
+            "4 1 0:5 / /proc rw - proc proc rw\n");
+        // This process's own table: what is read without the root.
+        fx.file("self/mountinfo", "9 1 8:9 / " + fx.root + " rw - ext4 /dev/sdz9 rw\n");
+        budyk_linux_set_proc_root(fx.root.c_str());
+        budyk_linux_set_host_root((host + "/").c_str());
+        assert(host == budyk_linux_host_root());
+        std::unique_ptr<budyk_detail_c> det(new budyk_detail_c());
+        budyk_sample_c s;
+        std::memset(&s, 0, sizeof(s));
+        assert(budyk_collect_fs_linux_ex(&s, det.get()) == 0);
+        assert(s.fs.present && s.fs.count == 1 && s.fs.unreadable == 0);
+        assert(det->nmounts == 1);
+        assert(std::strcmp(det->mounts[0].mount, "/budyk_fixture_point") == 0);
+        assert(std::strcmp(det->mounts[0].device, "/dev/sda2") == 0);
+        assert(det->mounts[0].total_bytes > 0);
+
+        budyk_linux_set_host_root("");
+        assert(std::strcmp(budyk_linux_host_root(), "") == 0);
+        std::memset(&s, 0, sizeof(s));
+        assert(budyk_collect_fs_linux_ex(&s, det.get()) == 0);
+        assert(det->nmounts == 1 && fx.root == det->mounts[0].mount);
+        assert(std::strcmp(det->mounts[0].device, "/dev/sdz9") == 0);
+        budyk_linux_set_host_root("/");
+        assert(std::strcmp(budyk_linux_host_root(), "") == 0);
+        budyk_linux_set_host_root(nullptr);
+        budyk_linux_set_proc_root(nullptr);
+    }
+
     // 7c. Entropy — /proc/sys/kernel/random/entropy_avail. On real
     //     hosts this is a non-negative integer; on stripped containers
     //     the file may be missing, in which case present=0 and

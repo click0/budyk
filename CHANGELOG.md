@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The host's filesystems from a container**: `collection.host_root`
+  or `budyk serve --host-root DIR` names where the host's root
+  directory is mounted, and the filesystems are then the host's, read
+  from its process 1's mount table (`DIR/proc/1/mountinfo`) and
+  measured under `DIR`, named as the host names them. They were the
+  container's own mounts, so the compose file watched the container's
+  overlay and a few bind mounts, not the host's disks. The compose file
+  now mounts the host's `/` read-only at `/host` (`rslave`: a
+  filesystem the host mounts later is seen too) and runs
+  `--host-root /host`. A directory without the table is reported at
+  start, and the filesystems stay the container's own; on FreeBSD it is
+  reported as Linux only.
 - **`-DENABLE_EXEC=OFF` leaves the rules' `exec()` out of the binary**,
   for a host where no rule may run a program whatever its config says.
   The option has been in `CMakeLists.txt` from the start, OFF and read by

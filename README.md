@@ -283,12 +283,19 @@ FreeBSD 15.1.
   `cpu` are the host's; a limit on the container (`mem_limit`, `cpus`)
   is in `cgroup`, as it is for budyk run inside another container to
   watch that one. The
-  filesystem readings are the container's mounts, not the host's: mount
-  what should be watched (`/home:/host/home:ro`), or run the binary on
-  the host for them. For `security.file_watch`, mount the directory of a
-  watched file, not the file: a file mounted on its own keeps the one it
-  was given, and a save by rename on the host (vipw, sed -i, a package
-  upgrade) is never seen inside (budyk logs it once).
+  filesystems are the host's: the compose file mounts its `/` at
+  `/host`, read-only, and runs `serve --host-root /host`
+  (`collection.host_root` in the config), which reads the host's mount
+  table and each filesystem under `/host`, named as the host names it.
+  `rslave` shows a filesystem the host mounts later; Docker refuses it
+  where the host's `/` is a private mount ("not a shared or slave
+  mount"): drop `,rslave` there and restart the container after a new
+  mount. Without `--host-root` they are the container's own mounts. For
+  `security.file_watch`, watch a file through a mounted directory, not
+  a file mounted on its own (`/host/etc/passwd` is one): a file mounted
+  on its own keeps the one it was given, and a save by rename on the
+  host (vipw, sed -i, a package upgrade) is never seen inside (budyk
+  logs it once).
 
 ## Quick start
 

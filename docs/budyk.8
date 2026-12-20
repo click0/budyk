@@ -8,7 +8,7 @@ budyk \- lightweight server monitoring with adaptive collection
 .RI [ options ]
 .SH COMMANDS
 .TP
-\fBserve\fR [\fB\-\-config\fR \fIfile\fR] [\fB\-\-enable\-exec\fR] [\fB\-\-enable\-freeze\fR]
+\fBserve\fR [\fB\-\-config\fR \fIfile\fR] [\fB\-\-enable\-exec\fR] [\fB\-\-enable\-freeze\fR] [\fB\-\-host\-root\fR \fIdir\fR]
 Start the monitoring daemon and web server, on the config
 .I file
 (see FILES for the one read without
@@ -28,6 +28,10 @@ has no
 it says so at start when either asks for it, and a rule calling
 .B exec()
 gets an error.
+.B \-\-host\-root
+names where a container has the host's root directory mounted, as
+.I collection.host_root
+does (see DESCRIPTION).
 .TP
 \fBtui\fR [\fB\-\-host\fR \fIaddress\fR] [\fB\-\-port\fR \fIport\fR]
 Start the terminal UI against the daemon at the IPv4
@@ -164,6 +168,18 @@ is
 .B on-demand
 (collect only while a client is connected, and write nothing to the
 rings).
+.PP
+In a container on Linux,
+.B collection.host_root
+(or
+.BR "serve \-\-host\-root" )
+names where the host's root directory is mounted (the compose file
+mounts it read-only at
+.IR /host ):
+the filesystems are then the host's, read from the mount table of its
+process 1 under that directory and measured there, named as the host
+names them. A directory without that table is reported at start, and
+the filesystems stay the container's own mounts.
 .PP
 A record that reached its slot before a crash but not the index is
 counted in when the daemon starts again (and by

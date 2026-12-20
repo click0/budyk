@@ -476,6 +476,15 @@ const char* budyk_linux_proc_root(void);
 /// interface's flags and whether it is a device; NULL restores "/sys".
 void        budyk_linux_set_sys_root(const char* root);
 const char* budyk_linux_sys_root(void);
+/// Where the host's root directory is mounted when budyk runs in a
+/// container (`collection.host_root`, `serve --host-root`; the compose
+/// file mounts it at /host): the filesystem collector then reads the
+/// host's mount table, `<host_root>/proc/1/mountinfo`, and asks statvfs()
+/// of each point under it, so the filesystems are the host's, named as
+/// the host names them. NULL, "" or "/" is none: budyk's own mounts.
+void        budyk_linux_set_host_root(const char* root);
+/// The host root set, or "" for none.
+const char* budyk_linux_host_root(void);
 /// The modulus the kernel's device counters (`/proc/net/dev`, diskstats)
 /// wrap at: 2^32 on a 32-bit kernel (uname(2)'s machine: i686, armv7l,
 /// ...), whose counters are `unsigned long`; 0 on a 64-bit one, where a

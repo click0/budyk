@@ -2,7 +2,7 @@
 // budyk — lightweight server monitoring with adaptive collection
 //
 // Usage:
-//   budyk serve [--config config.yaml] [--enable-exec] [--enable-freeze]
+//   budyk serve [--config config.yaml] [--host-root DIR] [--enable-exec] [--enable-freeze]
 //   budyk tui [--host H] [--port P]
 //   budyk hash-password
 //   budyk suggest-rules [--config PATH] [--window 7d] [--output rules.lua] [--ai --api-key KEY]

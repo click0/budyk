@@ -28,6 +28,14 @@ collection:
   #            to the rings (the hot buffer only)
   mode: adaptive
 
+  # host_root: in a container, where the host's root directory is
+  # mounted (Linux; the compose file mounts / at /host, read-only): the
+  # filesystems are then the host's, read from its pid 1's mount table
+  # (/host/proc/1/mountinfo) under that directory, and named as the host
+  # names them. Unset, they are budyk's own mounts. `serve --host-root`
+  # takes precedence.
+  # host_root: /host
+
   # metrics: what a level reads on each tick. A set or a list of names:
   #   minimal   cpu, mem, swap, load, uptime (in every set: the thresholds
   #             read them)

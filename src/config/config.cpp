@@ -328,7 +328,7 @@ const KeySpec kLevelKeys[]      = {{"name"}, {"interval"}, {"priority"}, {"when"
 const KeySpec kHotBufferKeys[]  = {{"capacity"}, {"warm_grace"}, {nullptr}};
 const KeySpec kCollectionKeys[] = {{"mode"}, {"l1", kL1Keys}, {"l2", kL2Keys},
                                    {"l3", kL3Keys}, {"levels", kLevelKeys, true},
-                                   {"hot_buffer", kHotBufferKeys}, {nullptr}};
+                                   {"hot_buffer", kHotBufferKeys}, {"host_root"}, {nullptr}};
 const KeySpec kStorageKeys[]    = {{"tier1_max_mb"}, {"tier2_max_mb"}, {"tier3_max_mb"},
                                    {nullptr}};
 const KeySpec kGateKeys[]       = {{"enabled"}, {"allow"}, {nullptr}};
@@ -635,6 +635,7 @@ void apply_collection(yaml_document_t* d, const yaml_node_t* col, Config* out) {
         apply_seconds(d, hb, "warm_grace", &out->hot_buffer_warm_grace,
                       "collection.hot_buffer.warm_grace");
     }
+    apply_str(d, col, "host_root", out->host_root, sizeof(out->host_root), "collection.host_root");
 }
 
 // libyaml's reason, where (line and column from 1) and what it was in the

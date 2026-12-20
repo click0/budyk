@@ -92,7 +92,12 @@ the code still differ, the code wins and this file says how.
   tree, ids and parents, not the lines' order; the second read looks
   each line's verdict up by mount id; FreeBSD too:
   `budyk_freebsd_mount_hidden()`, or `statfs()` of the point asked the
-  covering NFS server every tick).
+  covering NFS server every tick). In a container, `collection.host_root`
+  (`serve --host-root`; the compose file mounts the host's / at /host)
+  makes them the host's: `<host_root>/proc/1/mountinfo`, each point's
+  `statvfs()` under the root, named as the host names it
+  (`budyk_linux_set_host_root()`; serve checks the table is there, and
+  says why when not, FreeBSD's included).
   `/proc` mounted `hidepid` leaves the process group out (pid 1
   unreadable means the rest are hidden), and so do FreeBSD's
   `security.bsd.see_other_uids` / `see_other_gids` at 0 and
@@ -309,6 +314,8 @@ tests/smoke/auth.sh build/src/budyk      # login, the WebSocket ends with its se
                                          # a cross-origin WebSocket refused
 tests/smoke/exec.sh build/src/budyk [off]  # a rule's exec() by the config and --enable-exec;
                                          # off: a -DENABLE_EXEC=OFF build says so, runs nothing
+tests/smoke/host_root.sh build/src/budyk # collection.host_root, --host-root over it: a
+                                         # fixture root's filesystems, or why not (FreeBSD)
 tests/smoke/resources.sh build/src/budyk # spec §5 items 2-6: RSS, CPU, disk, L1 -> L3,
                                          # catch-up, binary size (release builds; ~2 min)
 tests/smoke/crosscheck.sh build/src/budyk  # readings against free, swapinfo, uptime, ps,
@@ -531,9 +538,6 @@ The gates a local build does not show:
   last release, 13.5, reached its end of life on 30 April 2026.
 - FreeBSD on ILP32 (i386, armv7) leaves the ICMP group out: its
   `struct icmpstat` fields are `u_long`, the kernel's `uint64_t`.
-- The filesystem readings in a container are its own mounts
-  (`/proc/self/mountinfo`), not the host's: the compose file shares the
-  host's network and pid namespaces, not its mount table.
 
 ### Kept on purpose for later milestones (do not remove as dead code)
 
