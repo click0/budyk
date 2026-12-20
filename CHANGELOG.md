@@ -7,7 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Fuzz tests** (`tests/fuzz/`): libFuzzer targets for what budyk
+  reads from outside: an HTTP request's head (`http_take_head()`, now
+  apart from the socket in `src/web/http_parse.h`) and the routes
+  behind it, a WebSocket client's frames into the hub, JSON (the login
+  body, UTF-8, escaping), the sample and record codecs of every
+  version, a ring file as `budyk fsck` finds it and repairs it, the
+  `/proc` files, mountinfo and cgroup lines the Linux collectors parse,
+  the YAML config, the TUI's reading of `/api` replies, the headers and
+  mail of the alert senders. `-DENABLE_FUZZING=ON` (clang) builds them
+  with ASan and UBSan, `tests/fuzz/run.sh` fuzzes each, and CI does so
+  30 s a target; without it ctest runs each target's seeds once, the
+  inputs a fuzzer found among them.
+
 ### Fixed
+
+- **The TUI took a number out of its type's range as it was.** A pid, a
+  count, a byte rate or the uptime in a reply past what its integer
+  holds (1e300, inf), negative or NaN was cast without a check: C++
+  leaves that undefined (clang's UBSan stops there), in practice a
+  value of any kind. Now it is 0 below the range or NaN, the type's
+  maximum above it, and a bar of NaN percent is empty. budyk itself
+  sends no such number; whatever else answers on the port may. Found
+  by the TUI's fuzz target.
 
 - **A 32-bit Linux kernel's device counters are counted round their
   wrap.** There (an armv7 board, an i686 host) `/proc/net/dev`'s bytes

@@ -141,7 +141,9 @@ the code still differ, the code wins and this file says how.
   do not look at it. A conversion
   of an older ring copies the record a crash left unindexed too.
 - **Web:** hand-written HTTP/1.1 + WebSocket (RFC 6455) server in `src/web`;
-  the SPA is a string literal in `src/web/spa.cpp`.
+  a request's head is read by `http_take_head()` (`src/web/http_parse.h`),
+  apart from the socket, so a fuzz target reaches it; the SPA is a string
+  literal in `src/web/spa.cpp`.
 - **TUI:** ncurses; polls `/api/samples` once a second.
 - **Alerts:** every alert is logged, queued by `LuaEngine::raise_alert()`
   for the serve loop (WebSocket frame `{"alerts":[...]}`, the last 100 for
@@ -264,6 +266,9 @@ src/cli/           — the one-shot commands: hash-password, suggest-rules,
 src/main.cpp       — dispatch only
 tests/unit/        — one assert()-based executable per module (ctest)
 tests/smoke/       — daemon-level scripts, one per line in the commands below
+tests/fuzz/        — libFuzzer targets (fuzz_*.cpp) for what budyk reads from
+                     outside, their seeds in corpus/ (ctest runs each once),
+                     run.sh to fuzz them
 addons/            — FreeBSD port + rc.d (files/budyk.in; test-port.sh builds,
                      installs and starts it), systemd unit, Docker; the .deb
                      and .rpm (addons/linux/mkpkg.sh, test-packages.sh)
@@ -321,13 +326,17 @@ tests/check_static_deps.sh build DEPS    # and check the configure took them
 cmake --build build --target docs        # API reference (Doxygen), any warning fails it
 cmake -B build-asan -DSTATIC_LINK=OFF -DENABLE_SANITIZERS=ON   # as CI: ASan + UBSan
 cmake -B build-tsan -DSTATIC_LINK=OFF -DENABLE_TSAN=ON         # as CI: ThreadSanitizer
+cmake -B build-fuzz -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+      -DSTATIC_LINK=OFF -DENABLE_FUZZING=ON  # as CI: libFuzzer, ASan + UBSan (libclang-rt-dev)
+tests/fuzz/run.sh build-fuzz 60 fuzz-out # each target 60 s from its seeds (CI: 30 s);
+                                         # a failing input in fuzz-out/
 cmake/toolchains/freebsd-sysroot.sh 14.5 amd64 SYSROOT   # then, on Linux, with clang-18
                                          # (or 21; .github/scripts/apt-install-llvm.sh):
 cmake -B build-fbsd --toolchain cmake/toolchains/freebsd-amd64.cmake -DFREEBSD_SYSROOT=SYSROOT
 ```
 
 CI is `linux-build.yml` (Linux builds, the .deb and .rpm, ASan + UBSan and
-TSan with the smoke scripts, cppcheck, clang-tidy, Doxygen, whitespace,
+TSan with the smoke scripts, the fuzz targets, cppcheck, clang-tidy, Doxygen, whitespace,
 Docker, coverage, the FreeBSD cross builds and an emulated arm64 FreeBSD)
 and `freebsd-build.yml` (14.5 and 15.1: the port and the static
 configuration, the smoke scripts, the port installed and started); each
@@ -396,7 +405,10 @@ The gates a local build does not show:
   `tests/smoke/` too. When a test guards a fix, break the fix on purpose once
   and confirm the test fails — and confirm the broken build actually
   compiled under `-Werror`, or the old binary runs and the check proves
-  nothing.
+  nothing. A parser of what comes from outside (a request, a frame, a
+  file under `/proc`, the config, a ring) has a fuzz target in
+  `tests/fuzz/`; an input a fuzzer found goes in the target's `corpus/`
+  once fixed, with a unit test of the fix.
 - Squash-merge; after the merge, confirm the tree on `main` is identical to
   the commit that was tested.
 

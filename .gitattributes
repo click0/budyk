@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# A fuzz target's seeds are its inputs, bytes as they are: no diff, no
+# line-ending conversion, and tests/check_whitespace.sh leaves them out.
+tests/fuzz/corpus/** binary

@@ -18,3 +18,12 @@ indent_size = 2
 
 [Makefile]
 indent_style = tab
+
+# A fuzz target's seeds are its inputs, bytes as they are (.gitattributes).
+[tests/fuzz/corpus/**]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset
+indent_size = unset

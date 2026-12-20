@@ -131,6 +131,25 @@ endif()
 # Workers share the hot buffer, the rings, the hub and the session
 # store. Not combinable with ASan; -fno-sanitize-recover so a report
 # fails the test.
+# The fuzz targets in tests/fuzz as libFuzzer binaries (tests/fuzz/run.sh
+# fuzzes them), everything else with ASan + UBSan and libFuzzer's
+# coverage. Without it they are built with a driver that runs their
+# seeds once, in ctest.
+option(ENABLE_FUZZING "Build the fuzz targets with libFuzzer, ASan + UBSan (clang, STATIC_LINK=OFF)" OFF)
+if(ENABLE_FUZZING)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "ENABLE_FUZZING needs clang (libFuzzer): "
+                            "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++")
+    endif()
+    if(STATIC_LINK OR ENABLE_SANITIZERS OR ENABLE_TSAN)
+        message(FATAL_ERROR "ENABLE_FUZZING needs -DSTATIC_LINK=OFF, and brings its own sanitizers")
+    endif()
+    add_compile_options(-fsanitize=fuzzer-no-link,address,undefined -fno-sanitize=vptr
+                        -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=address,undefined)
+    add_compile_definitions(BUDYK_SANITIZED=1)
+endif()
+
 option(ENABLE_TSAN "Build with ThreadSanitizer (needs STATIC_LINK=OFF)" OFF)
 if(ENABLE_TSAN)
     if(STATIC_LINK)

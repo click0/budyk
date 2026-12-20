@@ -1,0 +1,4 @@
+GET /api/samples?last=1 HTTP/1.1
+Host: 127.0.0.1:8080
+Cookie: a=1; budyk_session=xyz
+

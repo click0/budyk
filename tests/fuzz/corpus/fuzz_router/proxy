@@ -1,0 +1,8 @@
+GET /api/alerts HTTP/1.1
+Host: budyk.example
+X-Forwarded-For: 203.0.113.9, 10.0.0.1
+X-Forwarded-Host: budyk.example
+X-Forwarded-Proto: https
+X-Forwarded-Prefix: /mon
+Cookie: budyk_session=abc
+

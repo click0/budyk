@@ -457,6 +457,62 @@ jobs:
           tests/smoke/serve.sh build/src/budyk
           tests/smoke/auth.sh build/src/budyk
 
+  # libFuzzer with clang's ASan + UBSan (-DENABLE_FUZZING=ON): the unit
+  # tests and the seeds first (clang's UBSan sees a float cast out of
+  # range, GCC's does not), then each target in tests/fuzz/ for 30 s
+  # from its seeds. A crash, a leak, a hang or an input past 2 GiB fails
+  # the job, and the input is in the fuzz-out artifact: fix it, and add
+  # it to the target's tests/fuzz/corpus/, where ctest runs it from then
+  # on.
+  fuzz:
+    # clang 18 and its libFuzzer (libclang-rt-18-dev) are 24.04's.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    name: Linux fuzz (libFuzzer)
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install toolchain and dependencies
+        run: |
+          set -ex
+          .github/scripts/apt-install.sh \
+            clang-18 libclang-rt-18-dev pkg-config python3 \
+            liblua5.4-dev libyaml-dev libargon2-dev libncurses-dev
+
+      - name: Configure
+        run: |
+          cmake -B build \
+            -DCMAKE_C_COMPILER=clang-18 \
+            -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBUDYK_PLATFORM=linux \
+            -DSTATIC_LINK=OFF \
+            -DENABLE_FUZZING=ON \
+            -DBUILD_TESTS=ON \
+            -DENABLE_WERROR=ON
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Run ctest (the seeds among them)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Fuzz each target for 30 s
+        run: tests/fuzz/run.sh build 30 fuzz-out
+
+      - name: Upload the inputs that failed
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-out
+          path: |
+            fuzz-out/*.log
+            fuzz-out/fuzz_*-*
+          if-no-files-found: ignore
+
   # cppcheck + clang-tidy (checks in .clang-tidy). Any finding fails the
   # job; suppress a false positive inline with a comment saying why.
   # The whitespace rules from .editorconfig are checked here too, and

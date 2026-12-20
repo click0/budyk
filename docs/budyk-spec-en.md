@@ -165,7 +165,8 @@ budyk/
 ├── rules/                  # examples.lua, freebsd-defaults.lua
 ├── tests/
 │   ├── unit/               # one assert()-based executable per module (ctest)
-│   └── smoke/              # daemon-level scripts: serve, crash, fsck, upgrade, resources, ...
+│   ├── smoke/              # daemon-level scripts: serve, crash, fsck, upgrade, resources, ...
+│   └── fuzz/               # libFuzzer targets, their seeds (ctest), run.sh
 ├── addons/
 │   ├── freebsd/            # the port, rc.d script, test-port.sh
 │   ├── linux/              # systemd unit, the .deb and .rpm (mkpkg.sh, test-packages.sh)
@@ -191,7 +192,7 @@ budyk/
 | CRC32C | table-driven, computed at compile time (`src/storage/codec.cpp`) | SSE4.2, zlib |
 | SPA embedding | a C++ raw string literal in `src/web/spa.cpp` | xxd, incbin |
 | Alert delivery | `curl(1)` run as a child from a Worker thread (ntfy, Discord, Telegram, SMTP, Twilio) | — |
-| Testing | `assert()`-based executables under ctest, and `tests/smoke/` scripts | cmocka, Google Test |
+| Testing | `assert()`-based executables under ctest, `tests/smoke/` scripts, libFuzzer targets in `tests/fuzz/` | cmocka, Google Test |
 
 **What the binary links:** libyaml, Lua 5.4, libargon2 and ncursesw, plus
 libdevstat and libkvm (and libelf for a static link) on FreeBSD; with

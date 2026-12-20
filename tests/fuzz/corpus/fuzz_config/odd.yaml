@@ -1,0 +1,8 @@
+listen: 127.0.0.1
+port: 99999
+collection:
+  mode: adaptive
+  l2: { interval: 5m, escalation_thresholds: { load_1m: -1, cpu_percent: 1e309 } }
+  levels:
+    - { name: burst, interval: 0.1, priority: 40, metrics: [disk, disk.devices], when: "x > 1" }
+rules: { limits: { instructions: 0, memory_mb: 99999999999 } }

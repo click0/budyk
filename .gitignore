@@ -11,3 +11,10 @@ compile_commands.json
 .idea/
 *.swp
 *~
+# libFuzzer: tests/fuzz/run.sh's output, a target's artifacts run by hand
+fuzz-out/
+crash-*
+leak-*
+timeout-*
+oom-*
+slow-unit-*

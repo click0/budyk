@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Set-Cookie: budyk_session_h_8080=abc; Path=/; HttpOnly
+Retry-After: 30
+
+{"count":1,"samples":[{"ts":1,"level":3,"groups":["cpu","mem"],"baseline":["disk"],"cpu":{"total_percent":10.5,"count":4},"mem":{"total":1000,"available":500,"available_percent":50},"cgroup":{"memory_limited":true,"present":true},"uptime_seconds":100}],"detail":{"processes":[{"pid":42,"name":"budyk","state":"S","threads":3,"cpu_percent":1.5,"rss_bytes":1048576},{"pid":1e300,"name":"x","state":"R","cpu_percent":-1,"rss_bytes":1e400}]}}

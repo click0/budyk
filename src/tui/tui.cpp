@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -250,9 +251,19 @@ std::string fmt_bytes(uint64_t b) {
     return buf;
 }
 
+// A number off a reply as a count of type T: 0 for what is none (NaN, a
+// negative), T's largest past it. The reply is the daemon's, or anyone's
+// between: a cast of 1e300 or nan to an integer type is undefined
+// behaviour (the TUI's fuzz target found "pid":1e300).
+template <typename T>
+T as_count(double v) {
+    if (!(v >= 0.0)) return 0;
+    if (v >= static_cast<double>(std::numeric_limits<T>::max())) return std::numeric_limits<T>::max();
+    return static_cast<T>(v);
+}
+
 std::string fmt_uptime(double s) {
-    if (s < 0) s = 0;
-    const uint64_t total = static_cast<uint64_t>(s);
+    const uint64_t total = as_count<uint64_t>(s);
     const uint64_t d = total / 86400;
     const uint64_t h = (total % 86400) / 3600;
     const uint64_t m = (total % 3600) / 60;
@@ -269,7 +280,7 @@ std::string fmt_uptime(double s) {
 
 // `pct` clamped to [0, 100]; produces "[#####.....]" of width `cells`.
 std::string bar(double pct, int cells) {
-    if (pct < 0)        pct = 0;
+    if (!(pct >= 0))    pct = 0;                // NaN too: lround() of it is not a width
     if (pct > 100)      pct = 100;
     if (cells < 2)      cells = 2;
     int filled = static_cast<int>(std::lround((pct / 100.0) * cells));
@@ -473,7 +484,7 @@ std::vector<ProcessRow> parse_processes(const std::string& body) {
                 char* end = nullptr;
                 const double v = std::strtod(body.c_str() + i, &end);
                 if (end == body.c_str() + i) return out;
-                if (key == "pid")         row.pid = static_cast<long>(v);
+                if (key == "pid")         row.pid = as_count<long>(v);
                 if (key == "cpu_percent") row.cpu_percent = v;
                 if (key == "rss_bytes")   row.rss_bytes = v;
                 i = static_cast<size_t>(end - body.c_str());
@@ -720,26 +731,26 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
             using tui_detail::sample_number;
             const std::string& b = r.body;
             const double   cpu_pct = sample_number(b, "cpu", "total_percent");
-            const uint32_t cores   = static_cast<uint32_t>(sample_number(b, "cpu", "count"));
-            const uint64_t mt      = static_cast<uint64_t>(sample_number(b, "mem", "total"));
-            const uint64_t ma      = static_cast<uint64_t>(sample_number(b, "mem", "available"));
+            const uint32_t cores   = as_count<uint32_t>(sample_number(b, "cpu", "count"));
+            const uint64_t mt      = as_count<uint64_t>(sample_number(b, "mem", "total"));
+            const uint64_t ma      = as_count<uint64_t>(sample_number(b, "mem", "available"));
             const double   mem_av  = sample_number(b, "mem", "available_percent");
             const double   swap_us = sample_number(b, "swap", "used_percent");
             const double   load1   = sample_number(b, "load", "avg_1m");
             const double   load5   = sample_number(b, "load", "avg_5m");
             const double   load15  = sample_number(b, "load", "avg_15m");
-            const uint64_t dr      = static_cast<uint64_t>(sample_number(b, "disk", "read_bytes_per_sec"));
-            const uint64_t dw      = static_cast<uint64_t>(sample_number(b, "disk", "write_bytes_per_sec"));
-            const uint32_t devs    = static_cast<uint32_t>(sample_number(b, "disk", "device_count"));
-            const uint64_t rx      = static_cast<uint64_t>(sample_number(b, "net", "rx_bytes_per_sec"));
-            const uint64_t tx      = static_cast<uint64_t>(sample_number(b, "net", "tx_bytes_per_sec"));
-            const uint32_t ifs     = static_cast<uint32_t>(sample_number(b, "net", "interface_count"));
+            const uint64_t dr      = as_count<uint64_t>(sample_number(b, "disk", "read_bytes_per_sec"));
+            const uint64_t dw      = as_count<uint64_t>(sample_number(b, "disk", "write_bytes_per_sec"));
+            const uint32_t devs    = as_count<uint32_t>(sample_number(b, "disk", "device_count"));
+            const uint64_t rx      = as_count<uint64_t>(sample_number(b, "net", "rx_bytes_per_sec"));
+            const uint64_t tx      = as_count<uint64_t>(sample_number(b, "net", "tx_bytes_per_sec"));
+            const uint32_t ifs     = as_count<uint32_t>(sample_number(b, "net", "interface_count"));
             const double   uptime  = sample_number(b, nullptr, "uptime_seconds");
 
             // Leave room for the longest line: "Memory 100.0% [bar] free
             // 1023.9G / 1023.9G" is 40 columns plus the bar. COLS - 30 used
             // to push the memory total off the right edge at every width.
-            const int level = static_cast<int>(sample_number(b, nullptr, "level"));
+            const int level = as_count<int>(sample_number(b, nullptr, "level"));
             bool known = false;
             for (const auto& lv : levels) known = known || lv.id == level;
             if (refetch_levels || (!known && tick - levels_fetched_at >= 30)) {   // at most every 30 ticks
@@ -778,7 +789,7 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                 const double cg_used = 100.0 - sample_number(b, "cgroup", "memory_available_percent");
                 ::mvprintw(6, 0, "cgroup %5.1f%% %s of %s   CPU %.0f%% of %.2f   %.0f%% throttled",
                            cg_used, bar(cg_used, barw).c_str(),
-                           fmt_bytes(static_cast<uint64_t>(sample_number(b, "cgroup", "memory_limit"))).c_str(),
+                           fmt_bytes(as_count<uint64_t>(sample_number(b, "cgroup", "memory_limit"))).c_str(),
                            sample_number(b, "cgroup", "cpu_percent"),
                            sample_number(b, "cgroup", "cpu_limit"),
                            sample_number(b, "cgroup", "cpu_throttled_percent"));
