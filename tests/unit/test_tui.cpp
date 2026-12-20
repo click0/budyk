@@ -5,6 +5,7 @@
 #include "tui/tui.h"
 
 #include <cassert>
+#include <climits>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
@@ -173,6 +174,13 @@ int main() {
         assert(parse_processes("{\"count\":0,\"samples\":[]}").empty());
         assert(parse_processes("{\"processes\":[]}").empty());
         assert(parse_processes("{\"processes\":[{\"pid\":x}]}").empty());
+        // A pid that is no count (the reply is anyone's): 0, or long's
+        // largest past it. "pid":1e300 was cast to long, undefined
+        // behaviour (the fuzz target found it; GCC's UBSan does not check).
+        const auto odd = parse_processes(
+            "{\"processes\":[{\"pid\":1e300},{\"pid\":-5},{\"pid\":nan},{\"pid\":inf}]}");
+        assert(odd.size() == 4);
+        assert(odd[0].pid == LONG_MAX && odd[1].pid == 0 && odd[2].pid == 0 && odd[3].pid == LONG_MAX);
     }
 
     // 8. health_hostname: the name /api/health gives, unescaped.

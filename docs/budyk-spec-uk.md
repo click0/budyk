@@ -166,7 +166,8 @@ budyk/
 ├── rules/                  # examples.lua, freebsd-defaults.lua
 ├── tests/
 │   ├── unit/               # один виконуваний файл на assert() на модуль (ctest)
-│   └── smoke/              # скрипти рівня демона: serve, crash, fsck, upgrade, resources, ...
+│   ├── smoke/              # скрипти рівня демона: serve, crash, fsck, upgrade, resources, ...
+│   └── fuzz/               # цілі libFuzzer, їхні початкові входи (ctest), run.sh
 ├── addons/
 │   ├── freebsd/            # порт, rc.d-скрипт, test-port.sh
 │   ├── linux/              # systemd unit, .deb і .rpm (mkpkg.sh, test-packages.sh)
@@ -192,7 +193,7 @@ budyk/
 | CRC32C | табличний, таблиця рахується під час компіляції (`src/storage/codec.cpp`) | SSE4.2, zlib |
 | SPA embedding | сирий рядковий літерал C++ у `src/web/spa.cpp` | xxd, incbin |
 | Доставка алертів | `curl(1)` як дочірній процес із Worker-потоку (ntfy, Discord, Telegram, SMTP, Twilio) | — |
-| Тестування | виконувані файли на `assert()` під ctest і скрипти `tests/smoke/` | cmocka, Google Test |
+| Тестування | виконувані файли на `assert()` під ctest, скрипти `tests/smoke/`, цілі libFuzzer у `tests/fuzz/` | cmocka, Google Test |
 
 **Що лінкує бінарник:** libyaml, Lua 5.4, libargon2 і ncursesw, а на
 FreeBSD ще libdevstat і libkvm (і libelf для статичного лінкування); з

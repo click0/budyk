@@ -1,0 +1,1 @@
+[{"id":1,"name":"L1","interval_ms":300000,"priority":0,"builtin":true},{"id":4,"name":"burst \"x\"","interval_ms":500,"priority":40,"builtin":false}]

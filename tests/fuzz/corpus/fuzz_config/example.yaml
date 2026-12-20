@@ -1,0 +1,334 @@
+# budyk — example configuration
+# https://github.com/click0/budyk
+#
+# Copy to /usr/local/etc/budyk/config.yaml (FreeBSD) or
+# /etc/budyk/config.yaml (Linux) and edit. Pass an alternative
+# path via `budyk serve --config /path/to/config.yaml`.
+
+# ---- Server ---------------------------------------------------------------
+listen: "127.0.0.1"        # an IPv4 address; 0.0.0.0 to bind every interface
+                           # (plain HTTP: keep loopback and put a TLS proxy
+                           # in front for the network)
+port: 8080
+data_dir: "/var/db/budyk"  # the ring files, budyk.lock, rule_state.tsv,
+                           # sessions.tsv; the Linux packages use
+                           # /var/lib/budyk. Its parent must exist.
+                           # Under the systemd unit, another directory
+                           # needs a ReadWritePaths= for it (see the
+                           # unit): the rest of the system is read-only
+                           # to budyk there.
+
+# ---- Collection cadence (spec §3.4) --------------------------------------
+collection:
+  # adaptive   the levels below (default)
+  # always     L3 all the time; the L2 / L1 rings get folded records
+  # on-demand  collect only while a dashboard or TUI is connected (and
+  #            grace_period after) or a custom level is active; thresholds
+  #            raise nothing, L1 / L2 collect nothing, nothing is written
+  #            to the rings (the hot buffer only)
+  mode: adaptive
+
+  # metrics: what a level reads on each tick. A set or a list of names:
+  #   minimal   cpu, mem, swap, load, uptime (in every set: the thresholds
+  #             read them)
+  #   standard  every group: also disk, net, proc, entropy, self, thermal,
+  #             tcp, udp, icmp, fs, clock, cgroup
+  #   full      standard and the lists cpu.cores, disk.devices,
+  #             net.interfaces, fs.mounts, proc.top
+  # e.g. [standard, cpu.cores] or [disk, net.interfaces]; a list brings its
+  # group. A rule that reads what its level does not collect is skipped
+  # for that tick (collected("disk") tells).
+  #
+  # Durations here (interval, hysteresis, escalate_after, grace_period,
+  # warm_grace, a level's hold, web.auth.login_window) are seconds, with
+  # a unit or without: 300, 300s, 5m, 1h, 1d (a custom level's interval
+  # also 500ms). A value that does not read is reported and the default
+  # kept, and so is a key budyk does not know (a typo); a key given twice
+  # is reported, and the first one read.
+  l1:
+    interval: 300          # heartbeat — seconds
+    metrics: standard
+  l2:
+    interval: 30
+    always_on: false       # `true` keeps the watchful tier alive without
+                           # an active client / anomaly
+    hysteresis: 300        # seconds before stepping down a level
+    escalate_after: 300    # an anomaly that holds this long (seconds, on
+                           # every tick) switches L3 on until it clears;
+                           # 0 = never
+    escalation_thresholds:  # a reading over one is an anomaly (set them for
+                            # the host: a load of 10 is quiet on 32 cores)
+      load_1m: 4.0
+      cpu_percent: 85
+      swap_used_percent: 50
+    metrics: full
+  l3:
+    interval: 1            # active — seconds
+    grace_period: 60       # how long to keep L3 after the last client
+                           # disconnects
+    metrics: full
+  hot_buffer:
+    capacity: 300          # records held in RAM: /api/samples serves them,
+                           # a dashboard gets the newest 300 on connect
+    warm_grace: 60         # seconds
+
+  # Custom levels, in addition to L1/L2/L3 (at most 16). The active level
+  # with the highest priority wins; built-ins are L1 = 0 (always active),
+  # L2 = 20, L3 = 30. On a tie the shorter interval wins.
+  #   name        required  letters, digits, '_' or '-' (not L1/L2/L3)
+  #   interval    required  seconds between ticks; fractions allowed (0.1 .. 86400)
+  #   priority    required  integer, -1000 .. 1000; one below L1's 0, or
+  #                         at 0 with an interval no shorter than L1's, can
+  #                         never be entered (reported)
+  #   when        optional  Lua expression over the metric globals, like a
+  #                         YAML rule's `when`; the level is active while true
+  #   hold        optional  seconds to stay active after `when` was last true (0)
+  #   storage_mb  optional  size of the level's ring file, level-<name>.ring (50)
+  #   metrics     optional  what it reads, as above (full)
+  # A rule can also switch a level on: escalate("burst", 120).
+  # levels:
+  #   - name: burst           # 2 Hz while the box is under real pressure
+  #     interval: 0.5
+  #     priority: 40          # above L3: beats an open dashboard too
+  #     when: "cpu.total_percent > 95 or load.avg_1m > cpu.count * 2"
+  #     hold: 120
+  #     storage_mb: 100
+  #   - name: deep_sleep      # slower than L1 on a box that is truly idle
+  #     interval: 1800
+  #     priority: 5           # above L1 only; any anomaly or client wins
+  #     when: "load.avg_1m < 0.05 and cpu.total_percent < 2"
+
+# ---- Storage rings -------------------------------------------------------
+# A size applies when its ring file is created (the first start, or
+# after the file is removed): a ring on disk of another size stops the
+# daemon at start ("file size does not match record size x capacity").
+# To resize, stop budyk, remove the ring (its history goes with it) and
+# start it again. A custom level's storage_mb is the same.
+storage:
+  tier1_max_mb: 250        # tier1.ring: the L3 samples (1 s)
+  tier2_max_mb: 150        # tier2.ring: the L2 samples (30 s) and, while L3
+                           # or a custom level runs, one folded record per
+                           # L2 interval
+  tier3_max_mb: 50         # tier3.ring: the L1 samples (5 min) and one
+                           # folded record per L1 interval
+
+# ---- Rules engine --------------------------------------------------------
+# The engine is always Lua internally, but a `.yaml` / `.yml` rules file
+# is auto-transpiled at load time for the common "simple thresholds"
+# case. Format:
+#   - name: high_cpu
+#     when: "cpu.total_percent > 90"   # spliced verbatim into Lua
+#     for_ticks: 5                     # consecutive hits before firing
+#     cooldown: 10                     # ticks to wait after firing (default: for_ticks)
+#     severity: warning                # info / warning / critical
+#     action: alert                    # alert | log | escalate (the alert,
+#                                      # and L3 for a minute)
+#     message: "CPU pegged"            # alert body; defaults to name
+# Multi-line / computed thresholds → use a .lua file instead, the
+# engine accepts both transparently.
+rules:
+  path: "/usr/local/etc/budyk/rules.lua"   # "" or nothing: no rules
+  # Persist per-rule cooldown / fire counters across restarts so a
+  # daemon bounce doesn't re-fire a rule that was mid-cooldown (which
+  # would otherwise produce an alert-storm). State is flushed every 60s
+  # and on graceful shutdown. Cooldown is stored as a tick count, so a
+  # long downtime does not decrement it — erring toward "stay quiet".
+  persist_state: true
+  # Where to write the state. Empty ⇒ <data_dir>/rule_state.tsv.
+  # state_path: "/var/db/budyk/rule_state.tsv"
+  exec:
+    enabled: false         # `true` lets watch() actions invoke external
+                           # programs; otherwise exec() is rejected
+    # When enabled, exec() will only spawn programs whose absolute path
+    # is in this list: the same file (after symlinks) under the same
+    # name, since a multi-call binary such as BusyBox runs whatever its
+    # name says. Empty list ⇒ any absolute path under the no-`..`
+    # traversal guard. Under the packaged systemd unit (NoNewPrivileges,
+    # no capabilities) a command runs as budyk and cannot gain more:
+    # sudo and set-uid helpers fail there; give budyk's user what the
+    # command needs instead.
+    allow:
+      - /usr/local/bin/budyk-alerter
+      - /usr/bin/systemctl
+  # How much a rule may run. Each call into Lua (a rule's `when` or
+  # action, a custom level's `when`, the rules file being loaded) may
+  # execute at most `instructions` VM instructions — about 10 ms at
+  # the default — and the whole engine may hold at most `memory_mb`.
+  # Work the count does not see (a comparison of two long strings is
+  # one instruction) is held to the thread's CPU time: 1 µs for each
+  # instruction of the limit, 1 s at least (at the default). A rule
+  # that overruns gets an error logged once and is skipped on that
+  # tick; the other rules and the daemon carry on. This is what stops a
+  # `while true do end` typo from halting collection.
+  limits:
+    instructions: 1000000  # 10000 .. 1000000000
+    memory_mb: 16          # 1 .. 1024
+  freeze:
+    enabled: false         # `true` lets watch() actions call freeze(pid)
+                           # / unfreeze(pid) to send SIGSTOP / SIGCONT;
+                           # otherwise both bindings raise an error.
+    # As the user budyk (the service's), only budyk's own processes can be
+    # signalled: for another user's, freeze() returns ok = false and
+    # errno = 1 (EPERM).
+    # When the list is non-empty, freeze() / unfreeze() will only signal
+    # a process whose kernel-reported name (`comm`) matches one entry.
+    # Empty list ⇒ no name-based gate (the engine-wide enabled flag
+    # still applies).
+    allow:
+      - nginx
+      - redis-server
+
+# ---- Alert channels (rules can call alert(name, severity, message)) -----
+# Each channel is a separate notification destination. The dispatcher
+# fires every channel best-effort: a failed channel logs to stderr and
+# the rest keep going. Channel `type` selects the backend; the other
+# fields are interpreted per backend (see comments below).
+#
+# alerts:
+#   channels:
+#     # ntfy.sh — POST <url>/<topic>, plain-text body.
+#     - name:  ops-ntfy
+#       type:  ntfy
+#       url:   "https://ntfy.sh"
+#       topic: "budyk-alerts"
+#
+#     # Discord — POST to the full webhook URL with a JSON embed.
+#     - name:  ops-discord
+#       type:  discord
+#       url:   "https://discord.com/api/webhooks/XXX/YYY"
+#
+#     # Telegram Bot API — sendMessage on the bot's token; `topic` is the
+#     # chat id: a numeric id, a "-100…" channel id, or a "@channelname".
+#     # A `url` replaces the whole endpoint, token included (a Bot API
+#     # server of your own: "https://tg.example/bot<token>/sendMessage");
+#     # `token` is then not read.
+#     - name:  ops-telegram
+#       type:  telegram
+#       token: "1234567890:AA..."
+#       topic: "-1001234567890"
+#
+#     # SMTP — curl smtp[s]://host:port, RFC822 body composed in-process.
+#     # `token` is "user:pass" (basic auth) — omit for an unauthenticated
+#     # relay. smtps:// is TLS from the start (465); smtp:// with a token
+#     # requires STARTTLS (587), and a relay that does not offer it fails
+#     # the send: the password went over it in clear.
+#     - name:  ops-mail
+#       type:  smtp
+#       url:   "smtps://smtp.example.com:465"
+#       from:  "alerts@example.com"
+#       topic: "oncall@example.com"
+#       token: "alerts@example.com:hunter2"
+#
+#     # Twilio SMS — POST to the /Messages.json endpoint of an account.
+#     # `token` is "AccountSID:AuthToken" (HTTP basic). `from` and
+#     # `topic` are E.164 phone numbers ("+15551234567").
+#     - name:  ops-sms
+#       type:  twilio
+#       url:   "https://api.twilio.com/2010-04-01/Accounts/AC.../Messages.json"
+#       token: "AC...:auth_token"
+#       from:  "+15551234567"
+#       topic: "+15559876543"
+
+# ---- Security ------------------------------------------------------------
+# File-change watcher (inotify on Linux, kqueue on FreeBSD). A change
+# runs the rules that read `files` when it happens (no sooner than 250 ms
+# after a tick), as a pass of its own: nothing is collected or stored
+# for it, the other rules wait for the tick, and a cooldown counts the
+# level's ticks, not these passes. Events surface as the `files` Lua
+# global, an entry for every path from the start, with per-path counters
+# and a pass-scoped `tampered` flag:
+#   files["/etc/sudoers"].modifies   (number — cumulative)
+#   files["/etc/sudoers"].deletes    (number — cumulative)
+#   files["/etc/sudoers"].tampered   (bool   — true iff the path
+#                                     fired an event since the last pass)
+#
+# Rule example:
+#   watch("sudoers_tamper", {
+#     when    = function()
+#                 local f = files["/etc/sudoers"]
+#                 return f and f.tampered
+#               end,
+#     action  = function() alert("sudoers_tamper", "critical",
+#                                "/etc/sudoers modified") end,
+#     cooldown = 60,
+#   })
+#
+# The service (the packages' unit, the FreeBSD rc.d script) runs as the
+# user budyk, and a file it cannot read cannot be watched: /etc/sudoers
+# is 0440 root. The log says so ("cannot watch '/etc/sudoers': Permission
+# denied"); give budyk read access to such a file through its group or
+# a default ACL on its directory (setfacl -d -m u:budyk:r /etc): an ACL on
+# the file itself goes with the first save by rename (visudo, vipw), and
+# the new file is logged as "there but cannot be watched". A path that
+# does not exist yet is watched, and reported as changed, as soon as it
+# does (the nearest directory above it is watched for it); a directory
+# reports itself and a file made, removed or moved in or out of it
+# (/etc/sudoers.d, /etc/cron.d), not a write to a file inside: list such
+# a file too. A symlink is followed once, at the file it names then. Only
+# regular files and directories are watched (a FIFO is refused). On
+# FreeBSD every watched path is held open (kqueue): its filesystem cannot
+# be unmounted while budyk runs. In on-demand mode the files are read on
+# every tick too, with or without a client.
+#
+# security:
+#   file_watch:
+#     enabled: false
+#     paths:
+#       - /etc/sudoers
+#       - /etc/passwd
+#       - /etc/crontab
+
+# ---- Web server / SPA ----------------------------------------------------
+web:
+  # Without a password, on a loopback listen address, a request's Host
+  # must be one of budyk's names: an IP address, localhost, this host's
+  # name, or one listed here (a reverse proxy's public name). Anything
+  # else gets 403: a page that points its own name at 127.0.0.1 (DNS
+  # rebinding) could read the API otherwise. Each entry of an
+  # X-Forwarded-Host is held to the same names. A proxy must pass the
+  # browser's name, in Host (nginx: `proxy_set_header Host $host;`) or in
+  # X-Forwarded-Host (`proxy_set_header X-Forwarded-Host $host;`, Apache
+  # adds it): one that rewrites Host to 127.0.0.1 and passes no name lets
+  # every name in. With this list set, the names are checked on any
+  # listen address, not only on loopback.
+  # allowed_hosts: [budyk.example.com]
+  # Reverse proxies whose X-Forwarded-For names the client (its last
+  # entry): the login throttle then counts the client, not the proxy,
+  # which every client behind it shares (five wrong logins a minute from
+  # anyone kept everyone out). nginx: `proxy_set_header X-Forwarded-For
+  # $proxy_add_x_forwarded_for;`. IP addresses, as the proxy connects.
+  # trusted_proxies: [127.0.0.1]
+  # KiB/s a client must take a response at, past the 5 s a connection
+  # has for its request, or it is cut off: the one HTTP thread serves
+  # one connection at a time, and a slow reader would hold it. The
+  # dashboard's 7-day history (1000 points) is about a megabyte, so a
+  # link under about 1 Mbit/s loses it at the default; set it lower
+  # there, at the cost of a slow reader's longer hold. 1 to 1048576.
+  # min_send_rate: 256
+  auth:
+    enabled: false
+    # IMPORTANT — wrap the hash in quotes. The PHC string contains
+    # `$`, `,` and `=`, which YAML's flow style would treat as
+    # separators / map keys. Block style (no `{}`) handles it without
+    # quotes too, but quoting is the safe form.
+    # Generate via:  budyk hash-password
+    # password_hash: "$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>"
+    # Failed logins are throttled per client address: after
+    # max_login_failures failures within login_window seconds, further
+    # attempts from that address get HTTP 429 (no password hash is
+    # computed) until the window ends. A successful login clears it.
+    # Fifty failures from all addresses together in one window (or
+    # max_login_failures, if higher) throttle every login the same way
+    # (many addresses taking turns, or a proxy that makes every client one
+    # address: see trusted_proxies), and the log says so.
+    max_login_failures: 5
+    login_window: 60       # seconds
+    #
+    # Persist logged-in sessions to <data_dir>/sessions.tsv (mode 0600)
+    # so a daemon restart doesn't bounce every browser to the login
+    # screen. The file holds live bearer tokens — keep data_dir locked
+    # down. It carries a fingerprint of password_hash: after a change of
+    # the password the sessions in it are dropped at start, and every
+    # dashboard signs in again. Set false to keep sessions RAM-only
+    # (logout-on-restart).
+    persist_sessions: true
