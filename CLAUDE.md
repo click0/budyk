@@ -153,7 +153,11 @@ the code still differ, the code wins and this file says how.
   ticks; `when()` returning nothing is false (nil skips, as in §3.6.5);
   `action` may be a list (`{ alert, escalate, exec(...) }`); `exec()` in the
   rules file itself returns the command as an action instead of running it
-  (`LuaEngine::loading()`).
+  (`LuaEngine::loading()`). `exec()` is in the binary with `ENABLE_EXEC`
+  (on by default, `BUDYK_EXEC_BUILT`); `-DENABLE_EXEC=OFF` leaves a stub
+  that raises `kExecNotBuilt` whatever the config says, and serve says so
+  at start when `--enable-exec` or `rules.exec.enabled` asks for it. The
+  alert senders' curl runs either way (`exec_command()` stays).
 
 ## Threads and I/O (how it actually runs)
 
@@ -303,6 +307,8 @@ tests/smoke/upgrade.sh build/src/budyk OLD/budyk  # rings of an older release co
 tests/smoke/modes.sh build/src/budyk     # metric sets per level, always / on-demand
 tests/smoke/auth.sh build/src/budyk      # login, the WebSocket ends with its session,
                                          # a cross-origin WebSocket refused
+tests/smoke/exec.sh build/src/budyk [off]  # a rule's exec() by the config and --enable-exec;
+                                         # off: a -DENABLE_EXEC=OFF build says so, runs nothing
 tests/smoke/resources.sh build/src/budyk # spec §5 items 2-6: RSS, CPU, disk, L1 -> L3,
                                          # catch-up, binary size (release builds; ~2 min)
 tests/smoke/crosscheck.sh build/src/budyk  # readings against free, swapinfo, uptime, ps,
@@ -450,7 +456,8 @@ The gates a local build does not show:
    once the rule ran and is its error (`budyk_lua_restore_bound()`
    against the bind's snapshot; a file-scope assignment fails the
    load). `exec()` is gated by `--enable-exec` or
-   `rules.exec.enabled` plus an allowlist. A runaway rule gets an
+   `rules.exec.enabled` plus an allowlist, and is in the binary only
+   with `ENABLE_EXEC`. A runaway rule gets an
    error, not the daemon. The reload's check of a new rules file runs
    in a probe engine (`LuaEngine::set_probe()`), which knows the level
    names and whose `alert()` and `freeze()` do nothing.
@@ -535,7 +542,3 @@ The gates a local build does not show:
   Per-level metric sets did not need it: `collect_one()` calls the C
   collectors directly and leaves out those the level's `MetricSet` does
   not ask for.
-- `ENABLE_EXEC` in `CMakeLists.txt`: meant as a build-time gate for a
-  binary with `exec()` compiled out (air-gapped or hardened hosts), on top
-  of the runtime `--enable-exec` / `rules.exec.enabled`. Not wired yet:
-  nothing reads it, every build has `exec()`.

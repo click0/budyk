@@ -155,6 +155,7 @@ jobs:
           tests/smoke/fsck.sh build-static/src/budyk
           tests/smoke/modes.sh build-static/src/budyk
           tests/smoke/auth.sh build-static/src/budyk
+          tests/smoke/exec.sh build-static/src/budyk
           tests/smoke/resources.sh build-static/src/budyk
           tests/smoke/crosscheck.sh build-static/src/budyk
           tests/smoke/swap_devices.sh build-static/src/budyk
@@ -174,6 +175,7 @@ jobs:
             tests/smoke/fsck.sh ./budyk-cross
             tests/smoke/modes.sh ./budyk-cross
             tests/smoke/auth.sh ./budyk-cross
+            tests/smoke/exec.sh ./budyk-cross
             echo "::endgroup::"
           fi
 

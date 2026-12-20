@@ -428,7 +428,7 @@ Optionally, a thin YAML compatibility layer transpiles simple YAML rules into Lu
 
 Lua rules run in a restricted sandbox:
 - Only the `base`, `math`, `string` and `table` libraries are opened; `dofile`, `loadfile`, `load`, `loadstring` and `require` are removed from `base`. No `io`, `os`, `debug` or `package`.
-- `exec()` is a C function under our control: gated by `--enable-exec` or `rules.exec.enabled` plus an allowlist, run with a timeout, rlimits and its own process group.
+- `exec()` is a C function under our control: gated by `--enable-exec` or `rules.exec.enabled` plus an allowlist, run with a timeout, rlimits and its own process group; `cmake -DENABLE_EXEC=OFF` leaves it out of the binary.
 - `Sample` fields are exposed as read-only proxy tables, created once and updated in place.
 - Instead of a time limit, every call into Lua is limited to `rules.limits.instructions` (default 1 000 000), counted by a `lua_sethook` count hook, and the whole engine to `rules.limits.memory_mb` (default 16). Library work in C is charged to the instruction count too: string patterns run through a step-counted copy of Lua's matcher (`lua_pattern.c`), and bytes the state allocates count as instructions. Past the limit the hook raises on every instruction, so no `pcall` carries on. A runaway rule gets an error, not the daemon.
 - No filesystem access, no network access, no FFI.

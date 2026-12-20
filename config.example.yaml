@@ -138,7 +138,8 @@ rules:
   # state_path: "/var/db/budyk/rule_state.tsv"
   exec:
     enabled: false         # `true` lets watch() actions invoke external
-                           # programs; otherwise exec() is rejected
+                           # programs; otherwise exec() is rejected (a
+                           # budyk built -DENABLE_EXEC=OFF has none)
     # When enabled, exec() will only spawn programs whose absolute path
     # is in this list: the same file (after symlinks) under the same
     # name, since a multi-call binary such as BusyBox runs whatever its

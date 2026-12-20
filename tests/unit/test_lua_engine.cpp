@@ -182,6 +182,35 @@ int main() {
         e.shutdown();
     }
 
+    // 6b. ENABLE_EXEC: with it, init(true) turns exec() on; a build
+    //     without it (-DENABLE_EXEC=OFF) has none to turn on: exec()
+    //     raises kExecNotBuilt in a rule and runs nothing, and written in
+    //     the rules file it fails the load.
+    {
+        LuaEngine e;
+        assert(e.init(/*enable_exec*/ true) == 0);
+        assert(e.exec_enabled() == budyk::kExecBuilt);
+#ifndef BUDYK_EXEC_BUILT
+        char tmpl[] = "/tmp/budyk_noexec_XXXXXX";
+        const char* dir = ::mkdtemp(tmpl);
+        assert(dir != nullptr);
+        const std::string marker = std::string(dir) + "/ran";
+        const std::string rules =
+            "watch('uses_exec', { cooldown = 0, when = function()\n"
+            "  return exec({'/bin/sh', '-c', 'touch " + marker + "'}, { timeout = 5, wait = true }).ok\n"
+            "end })\n";
+        assert(e.load_string(rules.c_str()) == 0);
+        assert(e.eval_tick(mk(0, 0, 0, 0)) == 0);
+        assert(e.rules()[0].last_error.find("-DENABLE_EXEC=OFF") != std::string::npos);
+        assert(access(marker.c_str(), F_OK) != 0);
+        assert(e.exec_worker().completed() == 0);
+        assert(e.load_string("x = exec('/bin/true')") != 0);
+        assert(e.last_error().find("-DENABLE_EXEC=OFF") != std::string::npos);
+        ::rmdir(dir);
+#endif
+        e.shutdown();
+    }
+
     // 7. Bad Lua rejected at load.
     {
         LuaEngine e;
@@ -279,6 +308,7 @@ int main() {
         e.shutdown();
     }
 
+#ifdef BUDYK_EXEC_BUILT   // exec() in the build: ENABLE_EXEC (6b without it)
     // 11b. exec(cmd, { wait = true }) in a rule — Lua gets a result table
     //      for /bin/true / /bin/false. Engine is initialised with
     //      enable_exec=true.
@@ -374,6 +404,7 @@ int main() {
         e.shutdown();
     }
 
+#endif // BUDYK_EXEC_BUILT
     // 12. Disk + net bindings — rules reference `disk.*` and `net.*` tables.
     {
         LuaEngine e;
@@ -927,6 +958,7 @@ int main() {
         e.shutdown();
     }
 
+#ifdef BUDYK_EXEC_BUILT   // exec() in the build: ENABLE_EXEC (6b without it)
     // 35. exec() without wait runs the command on the engine's worker:
     //     the call (and the tick) returns at once with { queued = true },
     //     the command still runs to completion, and a reload
@@ -1116,6 +1148,7 @@ int main() {
         ::rmdir(dir);
     }
 
+#endif // BUDYK_EXEC_BUILT
     // 37. Sample tables are read-only proxies, created once and updated in
     //     place (spec §3.6, review M6):
     //     - assigning a field raises, names the field, and the next rule
@@ -1508,6 +1541,7 @@ int main() {
         e.shutdown();
     }
 
+#ifdef BUDYK_EXEC_BUILT   // exec() in the build: ENABLE_EXEC (6b without it)
     // N+5. exec() written in the rules file runs nothing: it is checked
     //      (enabled, absolute, no traversal, allowlist) and returns the
     //      command as an action, alone or in a list, run (queued) when
@@ -1561,6 +1595,7 @@ int main() {
         ::rmdir(dir);
     }
 
+#endif // BUDYK_EXEC_BUILT
     // N+6. proc.top: the top processes as a read-only array (pid, name,
     //      state, threads, cpu_percent, rss_bytes); not collected without
     //      the list.
@@ -2067,6 +2102,7 @@ int main() {
         e.shutdown();
     }
 
+#ifdef BUDYK_EXEC_BUILT   // exec() in the build: ENABLE_EXEC (6b without it)
     // 40. exec() with a timeout of 0, a negative one or a fraction is an
     //     error (each meant the default 30 s, without a word); a table
     //     without one keeps the default.
@@ -2090,6 +2126,7 @@ int main() {
         e.shutdown();
     }
 
+#endif // BUDYK_EXEC_BUILT
     // 41. One rule per name: a second watch() of a name is refused at load
     //     (the state file keeps one line per name, so two rules called
     //     the same both read the second's zeros after a reload, and the
@@ -2434,6 +2471,7 @@ int main() {
         e.shutdown();
     }
 
+#ifdef BUDYK_EXEC_BUILT   // exec() in the build: ENABLE_EXEC (6b without it)
     // 50. exec()'s arguments together are bounded (64 KiB): a queued job
     //     keeps a copy outside the Lua heap's limit.
     {
@@ -2455,6 +2493,7 @@ int main() {
         e.shutdown();
     }
 
+#endif // BUDYK_EXEC_BUILT
     // 51. What a rule assigns of budyk's globals (the sample tables,
     //     files, uptime_seconds) is set back once it ran, and is its
     //     error: `uptime_seconds = 0` (a typo for ==) changed what every
@@ -2530,6 +2569,7 @@ int main() {
         e.shutdown();
     }
 
+#ifdef BUDYK_EXEC_BUILT   // exec() in the build: ENABLE_EXEC (6b without it)
     // 54. The stop flag ends the tick: an inline exec() (wait = true) in
     //     progress is cancelled, and the rules after it do not run. Two
     //     rules waiting on hung commands held the daemon's SIGTERM for
@@ -2563,6 +2603,7 @@ int main() {
         e.shutdown();
     }
 
+#endif // BUDYK_EXEC_BUILT
     std::printf("test_lua_engine: PASS\n");
     return 0;
 }

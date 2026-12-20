@@ -17,6 +17,18 @@ struct lua_Debug;
 
 namespace budyk {
 
+/// Whether the rules' exec() is in this binary: the build's
+/// `ENABLE_EXEC` (on by default). Without it exec() raises kExecNotBuilt
+/// whatever `--enable-exec` and `rules.exec.enabled` say.
+#ifdef BUDYK_EXEC_BUILT
+constexpr bool kExecBuilt = true;
+#else
+constexpr bool kExecBuilt = false;
+#endif
+/// What exec() raises in a build without it.
+constexpr const char* kExecNotBuilt =
+    "exec is not in this budyk: it was built with -DENABLE_EXEC=OFF";
+
 struct LuaRule {
     std::string name;
     int         when_ref;          ///< LUA_REGISTRYINDEX ref
@@ -55,6 +67,8 @@ public:
     LuaEngine(const LuaEngine&) = delete;
     LuaEngine& operator=(const LuaEngine&) = delete;
 
+    /// `enable_exec` turns exec() on; in a build without it (kExecBuilt
+    /// false) it stays off.
     int  init(bool enable_exec);
     void shutdown();
 

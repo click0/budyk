@@ -536,7 +536,7 @@ uint64_t LuaEngine::clock_reads() const { return clock_reads_; }
 
 int LuaEngine::init(bool enable_exec) {
     if (L_ != nullptr) return -1;
-    exec_enabled_ = enable_exec;
+    exec_enabled_ = enable_exec && kExecBuilt;
 
     memory_used_ = 0;
     lua_State* L = lua_newstate(&LuaEngine::alloc, this);

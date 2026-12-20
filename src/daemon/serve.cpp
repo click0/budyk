@@ -248,6 +248,15 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     // CLI flags override config (operator intent on the command line wins).
     if (cli_enable_exec)   cfg.rules_enable_exec   = true;
     if (cli_enable_freeze) cfg.rules_enable_freeze = true;
+    // A build without exec() (ENABLE_EXEC=OFF) has nothing to turn on:
+    // said once here, and a rule that calls exec() gets the same error.
+    // The daemon still starts: the monitoring is not what is missing.
+    if (!budyk::kExecBuilt && cfg.rules_enable_exec) {
+        std::fprintf(stderr, "budyk serve: %s asks for exec(), but %s; a rule calling it fails\n",
+                     cli_enable_exec ? "--enable-exec" : "rules.exec.enabled",
+                     budyk::kExecNotBuilt);
+        cfg.rules_enable_exec = false;
+    }
 
     // A password required with no hash, or not an Argon2id one, is a
     // dashboard nobody can log in to; it started without a word.

@@ -79,10 +79,22 @@ add_compile_definitions(_FILE_OFFSET_BITS=64)
 
 # Options
 option(ENABLE_LLM "Build the LLM client of suggest-rules --ai (Tier B); OFF leaves it out of the binary" ON)
-# Reserved for a binary with exec() compiled out (CLAUDE.md): nothing
-# reads it yet. Every build has exec(), off until --enable-exec or
-# rules.exec.enabled turns it on.
-option(ENABLE_EXEC "Reserved, not wired yet: exec() is gated at run time (--enable-exec, rules.exec.enabled)" OFF)
+# The rules' exec() (spec §3.6): built in, off until --enable-exec or
+# rules.exec.enabled turns it on. OFF leaves it out of the binary, for a
+# host where no rule may run a program whatever the config says; the
+# alert senders still run curl(1). Up to 0.8.14 the option was OFF and
+# read by nothing (its help "Enable exec() action ...", from 0.8.6
+# "Reserved, not wired yet ..."): a build directory that cached that OFF
+# takes the new default.
+get_property(_budyk_exec_help CACHE ENABLE_EXEC PROPERTY HELPSTRING)
+if(_budyk_exec_help MATCHES "^(Reserved, not wired yet|Enable exec\\(\\) action in Lua rules)")
+    unset(ENABLE_EXEC CACHE)
+endif()
+option(ENABLE_EXEC "Build the rules' exec(); OFF leaves it out of the binary (alerts still run curl)" ON)
+if(ENABLE_EXEC)
+    # Every target: the rules library, serve.cpp and the tests agree.
+    add_compile_definitions(BUDYK_EXEC_BUILT)
+endif()
 option(BUILD_TESTS "Build test suite" ON)
 option(STATIC_LINK "Static linking for single-binary deployment" ON)
 
@@ -236,6 +248,10 @@ message(STATUS "")
 message(STATUS "  budyk ${PROJECT_VERSION}")
 message(STATUS "  Platform:    ${BUDYK_PLATFORM}")
 message(STATUS "  LLM:         ${ENABLE_LLM}")
-message(STATUS "  exec():      built in, off until --enable-exec or rules.exec.enabled")
+if(ENABLE_EXEC)
+    message(STATUS "  exec():      built in, off until --enable-exec or rules.exec.enabled")
+else()
+    message(STATUS "  exec():      left out (ENABLE_EXEC=OFF)")
+endif()
 message(STATUS "  Static:      ${STATIC_LINK}")
 message(STATUS "")
