@@ -55,6 +55,13 @@ the code still differ, the code wins and this file says how.
   (`json_escape`): process names and mount points are anyone's bytes.
   The disk and network totals are each device's own delta summed
   (`budyk_counted_add()`): a device that comes or goes moves nothing.
+  A 32-bit kernel's device counters (`/proc/net/dev`, diskstats' I/Os
+  and sectors: 2^32 sectors) wrap at 2^32; one that went from the upper
+  half below the modulus to the lower half went round
+  (`budyk_counter_moved()`), on a kernel uname(2) says is 32-bit only
+  (`budyk_linux_counter_wrap()`): on a 64-bit one a counter that went
+  back was made again, and reading it as a wrap gave a spike of up to
+  4 GiB. diskstats' io_ticks, 32-bit on every kernel, is left as it was.
   The network totals count only the devices' interfaces (Linux: one
   with `/sys/class/net/<if>/device`, not enslaved to another device as
   an SR-IOV VF is; FreeBSD: Ethernet or 802.11 and its driver, which a
@@ -503,10 +510,6 @@ The gates a local build does not show:
   processes) is live only: not in the rings, so not in the history.
 - FreeBSD 13, among the spec's targets, is neither built nor tested: its
   last release, 13.5, reached its end of life on 30 April 2026.
-- A 32-bit kernel's device counters (`/proc/net/dev`, diskstats sectors)
-  wrap at 2^32: the interval of a wrap reads 0. A wrap cannot be told
-  from a counter reset there (a device made again), and counting one as
-  a wrap gave a 64-bit host a spike of up to 4 GiB.
 - FreeBSD on ILP32 (i386, armv7) leaves the ICMP group out: its
   `struct icmpstat` fields are `u_long`, the kernel's `uint64_t`.
 - The filesystem readings in a container are its own mounts

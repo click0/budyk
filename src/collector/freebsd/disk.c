@@ -81,7 +81,7 @@ int budyk_collect_disk_freebsd_ex(budyk_disk_ctx_c* ctx, budyk_sample_c* s, budy
         snprintf(name, sizeof(name), "%.20s%d", d->device_name, d->unit_number);
         budyk_counted_add(ctx->dev, ctx->ndev, &counted_pos, counted, &ncounted, name,
                           (uint64_t)d->bytes[DEVSTAT_READ], (uint64_t)d->bytes[DEVSTAT_WRITE],
-                          &read_moved, &write_moved);
+                          0, &read_moved, &write_moved);   /* 64-bit counters */
         ++devs;
 
         if (detail != NULL && detail->ndisks < BUDYK_MAX_ENTITIES) {

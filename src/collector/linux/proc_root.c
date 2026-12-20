@@ -5,6 +5,8 @@
 #include "core/sample_c.h"
 
 #include <stdio.h>
+#include <string.h>
+#include <sys/utsname.h>
 
 static char g_root[256] = "/proc";
 
@@ -24,4 +26,22 @@ void budyk_linux_set_sys_root(const char* root) {
 
 const char* budyk_linux_sys_root(void) {
     return g_sys_root;
+}
+
+/* -1: not known yet, from uname(2) on first use; 0 or 1 once known. */
+static int g_kernel_32bit = -1;
+
+void budyk_linux_set_kernel_32bit(int on) {
+    g_kernel_32bit = on < 0 ? -1 : (on != 0);
+}
+
+uint64_t budyk_linux_counter_wrap(void) {
+    if (g_kernel_32bit < 0) {
+        /* A 64-bit kernel says so in its machine name (x86_64, aarch64,
+         * ppc64le, riscv64, ...), but s390x. */
+        struct utsname u;
+        g_kernel_32bit = uname(&u) == 0 && strstr(u.machine, "64") == NULL &&
+                         strcmp(u.machine, "s390x") != 0;
+    }
+    return g_kernel_32bit ? (1ULL << 32) : 0;
 }

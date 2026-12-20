@@ -15,14 +15,35 @@ const budyk_entity_prev_c* budyk_find_prev(const budyk_entity_prev_c* prev, uint
     return NULL;
 }
 
+int budyk_counter_moved(uint64_t now, uint64_t prev, uint64_t wrap, uint64_t* out) {
+    if (now >= prev) { *out = now - prev; return 1; }
+    /* Round the modulus: from its upper half to its lower half. Anything
+     * else that went back was made again (a re-created device), and a
+     * 64-bit kernel's counters (wrap 0) never wrap in a device's life. */
+    if (wrap != 0 && prev < wrap && prev >= wrap / 2 && now < wrap / 2) {
+        *out = wrap - prev + now;
+        return 1;
+    }
+    return 0;
+}
+
+double budyk_rate_mod(uint64_t now, const uint64_t* prev, uint64_t dns, uint64_t wrap) {
+    uint64_t moved = 0;
+    if (prev == NULL || dns == 0 || !budyk_counter_moved(now, *prev, wrap, &moved)) return 0.0;
+    return (double)moved * 1.0e9 / (double)dns;
+}
+
 double budyk_rate(uint64_t now, const uint64_t* prev, uint64_t dns) {
-    if (prev == NULL || dns == 0 || now < *prev) return 0.0;
-    return (double)(now - *prev) * 1.0e9 / (double)dns;
+    return budyk_rate_mod(now, prev, dns, 0);
+}
+
+uint64_t budyk_rate_u64_mod(uint64_t now, const uint64_t* prev, uint64_t dns, uint64_t wrap) {
+    const double r = budyk_rate_mod(now, prev, dns, wrap);
+    return r >= 18446744073709551615.0 ? UINT64_MAX : (uint64_t)r;
 }
 
 uint64_t budyk_rate_u64(uint64_t now, const uint64_t* prev, uint64_t dns) {
-    const double r = budyk_rate(now, prev, dns);
-    return r >= 18446744073709551615.0 ? UINT64_MAX : (uint64_t)r;
+    return budyk_rate_u64_mod(now, prev, dns, 0);
 }
 
 int budyk_celsius_plausible(double celsius) {
@@ -48,15 +69,17 @@ double budyk_inodes_used_percent(uint64_t files, uint64_t ffree) {
 
 void budyk_counted_add(const budyk_counted_c* prev, uint32_t nprev, uint32_t* pos,
                        budyk_counted_c* next, uint32_t* nnext, const char* name,
-                       uint64_t a, uint64_t b, uint64_t* moved_a, uint64_t* moved_b) {
+                       uint64_t a, uint64_t b, uint64_t wrap,
+                       uint64_t* moved_a, uint64_t* moved_b) {
     /* The kernel lists the devices in the same order every time: from
      * where the last one was found, round the list. A thousand devices
      * searched from the start each were half a million comparisons. */
     for (uint32_t k = 0; k < nprev; ++k) {
         const uint32_t i = (*pos + k) % nprev;
         if (strcmp(prev[i].name, name) != 0) continue;
-        if (a >= prev[i].a) *moved_a += a - prev[i].a;
-        if (b >= prev[i].b) *moved_b += b - prev[i].b;
+        uint64_t m = 0;
+        if (budyk_counter_moved(a, prev[i].a, wrap, &m)) *moved_a += m;
+        if (budyk_counter_moved(b, prev[i].b, wrap, &m)) *moved_b += m;
         *pos = i + 1;
         break;
     }
