@@ -13,6 +13,7 @@
 #include <string>
 
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 namespace {
@@ -999,15 +1000,94 @@ int main() {
         budyk_counted_c next[4];
         uint32_t nnext = 0, pos = 0;
         uint64_t ma = 0, mb = 0;
-        budyk_counted_add(prev, 3, &pos, next, &nnext, "a", 2, 2, &ma, &mb);
+        budyk_counted_add(prev, 3, &pos, next, &nnext, "a", 2, 2, 0, &ma, &mb);
         assert(pos == 1 && ma == 1);
-        budyk_counted_add(prev, 3, &pos, next, &nnext, "x", 9, 9, &ma, &mb);   // joined
+        budyk_counted_add(prev, 3, &pos, next, &nnext, "x", 9, 9, 0, &ma, &mb);   // joined
         assert(pos == 1 && ma == 1 && nnext == 2);
-        budyk_counted_add(prev, 3, &pos, next, &nnext, "c", 5, 5, &ma, &mb);   // b left
+        budyk_counted_add(prev, 3, &pos, next, &nnext, "c", 5, 5, 0, &ma, &mb);   // b left
         assert(pos == 3 && ma == 5 && mb == 5);
-        budyk_counted_add(prev, 3, &pos, next, &nnext, "b", 3, 3, &ma, &mb);   // round the list
+        budyk_counted_add(prev, 3, &pos, next, &nnext, "b", 3, 3, 0, &ma, &mb);   // round the list
         assert(pos == 2 && ma == 7 && nnext == 4);
         assert(std::strcmp(next[1].name, "x") == 0 && next[1].a == 9);
+    }
+
+    // 8c5. A 32-bit kernel's device counters wrap at 2^32: one that went
+    //      from the upper half of 32 bits to the lower moved the way
+    //      round (it read 0, a whole interval lost). Anything else that
+    //      went back was made again and moved nothing, and with no
+    //      modulus (a 64-bit kernel) nothing that went back is a wrap: a
+    //      re-created device read as one gave a spike of up to 4 GiB.
+    {
+        const uint64_t w = 1ULL << 32;
+        uint64_t m = 0;
+        assert(budyk_counter_moved(10, 4, w, &m) == 1 && m == 6);
+        assert(budyk_counter_moved(0x100, 0xFFFFFF00ULL, w, &m) == 1 && m == 0x200);
+        assert(budyk_counter_moved(0x100, 0xFFFFFF00ULL, 0, &m) == 0);      // 64-bit: made again
+        assert(budyk_counter_moved(5, 1000, w, &m) == 0);                     // lower half: made again
+        assert(budyk_counter_moved(5, w + 7, w, &m) == 0);                    // not a 32-bit value
+        assert(budyk_counter_moved(w / 2 + 1, w - 1, w, &m) == 0);           // to the upper half
+        assert(budyk_rate_mod(0x100, nullptr, 1000000000, w) == 0.0);
+        const uint64_t prev = 0xFFFFFF00ULL;
+        assert(budyk_rate_mod(0x100, &prev, 2000000000, w) == 256.0);         // 0x200 in 2 s
+        assert(budyk_rate(0x100, &prev, 2000000000) == 0.0);
+        assert(budyk_rate_u64_mod(0x100, &prev, 2000000000, w) == 256);
+        budyk_counted_c before[1] = {{"eth0", 0xFFFFFF00ULL, 10}};
+        budyk_counted_c next[1];
+        uint32_t nnext = 0, pos = 0;
+        uint64_t ma = 0, mb = 0;
+        budyk_counted_add(before, 1, &pos, next, &nnext, "eth0", 0x100, 4, w, &ma, &mb);
+        assert(ma == 0x200 && mb == 0);                    // b went back from the lower half
+        // From uname(2): a 64-bit kernel's machine (x86_64, aarch64, CI's
+        // and the release's) has no wrap; a 32-bit one's (i686, armv7l)
+        // wraps at 2^32.
+        budyk_linux_set_kernel_32bit(-1);
+        struct utsname u;
+        assert(::uname(&u) == 0);
+        const bool k64 = std::strstr(u.machine, "64") != nullptr || std::strcmp(u.machine, "s390x") == 0;
+        assert(budyk_linux_counter_wrap() == (k64 ? 0 : (1ULL << 32)));
+    }
+
+    // 8c6. The collectors on a 32-bit kernel: /proc/net/dev's bytes and
+    //      packets and diskstats' sectors and I/Os count a wrap; a 64-bit
+    //      kernel's read the same counters as a device made again.
+    for (const int k32 : {1, 0}) {
+        Fixture fx;
+        budyk_linux_set_proc_root(fx.root.c_str());
+        budyk_linux_set_kernel_32bit(k32);
+        auto put = [&](unsigned long long rx, unsigned long long sectors) {
+            char buf[512];
+            std::snprintf(buf, sizeof(buf),
+                "Inter-|   Receive  |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                "  eth0: %llu %llu 0 0 0 0 0 0 7 1 0 0 0 0 0 0\n", rx, rx);
+            fx.file("net/dev", buf);
+            std::snprintf(buf, sizeof(buf), "   8       0 sda %llu 0 %llu 0 7 0 7 0 0 0 0\n",
+                          sectors, sectors);
+            fx.file("diskstats", buf);
+        };
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        budyk_net_ctx_c nctx;
+        std::memset(&nctx, 0, sizeof(nctx));
+        budyk_disk_ctx_c dctx;
+        std::memset(&dctx, 0, sizeof(dctx));
+        budyk_sample_c s;
+        std::memset(&s, 0, sizeof(s));
+        s.timestamp_nanos = 1'000'000'000ULL;
+        put(0xFFFFFF00ULL, 0xFFFFFF00ULL);
+        assert(budyk_collect_network_linux_ex(&nctx, &s, d.get()) == 0);
+        assert(budyk_collect_disk_linux_ex(&dctx, &s, d.get()) == 0);
+        s.timestamp_nanos = 2'000'000'000ULL;
+        put(0x100, 0x100);                                   // round 2^32: 0x200 in 1 s
+        assert(budyk_collect_network_linux_ex(&nctx, &s, d.get()) == 0);
+        assert(budyk_collect_disk_linux_ex(&dctx, &s, d.get()) == 0);
+        const uint64_t want = k32 ? 0x200 : 0;
+        assert(s.net.rx_bytes_per_sec == want);
+        assert(d->nifaces == 1 && d->ifaces[0].rx_bytes_per_sec == want);
+        assert(d->ifaces[0].rx_packets_per_sec == static_cast<double>(want));
+        assert(s.disk.read_bytes_per_sec == want * 512);
+        assert(d->ndisks == 1 && d->disks[0].read_bytes_per_sec == want * 512);
+        assert(d->disks[0].reads_per_sec == static_cast<double>(want));
+        budyk_linux_set_kernel_32bit(-1);
+        budyk_linux_set_proc_root(nullptr);
     }
 
     // 8d. Filesystems with detail on this host: one entry per counted

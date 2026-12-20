@@ -94,6 +94,7 @@ int budyk_collect_network_linux_ex(budyk_net_ctx_c* ctx, budyk_sample_c* s, budy
     if (f == NULL) return -errno;
 
     budyk_counted_c counted[BUDYK_MAX_COUNTED] = {{"", 0, 0}};
+    const uint64_t  wrap = budyk_linux_counter_wrap();   /* 2^32 on a 32-bit kernel, else 0 */
     uint32_t ncounted    = 0;
     uint32_t counted_pos = 0;
     uint64_t rx_moved    = 0;
@@ -130,7 +131,7 @@ int budyk_collect_network_linux_ex(budyk_net_ctx_c* ctx, budyk_sample_c* s, budy
 
         uint64_t rx = 0, tx = 0;
         budyk_counted_add(ctx->dev, ctx->ndev, &counted_pos, counted, &ncounted, name, rxb, txb,
-                          &rx, &tx);
+                          wrap, &rx, &tx);
         rx_moved += rx;
         tx_moved += tx;
         if (iface_physical(name)) {
@@ -148,13 +149,13 @@ int budyk_collect_network_linux_ex(budyk_net_ctx_c* ctx, budyk_sample_c* s, budy
             snprintf(ifc->name, sizeof(ifc->name), "%.31s", name);
             ifc->up = iface_up(name);
             if (p != NULL && ddns > 0) {
-                ifc->rx_bytes_per_sec   = budyk_rate_u64(now[0], &p->c[0], ddns);
-                ifc->tx_bytes_per_sec   = budyk_rate_u64(now[1], &p->c[1], ddns);
-                ifc->rx_packets_per_sec = budyk_rate(now[2], &p->c[2], ddns);
-                ifc->tx_packets_per_sec = budyk_rate(now[3], &p->c[3], ddns);
-                ifc->rx_errors_per_sec  = budyk_rate(now[4], &p->c[4], ddns);
-                ifc->tx_errors_per_sec  = budyk_rate(now[5], &p->c[5], ddns);
-                ifc->rx_drops_per_sec   = budyk_rate(now[6], &p->c[6], ddns);
+                ifc->rx_bytes_per_sec   = budyk_rate_u64_mod(now[0], &p->c[0], ddns, wrap);
+                ifc->tx_bytes_per_sec   = budyk_rate_u64_mod(now[1], &p->c[1], ddns, wrap);
+                ifc->rx_packets_per_sec = budyk_rate_mod(now[2], &p->c[2], ddns, wrap);
+                ifc->tx_packets_per_sec = budyk_rate_mod(now[3], &p->c[3], ddns, wrap);
+                ifc->rx_errors_per_sec  = budyk_rate_mod(now[4], &p->c[4], ddns, wrap);
+                ifc->tx_errors_per_sec  = budyk_rate_mod(now[5], &p->c[5], ddns, wrap);
+                ifc->rx_drops_per_sec   = budyk_rate_mod(now[6], &p->c[6], ddns, wrap);
             }
             budyk_entity_prev_c* n = &next[nnext++];
             memset(n, 0, sizeof(*n));

@@ -132,6 +132,7 @@ int budyk_collect_disk_linux_ex(budyk_disk_ctx_c* ctx, budyk_sample_c* s, budyk_
     if (f == NULL) return -errno;
 
     budyk_counted_c counted[BUDYK_MAX_COUNTED] = {{"", 0, 0}};
+    const uint64_t  wrap = budyk_linux_counter_wrap();   /* 2^32 on a 32-bit kernel, else 0 */
     uint32_t ncounted     = 0;
     uint32_t counted_pos  = 0;
     uint64_t read_moved   = 0;
@@ -151,9 +152,11 @@ int budyk_collect_disk_linux_ex(budyk_disk_ctx_c* ctx, budyk_sample_c* s, budyk_
         if (is_partition_name(name)) continue;
         if (is_hidden_disk(name))    continue;
 
-        /* Sectors of 512 bytes. */
+        /* Sectors of 512 bytes: a 32-bit kernel's sector counts wrap at
+         * 2^32 sectors, 2^41 bytes; its I/O counts at 2^32. io_ticks
+         * is printed 32-bit on every kernel and left as it was. */
         budyk_counted_add(ctx->dev, ctx->ndev, &counted_pos, counted, &ncounted, name,
-                          rs * 512ULL, ws * 512ULL, &read_moved, &write_moved);
+                          rs * 512ULL, ws * 512ULL, wrap * 512ULL, &read_moved, &write_moved);
         ++device_count;
 
         if (d != NULL && d->ndisks < BUDYK_MAX_ENTITIES) {
@@ -163,10 +166,10 @@ int budyk_collect_disk_linux_ex(budyk_disk_ctx_c* ctx, budyk_sample_c* s, budyk_
             memset(dev, 0, sizeof(*dev));
             snprintf(dev->name, sizeof(dev->name), "%.31s", name);
             if (p != NULL && ddns > 0) {
-                dev->read_bytes_per_sec  = budyk_rate_u64(now[0], &p->c[0], ddns);
-                dev->write_bytes_per_sec = budyk_rate_u64(now[1], &p->c[1], ddns);
-                dev->reads_per_sec       = budyk_rate(now[2], &p->c[2], ddns);
-                dev->writes_per_sec      = budyk_rate(now[3], &p->c[3], ddns);
+                dev->read_bytes_per_sec  = budyk_rate_u64_mod(now[0], &p->c[0], ddns, wrap * 512ULL);
+                dev->write_bytes_per_sec = budyk_rate_u64_mod(now[1], &p->c[1], ddns, wrap * 512ULL);
+                dev->reads_per_sec       = budyk_rate_mod(now[2], &p->c[2], ddns, wrap);
+                dev->writes_per_sec      = budyk_rate_mod(now[3], &p->c[3], ddns, wrap);
                 /* io_ticks is in ms: ms per s / 10 = percent */
                 dev->busy_percent        = budyk_rate(now[4], &p->c[4], ddns) / 10.0;
                 if (dev->busy_percent > 100.0) dev->busy_percent = 100.0;

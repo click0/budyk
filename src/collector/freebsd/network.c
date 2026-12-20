@@ -122,7 +122,8 @@ int budyk_collect_network_freebsd_ex(budyk_net_ctx_c* ctx, budyk_sample_c* s, bu
         const struct if_data* id = (const struct if_data*)ifa->ifa_data;
         uint64_t rx = 0, tx = 0;
         budyk_counted_add(ctx->dev, ctx->ndev, &counted_pos, counted, &ncounted, ifa->ifa_name,
-                          (uint64_t)id->ifi_ibytes, (uint64_t)id->ifi_obytes, &rx, &tx);
+                          (uint64_t)id->ifi_ibytes, (uint64_t)id->ifi_obytes, 0,   /* 64-bit */
+                          &rx, &tx);
         rx_moved += rx;
         tx_moved += tx;
         char driver[64];

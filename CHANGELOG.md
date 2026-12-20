@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A 32-bit Linux kernel's device counters are counted round their
+  wrap.** There (an armv7 board, an i686 host) `/proc/net/dev`'s bytes
+  and packets and diskstats' I/Os and sectors are 32-bit and wrap at
+  2^32, every 4 GiB of an interface's traffic: the interval of a wrap
+  read 0, for the totals, the interfaces and the disks alike. A counter
+  that went from the upper half of 32 bits to the lower now moved the
+  way round, as the TCP, UDP and ICMP counters already did; on a 64-bit
+  kernel (uname(2) says which) a counter that went back was made again
+  and still moves nothing, which is why the wrap was not counted
+  everywhere: a re-created device read as one gave a spike of up to
+  4 GiB.
+
 ## [0.8.14] — 2026-12-15
 
 How the FreeBSD binaries are built, not what they do: the daemon is

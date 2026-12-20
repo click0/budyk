@@ -363,13 +363,23 @@ void budyk_procs_end  (budyk_detail_c* d);
  * rate. src/collector/detail.c. */
 const budyk_entity_prev_c* budyk_find_prev(const budyk_entity_prev_c* prev, uint32_t n,
                                            const char* name);
+/** What a cumulative counter moved from `prev` to `now` into *out: 1, or
+ * 0 when it went back (a device made again: nothing moved). `wrap` is the
+ * counter's modulus where it can wrap (a 32-bit kernel's: 2^32), or 0: a
+ * counter that went from the upper half below `wrap` to the lower half
+ * went round, and moved `wrap - prev + now`. src/collector/detail.c. */
+int budyk_counter_moved(uint64_t now, uint64_t prev, uint64_t wrap, uint64_t* out);
 /** Per-second rate of a cumulative counter between two reads `dns` apart;
  * 0 when there is no previous read or the counter went backwards. */
 double budyk_rate(uint64_t now, const uint64_t* prev, uint64_t dns);
+/** The same, a counter that went round `wrap` (budyk_counter_moved())
+ * counted. */
+double budyk_rate_mod(uint64_t now, const uint64_t* prev, uint64_t dns, uint64_t wrap);
 /** The same, whole, for the byte rates: computed in double, since
  * delta x 1e9 overflows 64 bits above 18.4 GB per interval (61 MB/s over
  * an L1 interval of 5 minutes); UINT64_MAX at most. */
 uint64_t budyk_rate_u64(uint64_t now, const uint64_t* prev, uint64_t dns);
+uint64_t budyk_rate_u64_mod(uint64_t now, const uint64_t* prev, uint64_t dns, uint64_t wrap);
 /** Whether a sensor's reading can be a temperature: an input of a
  * Super I/O chip with nothing wired to it reads +127 or -128 °C, an ACPI
  * thermal zone whose _TMP never read sane keeps -1 deci-Kelvin
@@ -392,7 +402,9 @@ double   budyk_inodes_used_percent(uint64_t files, uint64_t ffree);
  * call to *moved_a and *moved_b: its own counters against its own last
  * values in `prev` (nprev entries). A device not there last time, or
  * whose counter went back (re-created), moves nothing this time, so one
- * that comes or goes does not move the total by its whole counter. Its
+ * that comes or goes does not move the total by its whole counter; one
+ * that went round `wrap` (budyk_counter_moved(): a 32-bit kernel's) moved
+ * the way round. Its
  * counters go into next[*nnext] for the next call (BUDYK_MAX_COUNTED at
  * most; past that a device moves nothing). *pos is where in prev to look
  * first: 0 before the first device of a read, then left as this call
@@ -400,7 +412,8 @@ double   budyk_inodes_used_percent(uint64_t files, uint64_t ffree);
  * last one finds each device at once. src/collector/detail.c. */
 void budyk_counted_add(const budyk_counted_c* prev, uint32_t nprev, uint32_t* pos,
                        budyk_counted_c* next, uint32_t* nnext, const char* name,
-                       uint64_t a, uint64_t b, uint64_t* moved_a, uint64_t* moved_b);
+                       uint64_t a, uint64_t b, uint64_t wrap,
+                       uint64_t* moved_a, uint64_t* moved_b);
 
 int budyk_collect_cpu_linux(budyk_cpu_ctx_c* ctx, budyk_sample_c* s);
 /// The same, filling d->cores too when d is not NULL (the _ex collectors
@@ -463,6 +476,13 @@ const char* budyk_linux_proc_root(void);
 /// interface's flags and whether it is a device; NULL restores "/sys".
 void        budyk_linux_set_sys_root(const char* root);
 const char* budyk_linux_sys_root(void);
+/// The modulus the kernel's device counters (`/proc/net/dev`, diskstats)
+/// wrap at: 2^32 on a 32-bit kernel (uname(2)'s machine: i686, armv7l,
+/// ...), whose counters are `unsigned long`; 0 on a 64-bit one, where a
+/// counter that went back was made again and is not counted as a wrap.
+/// Tests set it: budyk_linux_set_kernel_32bit(1 or 0; -1 asks uname).
+uint64_t budyk_linux_counter_wrap(void);
+void     budyk_linux_set_kernel_32bit(int on);
 int budyk_collect_fs_linux     (budyk_sample_c* s);
 int budyk_collect_fs_linux_ex  (budyk_sample_c* s, budyk_detail_c* d);
 int budyk_collect_clock_linux  (budyk_sample_c* s);
