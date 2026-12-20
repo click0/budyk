@@ -28,6 +28,19 @@ const char* budyk_linux_sys_root(void) {
     return g_sys_root;
 }
 
+/* "" for none; never ends in '/', so a mount point is appended as it is. */
+static char g_host_root[256] = "";
+
+void budyk_linux_set_host_root(const char* root) {
+    snprintf(g_host_root, sizeof(g_host_root), "%s", root != NULL ? root : "");
+    size_t n = strlen(g_host_root);
+    while (n > 0 && g_host_root[n - 1] == '/') g_host_root[--n] = '\0';
+}
+
+const char* budyk_linux_host_root(void) {
+    return g_host_root;
+}
+
 /* -1: not known yet, from uname(2) on first use; 0 or 1 once known. */
 static int g_kernel_32bit = -1;
 

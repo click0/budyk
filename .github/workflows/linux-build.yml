@@ -258,6 +258,7 @@ jobs:
           tests/smoke/escalate.sh arm/budyk
           tests/smoke/fsck.sh arm/budyk
           tests/smoke/modes.sh arm/budyk
+          tests/smoke/host_root.sh arm/budyk
           tests/smoke/auth.sh arm/budyk
           tests/smoke/crosscheck.sh arm/budyk
           tests/smoke/cli.sh arm/budyk
@@ -356,6 +357,12 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/smoke/exec.sh build/src/budyk
+
+      - name: The host's filesystems from a container (collection.host_root)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/smoke/host_root.sh build/src/budyk
 
       - name: Login, sessions and the WebSocket
         env:
@@ -601,7 +608,8 @@ jobs:
   # it, next to a stale local build tree (.dockerignore keeps it out of
   # the image's cmake): the daemon must start on the mounted config.yaml
   # (its port, not the example config's 8080), load the rules and
-  # collect, and the image must have curl for the alerts.
+  # collect the host's filesystems (its / at /host), and the image must
+  # have curl for the alerts.
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -627,6 +635,22 @@ jobs:
           curl -sf http://127.0.0.1:18799/api/samples |
             python3 -c 'import json, sys; s = json.load(sys.stdin)["samples"]; assert s and s[-1]["mem"]["total"] > 0 and s[-1]["proc"]["total"] > 1'
           docker compose logs | grep -q "config=/etc/budyk/config.yaml"
+          # The host's filesystems (--host-root /host), not the
+          # container's own mounts: "/" is the runner's, of its size. The
+          # lists are L3's (`full`; L1 reads `standard`, none): a poll
+          # brings L3, and its tick the list.
+          docker compose logs | grep -q "the filesystems are the host's, under /host"
+          root_fs='import json, os, sys
+          v = os.statvfs("/")
+          fs = json.load(sys.stdin)["detail"]["filesystems"]
+          r = [f for f in fs if f["mount"] == "/"]
+          assert r and r[0]["total_bytes"] == v.f_blocks * v.f_frsize, (v, fs)'
+          i=0
+          until curl -sf 'http://127.0.0.1:18799/api/samples?last=1' | python3 -c "$root_fs"; do
+            i=$((i + 1))
+            if [ "$i" -ge 20 ]; then docker compose logs; exit 1; fi
+            sleep 1
+          done
           # The rules where the config looks (the image had none there),
           # and curl(1), which every alert channel runs.
           docker compose logs | grep "budyk serve: started" | grep -q "rules=[1-9]"
@@ -717,6 +741,7 @@ jobs:
           tests/smoke/escalate.sh build/src/budyk
           tests/smoke/fsck.sh build/src/budyk
           tests/smoke/modes.sh build/src/budyk
+          tests/smoke/host_root.sh build/src/budyk
           tests/smoke/auth.sh build/src/budyk
           tests/smoke/crosscheck.sh build/src/budyk
           tests/smoke/net_totals.sh build/src/budyk

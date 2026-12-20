@@ -215,15 +215,22 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     const char* config_path     = budyk::default_config_path();
     bool        cli_enable_exec   = false;
     bool        cli_enable_freeze = false;
+    const char* cli_host_root     = nullptr;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
+        } else if (std::strcmp(argv[i], "--host-root") == 0 && i + 1 < argc) {
+            cli_host_root = argv[++i];
         } else if (std::strcmp(argv[i], "--enable-exec") == 0) {
             cli_enable_exec = true;
         } else if (std::strcmp(argv[i], "--enable-freeze") == 0) {
             cli_enable_freeze = true;
         } else if (std::strcmp(argv[i], "--config") == 0) {
             std::fprintf(stderr, "budyk serve: --config needs a value (the config file)\n");
+            return 1;
+        } else if (std::strcmp(argv[i], "--host-root") == 0) {
+            std::fprintf(stderr, "budyk serve: --host-root needs a value (where the host's / is "
+                                 "mounted)\n");
             return 1;
         } else {
             std::fprintf(stderr, "budyk serve: unknown arg '%s'\n", argv[i]);
@@ -256,6 +263,27 @@ int cmd_serve(int argc, char* argv[], const char* version) {
                      cli_enable_exec ? "--enable-exec" : "rules.exec.enabled",
                      budyk::kExecNotBuilt);
         cfg.rules_enable_exec = false;
+    }
+    if (cli_host_root != nullptr) {
+        if (std::strlen(cli_host_root) >= sizeof(cfg.host_root)) {
+            std::fprintf(stderr, "budyk serve: --host-root: %zu bytes, longer than the %zu it can "
+                                 "hold\n", std::strlen(cli_host_root), sizeof(cfg.host_root) - 1);
+            return 1;
+        }
+        std::snprintf(cfg.host_root, sizeof(cfg.host_root), "%s", cli_host_root);
+    }
+    // The host's filesystems, from a container: a root without the
+    // host's mount table under it is said, and they stay budyk's own.
+    if (cfg.host_root[0] != '\0') {
+        std::string why;
+        if (budyk::set_host_root(cfg.host_root, &why) == 0) {
+            std::fprintf(stderr, "budyk serve: the filesystems are the host's, under %s\n",
+                         cfg.host_root);
+        } else {
+            std::fprintf(stderr, "budyk serve: %s %s: %s; the filesystems are budyk's own mounts\n",
+                         cli_host_root != nullptr ? "--host-root" : "collection.host_root",
+                         cfg.host_root, why.c_str());
+        }
     }
 
     // A password required with no hash, or not an Argon2id one, is a

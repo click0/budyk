@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* collector/linux/fs.c — local filesystem usage: /proc/self/mountinfo,
- * then statvfs(3) on each mount point that is worth watching. */
+/* collector/linux/fs.c — local filesystem usage: /proc/self/mountinfo
+ * (in a container with the host's root mounted, the host's), then
+ * statvfs(3) on each mount point that is worth watching. */
 
 #include "core/sample_c.h"
 
@@ -182,8 +183,16 @@ int budyk_collect_fs_linux_ex(budyk_sample_c* s, budyk_detail_c* d) {
      * namespace's view, and under systemd's ProtectSystem=strict (the
      * packaged unit) every mount but the data directory reads "ro" there:
      * /, /srv, /var/lib/... were skipped and never reported full. */
+    /* In a container with the host's root mounted (host_root), the
+     * host's mount table: its init's, through the host's own /proc under
+     * that root, whatever the container's pid namespace. */
+    const char* host = budyk_linux_host_root();
     char path[512];
-    snprintf(path, sizeof(path), "%s/self/mountinfo", budyk_linux_proc_root());
+    if (host[0] != '\0') {
+        snprintf(path, sizeof(path), "%s/proc/1/mountinfo", host);
+    } else {
+        snprintf(path, sizeof(path), "%s/self/mountinfo", budyk_linux_proc_root());
+    }
     FILE* f = fopen(path, "re");
     if (f == NULL) return -errno;
 
@@ -228,12 +237,22 @@ int budyk_collect_fs_linux_ex(budyk_sample_c* s, budyk_detail_c* d) {
         if (skipped_type(type) || read_only(opts)) continue;
         budyk_linux_unescape_mount(mnt);
         budyk_linux_unescape_mount(dev);
+        /* The point as budyk reaches it: under the host root, if any. A
+         * host mount the container does not see (made after it started,
+         * the root mounted without rslave) is not there, skipped, or is
+         * the filesystem beneath it, counted once as a bind mount is. */
+        char at_path[1280];
+        if (host[0] != '\0') {
+            if ((size_t)snprintf(at_path, sizeof(at_path), "%s%s", host, mnt) >= sizeof(at_path)) continue;
+        } else {
+            snprintf(at_path, sizeof(at_path), "%s", mnt);
+        }
 
         /* A mount point budyk cannot reach (EACCES: under a 0700 home,
          * /root, as the packaged unit's user) is counted for the log; it
          * was skipped in silence, a full one never reported. */
         struct stat st;
-        if (stat(mnt, &st) != 0) {
+        if (stat(at_path, &st) != 0) {
             if (errno == EACCES) ++s->fs.unreadable;
             continue;
         }
@@ -244,7 +263,7 @@ int budyk_collect_fs_linux_ex(budyk_sample_c* s, budyk_detail_c* d) {
         if (nseen < sizeof(seen) / sizeof(seen[0])) seen[nseen++] = st.st_dev;
 
         struct statvfs v;
-        if (statvfs(mnt, &v) != 0 || v.f_blocks == 0) continue;
+        if (statvfs(at_path, &v) != 0 || v.f_blocks == 0) continue;
         /* As df(1): used / (used + available to unprivileged users). */
         const double used  = (double)(v.f_blocks - v.f_bfree);
         const double avail = (double)v.f_bavail;

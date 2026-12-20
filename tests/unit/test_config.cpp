@@ -661,6 +661,20 @@ int main(int argc, char** argv) {
         assert(same(b.scheduler.custom_levels[0].metrics, metric_set_full()));
     }
 
+    // collection.host_root: where a container has the host's root, read
+    // as given (serve checks it); unset is "", one too long is reported
+    // and the value before kept.
+    {
+        Config c;
+        assert(c.host_root[0] == '\0');
+        assert(stderr_of("collection: { host_root: /host }\n", &c).empty());
+        assert(std::strcmp(c.host_root, "/host") == 0);
+        const std::string long_root = "collection: { host_root: /" + std::string(300, 'h') + " }\n";
+        assert(has(stderr_of(long_root.c_str(), &c), "collection.host_root: 301 bytes"));
+        assert(std::strcmp(c.host_root, "/host") == 0);
+        assert(has(stderr_of("collection: { host_rot: /host }\n", &c), "host_rot"));
+    }
+
     // Booleans in any case, as YAML writes them (`True` from Python and
     // Ansible): `web.auth.enabled: True` used to leave the dashboard open
     // without a word. Anything else is reported and the default kept.

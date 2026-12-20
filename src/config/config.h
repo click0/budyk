@@ -20,6 +20,11 @@ struct Config {
     char rules_state_path[256]  = "";
 
     SchedulerConfig scheduler;
+    /// collection.host_root: where the host's root directory is mounted
+    /// when budyk runs in a container (the compose file: /host). The
+    /// filesystems are then the host's (budyk_linux_set_host_root());
+    /// empty, budyk's own mounts. Linux only.
+    char host_root[256] = "";
 
     bool  auth_enabled        = false;
     char  password_hash[256]  = "";

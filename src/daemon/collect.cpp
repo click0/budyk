@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "daemon/collect.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 
@@ -275,6 +276,31 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((have_lists & kDetailProcesses)  == 0) d->nprocs  = 0;
     d->collected = have_lists;
     d->baseline  = read_lists & ~have_lists;
+}
+
+int set_host_root(const char* root, std::string* why) {
+    std::string r = root != nullptr ? root : "";
+    while (!r.empty() && r.back() == '/') r.pop_back();
+#if defined(BUDYK_LINUX)
+    if (r.empty()) {
+        budyk_linux_set_host_root(nullptr);
+        return 0;
+    }
+    const std::string table = r + "/proc/1/mountinfo";
+    FILE* f = std::fopen(table.c_str(), "re");
+    if (f == nullptr) {
+        const int e = errno;
+        *why = "cannot read " + table + ": " + std::strerror(e);
+        return -e;
+    }
+    std::fclose(f);
+    budyk_linux_set_host_root(r.c_str());
+    return 0;
+#else
+    if (r.empty()) return 0;
+    *why = "the host's filesystems from a container are read on Linux only";
+    return -ENOTSUP;
+#endif
 }
 
 } // namespace budyk

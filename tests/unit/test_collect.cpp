@@ -8,7 +8,9 @@
 #include "daemon/collect.h"
 
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include <sys/stat.h>
@@ -371,6 +373,45 @@ int main() {
         assert(budyk_rate_u64(60000000000ULL, &prev, 0) == 0);
         assert(budyk_rate_u64(60000000000ULL, nullptr, 1) == 0);
         assert(budyk_rate_u64(big, &prev, 1) == UINT64_MAX);
+    }
+
+    // 9. set_host_root() (collection.host_root, serve --host-root): a root
+    //    with the host's mount table under it is taken, trailing '/'
+    //    and all; one without is refused with the path and strerror, and
+    //    the root set before stays; "" and "/" are none. Off Linux,
+    //    refused as Linux only.
+    {
+        char tmpl[] = "/tmp/budyk_collect_XXXXXX";
+        const char* dir = ::mkdtemp(tmpl);
+        assert(dir != nullptr);
+        const std::string root = dir;
+        assert(::mkdir((root + "/proc").c_str(), 0700) == 0);
+        assert(::mkdir((root + "/proc/1").c_str(), 0700) == 0);
+        FILE* f = std::fopen((root + "/proc/1/mountinfo").c_str(), "we");
+        assert(f != nullptr);
+        std::fputs("1 0 8:1 / / rw - ext4 /dev/sda1 rw\n", f);
+        std::fclose(f);
+
+        std::string why;
+        assert(set_host_root("", &why) == 0 && why.empty());
+        assert(set_host_root("/", &why) == 0 && why.empty());
+#if defined(BUDYK_LINUX)
+        assert(set_host_root((root + "//").c_str(), &why) == 0 && why.empty());
+        assert(root == budyk_linux_host_root());
+        assert(set_host_root((root + "/proc").c_str(), &why) == -ENOENT);
+        assert(why == "cannot read " + root + "/proc/proc/1/mountinfo: " +
+                      std::strerror(ENOENT));
+        assert(root == budyk_linux_host_root());
+        assert(set_host_root("/", &why) == 0);
+        assert(std::string(budyk_linux_host_root()).empty());
+#else
+        assert(set_host_root(root.c_str(), &why) == -ENOTSUP);
+        assert(why == "the host's filesystems from a container are read on Linux only");
+#endif
+        ::unlink((root + "/proc/1/mountinfo").c_str());
+        ::rmdir((root + "/proc/1").c_str());
+        ::rmdir((root + "/proc").c_str());
+        ::rmdir(dir);
     }
 
     std::printf("test_collect: PASS\n");

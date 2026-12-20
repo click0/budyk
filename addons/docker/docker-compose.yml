@@ -8,11 +8,16 @@ services:
     network_mode: host
     init: true
     # The config mounted below: the image's own command reads the
-    # example config it ships with.
-    command: ["serve", "--config", "/etc/budyk/config.yaml"]
+    # example config it ships with. --host-root: the filesystems are the
+    # host's, under its / mounted at /host, not the container's own.
+    command: ["serve", "--config", "/etc/budyk/config.yaml", "--host-root", "/host"]
     volumes:
       - ./config.yaml:/etc/budyk/config.yaml:ro
       - budyk_data:/var/db/budyk
+      # The host's / read-only; rslave: a filesystem the host mounts
+      # after the container started is under /host too (without it, its
+      # mount point there is the directory beneath, another filesystem).
+      - /:/host:ro,rslave
     restart: unless-stopped
 
 volumes:

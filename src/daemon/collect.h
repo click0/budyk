@@ -5,6 +5,7 @@
 #include "core/sample_c.h"
 
 #include <memory>
+#include <string>
 
 namespace budyk {
 
@@ -68,5 +69,13 @@ struct CollectContext {
 /// sample lacks is zeroed (clear_groups), a list it lacks is empty;
 /// s->baseline and ctx->detail->baseline name those first reads.
 void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set = MetricSet{});
+
+/// collection.host_root / `serve --host-root`: the host's filesystems,
+/// from a container that has the host's root directory mounted at `root`
+/// (budyk_linux_set_host_root()). 0; or -errno with `*why` saying what
+/// failed, and the filesystems stay budyk's own: the host's mount table,
+/// `<root>/proc/1/mountinfo`, does not read (the volume is not mounted,
+/// a typo), or -ENOTSUP off Linux. An empty `root`, or "/", is none.
+int set_host_root(const char* root, std::string* why);
 
 } // namespace budyk
