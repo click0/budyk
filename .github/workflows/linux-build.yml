@@ -9,7 +9,10 @@ name: Linux Build
 #
 # Packages come from .github/scripts/apt-install.sh, which puts a time
 # limit and three attempts on apt-get update and install: a mirror that
-# stops answering otherwise holds the job until its timeout-minutes.
+# stops answering otherwise holds the job until its timeout-minutes. On
+# a runner it reads only Ubuntu's own sources: the image's others
+# (Microsoft's, ...) have nothing budyk installs, and one that refuses
+# failed the update.
 # CMake is the runner image's (/usr/local/bin, 3.31), not Ubuntu's: the
 # job always ran that one, and the 11 MB .deb is what a slow mirror
 # stalled on (every apt failure of 2026-10-22).

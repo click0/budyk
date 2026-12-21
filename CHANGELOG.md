@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `--ai` also sends each disk's distribution and its stretches above
     90 %; the prompt names the field.
 
+### Fixed
+
+- **CI and the release install packages from Ubuntu's archive alone.**
+  GitHub's runner images also carry other vendors' apt sources, and
+  budyk installs nothing from them. On 21 December 2026 Microsoft's
+  (packages.microsoft.com) answered 403 and failed `apt-get update` in
+  three jobs, the 0.8.16 release's first attempt among them.
+  `.github/scripts/apt-install.sh` now moves those sources aside on a
+  GitHub runner before the update, and the job's log names each one.
+
 ## [0.8.16] — 2026-12-21
 
 Each core, disk, interface and filesystem, and the top processes, now
