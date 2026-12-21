@@ -37,6 +37,26 @@ std::string sample_to_json(const Sample& s);
 /// the lists not collected are empty.
 std::string detail_to_json(const budyk_detail_c& d);
 
+/// A tick's lists, for append_detail_lists(): the live detail's or a
+/// stored tick's (DetailStore).
+struct DetailLists {
+    const budyk_core_c*     cores  = nullptr;  ///< `ncores` of them
+    size_t                  ncores = 0;
+    const budyk_disk_dev_c* disks  = nullptr;
+    size_t                  ndisks = 0;
+    const budyk_iface_c*    ifaces = nullptr;
+    size_t                  nifaces = 0;
+    const budyk_mount_c*    mounts = nullptr;
+    size_t                  nmounts = 0;
+    const budyk_process_c*  procs  = nullptr;
+    size_t                  nprocs = 0;
+};
+
+/// Appends `"cores":[...],"disks":[...],"interfaces":[...],`
+/// `"filesystems":[...],"processes":[...]` (no braces) to `*out`, each
+/// entry as detail_to_json() writes it.
+void append_detail_lists(std::string* out, const DetailLists& l);
+
 /// Serialise a span of samples as the body of /api/samples:
 /// `{"count":N,"samples":[<obj>,<obj>,...]}`, plus `"detail":<detail_json>`
 /// when that is given and not empty (the newest sample's detail).

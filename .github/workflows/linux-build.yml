@@ -259,6 +259,7 @@ jobs:
           tests/smoke/fsck.sh arm/budyk
           tests/smoke/modes.sh arm/budyk
           tests/smoke/host_root.sh arm/budyk
+          tests/smoke/detail.sh arm/budyk
           tests/smoke/auth.sh arm/budyk
           tests/smoke/crosscheck.sh arm/budyk
           tests/smoke/cli.sh arm/budyk
@@ -363,6 +364,12 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/smoke/host_root.sh build/src/budyk
+
+      - name: The per-entity history (the detail rings, /api/detail)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/smoke/detail.sh build/src/budyk
 
       - name: Login, sessions and the WebSocket
         env:
@@ -488,6 +495,7 @@ jobs:
         run: |
           tests/smoke/serve.sh build/src/budyk
           tests/smoke/auth.sh build/src/budyk
+          tests/smoke/detail.sh build/src/budyk
 
   # libFuzzer with clang's ASan + UBSan (-DENABLE_FUZZING=ON): the unit
   # tests and the seeds first (clang's UBSan sees a float cast out of
@@ -742,6 +750,7 @@ jobs:
           tests/smoke/fsck.sh build/src/budyk
           tests/smoke/modes.sh build/src/budyk
           tests/smoke/host_root.sh build/src/budyk
+          tests/smoke/detail.sh build/src/budyk
           tests/smoke/auth.sh build/src/budyk
           tests/smoke/crosscheck.sh build/src/budyk
           tests/smoke/net_totals.sh build/src/budyk

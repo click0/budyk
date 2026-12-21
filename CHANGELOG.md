@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A history for each core, disk, interface and filesystem, and the
+  top processes.** The per-entity lists were live only: what a disk or
+  a process did an hour ago was gone. They are now kept in two rings of
+  their own beside `tier2.ring` and `tier3.ring`: `tier2-detail.ring` at
+  the L2 cadence and `tier3-detail.ring` at the L1 cadence
+  (`storage.tier2_detail_max_mb`, 100, and `tier3_detail_max_mb`, 50; 0
+  leaves a ring out). An L2 or L1 tick stores the lists its metric set
+  reads; L1's default `standard` reads none, so an idle host writes no
+  more than before. L3 and the custom levels are folded into one tick
+  per interval, as the totals are: per entity the mean of its rates and
+  percentages, the fullest a filesystem was, the top 10 processes by
+  mean CPU and by largest RSS. `GET /api/detail` serves them (`kind`,
+  `name`, `since`, `until`, `level`, `limit`); the dashboard's history
+  charts one device chosen above the chart, and a click on the chart
+  lists the top processes at that time. A crash loses no stored record
+  (one written but not indexed is counted in on start), `budyk fsck`
+  checks and repairs these rings too, and the record format (spec §3.5)
+  takes new kinds and fields without a new size. The rings of the
+  totals are unchanged, so an older release's are used as they are.
+
 ## [0.8.15] — 2026-12-20
 
 budyk in a container watches the host's filesystems (`--host-root`,

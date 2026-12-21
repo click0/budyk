@@ -14,6 +14,7 @@
 #include "scheduler/scheduler.h"
 #include "security/file_watcher.h"
 #include "storage/codec.h"
+#include "storage/detail_store.h"
 #include "storage/tier_manager.h"
 #include "util/dir_lock.h"
 #include "util/text_file.h"
@@ -413,6 +414,25 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             "indexed, now counted in\n",
             r.ring.c_str(), static_cast<unsigned long long>(r.records));
     }
+    // The per-entity history (each core, disk, interface, filesystem, the
+    // top processes): its two rings beside tier2 and tier3.
+    budyk::DetailStore ds;
+    if (ds.init(cfg.data_dir, cfg.tier2_detail_max_mb, cfg.tier3_detail_max_mb) != 0) {
+        std::fprintf(stderr, "budyk serve: the detail history in '%s' cannot be opened: %s\n",
+                     cfg.data_dir, ds.last_error().c_str());
+        tm.close();
+        return 1;
+    }
+    for (const auto& r : ds.recovered()) {
+        std::fprintf(stderr,
+            "budyk serve: %s: %llu record(s) written before a crash and not yet "
+            "indexed, now counted in\n",
+            r.ring.c_str(), static_cast<unsigned long long>(r.records));
+    }
+    if (!ds.has(budyk::Level::L2) && !ds.has(budyk::Level::L1)) {
+        std::fprintf(stderr, "budyk serve: the detail history is off "
+                             "(storage.tier2_detail_max_mb and tier3_detail_max_mb are 0)\n");
+    }
     for (const auto& lv : cfg.scheduler.custom_levels) {
         std::fprintf(stderr,
             "budyk serve: level '%s' (id %u): every %d ms, priority %d%s%s\n",
@@ -439,6 +459,9 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     // one folded record per their interval (spec §3.4.1).
     constexpr uint64_t kNsPerMs = 1000000;
     tm.set_fold_windows(
+        static_cast<uint64_t>(sched.interval_ms(budyk::Level::L2)) * kNsPerMs,
+        static_cast<uint64_t>(sched.interval_ms(budyk::Level::L1)) * kNsPerMs);
+    ds.set_fold_windows(
         static_cast<uint64_t>(sched.interval_ms(budyk::Level::L2)) * kNsPerMs,
         static_cast<uint64_t>(sched.interval_ms(budyk::Level::L1)) * kNsPerMs);
 
@@ -607,6 +630,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
                      /*register_channels=*/true, /*checked=*/nullptr) != 0) {
         std::fprintf(stderr, "budyk serve: LuaEngine.init failed\n");
         tm.close();
+        ds.close();
         return 1;
     }
     if (!cfg.alert_channels.empty()) {
@@ -705,6 +729,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     deps.latest_detail    = &latest_detail;
     deps.recent_alerts    = &recent_alerts;
     deps.tm               = &tm;
+    deps.ds               = &ds;
     deps.sessions         = &sessions;
     deps.limiter          = &login_limiter;
     deps.ws               = &ws;
@@ -831,6 +856,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     budyk::Level slept_at = budyk::Level::L1;
     const bool on_demand = sched.mode() == budyk::CollectionMode::OnDemand;
     std::string store_error;   // the last failed store's, until one succeeds
+    std::string detail_error;  // the same, of the detail history
 
     // The file watcher drained into the engine, and the sample told what
     // it saw: on a collecting tick with that tick's sample, and on an
@@ -1076,6 +1102,17 @@ int cmd_serve(int argc, char* argv[], const char* version) {
                 std::fprintf(stderr, "budyk serve: storing samples again\n");
                 store_error.clear();
             }
+            // The lists this tick collected, as the totals: stored at L2
+            // and L1, folded at a finer level.
+            ds.store(s, *collect_ctx.detail);
+            if (!ds.store_error().empty() && ds.store_error() != detail_error) {
+                detail_error = ds.store_error();
+                std::fprintf(stderr, "budyk serve: storing the detail history failed: %s\n",
+                             detail_error.c_str());
+            } else if (ds.store_error().empty() && !detail_error.empty()) {
+                std::fprintf(stderr, "budyk serve: storing the detail history again\n");
+                detail_error.clear();
+            }
         }
         {
             std::string detail = budyk::detail_to_json(*collect_ctx.detail);
@@ -1154,6 +1191,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     engine.exec_worker().stop(2000);
     engine.shutdown();
     tm.close();
+    ds.close();   // with the open fold windows
     return 0;
 }
 

@@ -31,6 +31,7 @@ budyk_add_fuzzer(fuzz_config        LIBS budyk_config budyk_scheduler budyk_core
 budyk_add_fuzzer(fuzz_router        LIBS budyk_app)
 budyk_add_fuzzer(fuzz_ws_frames     LIBS budyk_web budyk_core)
 budyk_add_fuzzer(fuzz_ring          LIBS budyk_storage budyk_core)
+budyk_add_fuzzer(fuzz_detail        LIBS budyk_storage budyk_core)
 if(BUDYK_PLATFORM STREQUAL "linux")
     budyk_add_fuzzer(fuzz_linux_parsers LIBS budyk_collector budyk_core)
 endif()

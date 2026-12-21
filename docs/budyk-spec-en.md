@@ -322,7 +322,8 @@ All fields little-endian.
 [ File header 64 B ]
   +0   magic:       "BDYKRB\0\x01"     8 B
   +8   version:     u32                 format version, 1
-  +12  tier:        u8                  1|2|3; 0x80 for a custom level's ring
+  +12  tier:        u8                  1|2|3; 0x80 for a custom level's ring;
+                                        0x42, 0x43 for the detail rings
   +13  _pad:        u8[3]
   +16  record_size: u32                 fixed size of a record
   +20  capacity:    u64                 number of slots
@@ -358,6 +359,47 @@ older budyk wrote leaves the field 0). While it is at or below the
 oldest live record, the ring is in time order and a query finds the
 end of its window by a binary search; otherwise it walks from the
 newest record.
+
+The per-entity detail (each core, disk, interface, filesystem and the
+top processes, §2.1) has two rings of its own beside `tier2.ring` and
+`tier3.ring`: `tier2-detail.ring` (tier 0x42) at the L2 cadence and
+`tier3-detail.ring` (0x43) at the L1 cadence, `storage.tier2_detail_max_mb`
+(100) and `tier3_detail_max_mb` (50), 0 leaving the ring out. A tick of
+L2 or L1 stores the lists its metric set collects (L1's `standard` has
+none, so an idle host writes no detail); the ticks of L3 and the custom
+levels, and L2's into the L1 ring, are folded per interval as the totals
+are (§3.4.1): per entity the mean of the rates and percentages, the
+fullest a filesystem was, a process's mean CPU and largest RSS, and the
+top 10 processes by each, as the live list. The header is the same;
+the records are 1024 bytes, a tick taking as many as its rows need,
+each with the tick's timestamp (a row is never split):
+
+```
+Detail record (1024 B):
+  timestamp_nanos: u64                  the tick's (a fold: its window's last)
+  level:           u8                   2 (tier2-detail) or 1 (tier3-detail)
+  flags:           u8                   bit 0: folded
+  crc32c:          u32                  covers everything but these four bytes
+  version:         u8                   1
+  rows:            u16                  in this record
+  rows:            { kind u8, length u16, body }, then zeros to the end
+
+  kind 1  core       u32 id; f32 total, user, system, iowait, irq, steal, idle %
+  kind 2  disk       str name; u64 read, write B/s; f32 reads/s, writes/s, busy %
+  kind 3  interface  str name; u64 rx, tx B/s; f32 rx, tx packets/s,
+                     rx, tx errors/s, rx drops/s; u8 up
+  kind 4  filesystem str mount point, type, device; u64 total, used, avail
+                     bytes; f32 used %; u64 inodes total, used; f32 inodes %
+  kind 5  process    i32 pid; str name; u8 state; u32 threads; f32 CPU %;
+                     u64 RSS bytes
+  (str: u8 length, the bytes)
+```
+
+A reader skips a kind it does not know and the bytes after the fields it
+knows, so a later version adds kinds and appends fields without a new
+record size. `GET /api/detail` serves them (by kind, by an entity's
+name, by level or both rings merged as `/api/range?level=all`), and
+`budyk fsck` checks them as the other rings.
 
 ### 3.6. Rule Engine (Lua-based)
 

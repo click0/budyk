@@ -75,7 +75,10 @@ On each tick the collection loop:
    2 for L2, 3 for L1, `level-<name>.ring` for a custom level), each
    record tagged with its level. While L3 or a custom level runs, its
    samples are also folded into one record per L2 interval in tier 2
-   and one per L1 interval in tier 3, so the coarse rings have no holes;
+   and one per L1 interval in tier 3, so the coarse rings have no holes.
+   The per-entity lists the tick read (each core, disk, interface,
+   filesystem, the top processes) go the same way into
+   `tier2-detail.ring` and `tier3-detail.ring`;
 4. keeps the last 300 samples in an in-memory hot buffer;
 5. evaluates the rules and sends any alerts;
 6. pushes the sample to every open WebSocket;
@@ -89,7 +92,10 @@ page itself. The page:
 - opens a WebSocket at `/api/ws`. The first frame is the hot-buffer
   history, then one frame arrives per tick;
 - loads the history chart from `/api/range?level=all` (every level's
-  ring, merged and thinned to fit) and refreshes it every minute.
+  ring, merged and thinned to fit) and refreshes it every minute; with a
+  device chosen above the chart (a core, a disk, an interface, a
+  filesystem), from `/api/detail`. A click on the chart lists the top
+  processes at that time.
 
 Opening the WebSocket wakes the loop, so the level moves to L3 and
 samples arrive every second from the first frame on. When the last
@@ -106,9 +112,9 @@ single dashboard that combines servers isn't part of budyk yet.
 - **Metrics:** CPU (with user / system / iowait / irq / steal),
   memory, swap, load average, disk I/O, network, processes by state,
   TCP, UDP and ICMP, filesystem usage (space and inodes), clock sync,
-  entropy, temperature, uptime, and budyk's own CPU/RSS; live, each
-  core, disk, interface and filesystem, and the top processes by CPU
-  and by memory.
+  entropy, temperature, uptime, and budyk's own CPU/RSS; each core,
+  disk, interface and filesystem, and the top processes by CPU and by
+  memory, live and in a history of their own.
 - **Ring-file storage:** one size-capped file per level, so 1 Hz detail
   from busy or watched periods sits next to sparse 5-minute heartbeats.
   No database.
@@ -732,6 +738,27 @@ behind; `budyk serve` also does that on start. Exit status: 0 clean,
 run next to the daemon; `--repair` needs it stopped, and so does a
 second daemon: `budyk serve` locks `budyk.lock` in the data directory.
 
+### The per-entity history
+
+Each core, disk, interface and filesystem, and the top processes, are
+kept in two rings of their own: `tier2-detail.ring` at the L2 cadence
+and `tier3-detail.ring` at the L1 cadence (`storage.tier2_detail_max_mb`,
+100, and `tier3_detail_max_mb`, 50; 0 leaves a ring out). A tick stores
+the lists its [metric set](#what-each-level-collects) reads: L2 and L3
+read them by default, L1 (`standard`) does not, so an idle host writes
+none and the history has the stretches when a dashboard was open, an
+anomaly raised the level, or a level set to read them ran. L3 and the
+custom levels are folded into one tick per L2 and per L1 interval: per
+entity the mean of its rates and percentages, the fullest a filesystem
+was, and the top 10 processes by mean CPU and by largest RSS. Records
+are 1 KiB; a tick of a small server takes three or four, so 100 MiB
+holds about a week of its L2 ticks.
+
+```sh
+curl -s 'http://127.0.0.1:8080/api/detail?kind=disks&name=sda&since=1767225600000000000'
+curl -s 'http://127.0.0.1:8080/api/detail?kind=processes&until=1767229200000000000&limit=1'
+```
+
 ## Alerts
 
 Every alert is written to the daemon log (`budyk alert: critical
@@ -765,6 +792,7 @@ line's "registered N alert channel(s)" counts channels that can send.
 | `POST` | `/api/auth/logout` | no | clears the session |
 | `GET` | `/api/samples` | yes | the newest 300 samples of the in-memory buffer (the catch-up's size); `?last=N` the newest N, up to the buffer |
 | `GET` | `/api/range` | yes | stored history: `since`, `until` (nanoseconds since the epoch), `limit` (up to 5000), and either `level` (`L1`–`L3`, a custom level's name, or `all` for every level merged and thinned over the window) or `tier` (`1` = L3 samples, `2` = L2, `3` = L1) |
+| `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, comma-separated, or the rules' names), `name` (one entity: a core's number, a disk's or interface's name, a mount point, a process's name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
 | `GET` | `/api/alerts` | yes | the latest 100 alerts (RAM only), oldest first: `ts`, `severity`, `rule`, `message`; new ones also come over `/api/ws` as `{"alerts":[...]}` |
 | `GET` | `/api/levels` | yes | every level: `id` (the value of a sample's `level`), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false for L1 and L2 in on-demand mode), `metrics` (its set, by name) |
 | `GET` | `/api/ws` | yes | WebSocket live stream |

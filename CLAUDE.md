@@ -51,7 +51,8 @@ the code still differ, the code wins and this file says how.
   the same C collectors through their `_ex` variants, served live (the
   `"detail"` block of a WebSocket frame and of `/api/samples`, the rules'
   `cpu.cores` / `disk.devices` / `net.interfaces` / `fs.mounts` /
-  `proc.top`), never stored. JSON strings are made valid UTF-8
+  `proc.top`) and kept in the detail rings (Storage below,
+  `/api/detail`). JSON strings are made valid UTF-8
   (`json_escape`): process names and mount points are anyone's bytes.
   The disk and network totals are each device's own delta summed
   (`budyk_counted_add()`): a device that comes or goes moves nothing.
@@ -145,6 +146,20 @@ the code still differ, the code wins and this file says how.
   starts at the newest record instead. `query_all()`'s binary searches
   do not look at it. A conversion
   of an older ring copies the record a crash left unindexed too.
+  The per-entity history is `DetailStore` (`src/storage/detail_*`, spec
+  §3.5): `tier2-detail.ring` (tier 0x42) and `tier3-detail.ring` (0x43),
+  `storage.tier2_detail_max_mb` / `tier3_detail_max_mb` (0: not opened),
+  1024-byte records of rows (kind, length, body; a tick takes as many
+  records as it needs, all with its timestamp, so equal timestamps are
+  in order there: `count_unindexed()` and the reader allow them). An L2
+  or L1 tick stores the lists it collected (L1's `standard`: none, so an
+  idle host writes nothing); finer ticks are folded by
+  `DetailAggregator` (means, the fullest filesystem, the top processes
+  by mean CPU and largest RSS), driven in `DetailStore::store()` as
+  `TierManager::store()` drives its folds, right after it in the tick;
+  raw L3 lists are not kept. `/api/detail` (kind, name percent-decoded,
+  level L2 / L1 / all) keeps to some 10 000 rows: the newest tick's rows
+  cap the ticks asked for, and wider ticks before it are halved.
 - **Web:** hand-written HTTP/1.1 + WebSocket (RFC 6455) server in `src/web`;
   a request's head is read by `http_take_head()` (`src/web/http_parse.h`),
   apart from the socket, so a fuzz target reaches it; the SPA is a string
@@ -258,7 +273,8 @@ src/scheduler/     — L1↔L2↔L3 (+ custom levels) tick scheduler, anomaly de
 src/hot_buffer/    — in-memory ring for WS catch-up (RAM-only)
 src/storage/       — ring files (mmap header, pwrite, CRC32C), TierManager,
                      TierAggregator (the L2/L1 folds), ring_check (fsck and
-                     the start-up recovery of unindexed records)
+                     the start-up recovery of unindexed records), DetailStore
+                     (the per-entity history: detail_codec, detail_aggregator)
 src/rules/         — Lua 5.4 engine, sandbox, bindings, alerts, exec, freeze, Worker;
                      lua_pattern.c: Lua's own string patterns, step-counted (MIT)
 src/security/      — file watcher (inotify / kqueue) feeding the `files` Lua global
@@ -316,6 +332,8 @@ tests/smoke/exec.sh build/src/budyk [off]  # a rule's exec() by the config and -
                                          # off: a -DENABLE_EXEC=OFF build says so, runs nothing
 tests/smoke/host_root.sh build/src/budyk # collection.host_root, --host-root over it: a
                                          # fixture root's filesystems, or why not (FreeBSD)
+tests/smoke/detail.sh build/src/budyk    # the detail rings: folds, /api/detail, SIGKILL,
+                                         # SIGTERM's flush, fsck, idle and off
 tests/smoke/resources.sh build/src/budyk # spec §5 items 2-6: RSS, CPU, disk, L1 -> L3,
                                          # catch-up, binary size (release builds; ~2 min)
 tests/smoke/crosscheck.sh build/src/budyk  # readings against free, swapinfo, uptime, ps,
@@ -532,8 +550,10 @@ The gates a local build does not show:
 
 ## Known gaps against the spec
 
-- The per-entity detail (cores, disks, interfaces, filesystems, top
-  processes) is live only: not in the rings, so not in the history.
+- The per-entity history keeps no raw L3 ticks (each L2 interval's are
+  folded into one), and none at all while only L1 at its default
+  `standard` set collects: a stretch is there at the finest of L2 and
+  L1 that read its lists.
 - FreeBSD 13, among the spec's targets, is neither built nor tested: its
   last release, 13.5, reached its end of life on 30 April 2026.
 - FreeBSD on ILP32 (i386, armv7) leaves the ICMP group out: its

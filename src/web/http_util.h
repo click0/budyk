@@ -24,8 +24,14 @@ void split_target(const std::string& target, std::string* path, std::string* que
 uint64_t query_u64(const std::string& query, const char* key, uint64_t fallback);
 
 /// Raw value of `key` in a query string ("" if absent). No
-/// percent-decoding: callers only look up level names, [A-Za-z0-9_-].
+/// percent-decoding: url_decode() it where the value may hold more than
+/// [A-Za-z0-9_-] (a mount point, an interface's name).
 std::string query_str(const std::string& query, const char* key);
+
+/// A query value percent-decoded (`%2F` is `/`), `+` read as a space; a
+/// `%` not followed by two hex digits is kept as it is. The bytes come
+/// out as they went in, not checked to be UTF-8.
+std::string url_decode(const std::string& s);
 
 /// ASCII case-insensitive comparison and search, for header names and
 /// token lists (RFC 7230).

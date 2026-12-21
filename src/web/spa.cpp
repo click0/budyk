@@ -86,6 +86,14 @@ h1 button:hover { border-color: var(--muted); }
 .hist .axis { fill: var(--muted); font-size: 13px; }
 .hist .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
 .hist .area { fill: var(--accent); opacity: .08; }
+.hist select { background: var(--bar); color: var(--fg); border: 1px solid transparent;
+  border-radius: .3rem; padding: .25rem .4rem; font: inherit; font-size: .85rem; max-width: 18rem; }
+.hist svg.pick { cursor: crosshair; }
+.hist .at { margin-top: .8rem; }
+.hist .at table { width:100%; border-collapse: collapse; font-size:.85rem; font-variant-numeric: tabular-nums; }
+.hist .at th { color: var(--muted); font-weight: 400; text-align: right; padding:.2rem .5rem; }
+.hist .at td { text-align: right; padding:.2rem .5rem; border-top: 1px solid var(--bar); }
+.hist .at th:first-child, .hist .at td:first-child { text-align: left; }
 </style>
 </head>
 <body>
@@ -147,6 +155,9 @@ h1 button:hover { border-color: var(--muted); }
 
   <div class="hist">
     <h2>History</h2>
+    <div class="ctl">
+      <select id="entSel" aria-label="what the chart shows: the totals or one device"></select>
+    </div>
     <div class="ctl" id="metricCtl"></div>
     <div class="ctl">
       <span id="rangeCtl"></span>
@@ -154,8 +165,13 @@ h1 button:hover { border-color: var(--muted); }
       <span class="muted" id="histInfo" style="font-size:.8rem"></span>
     </div>
     <div class="chartwrap">
-      <svg id="histSvg" viewBox="0 0 1000 220" preserveAspectRatio="none"
-           role="img" aria-label="metric history chart"></svg>
+      <svg id="histSvg" class="pick" viewBox="0 0 1000 220" preserveAspectRatio="none"
+           role="img" aria-label="metric history chart; click a point for the top processes then"></svg>
+    </div>
+    <div class="at hidden" id="atWrap">
+      <h2 id="atTitle"></h2>
+      <table><thead><tr><th>process</th><th>pid</th><th>state</th><th>CPU</th><th>RSS</th><th>threads</th></tr></thead>
+        <tbody id="atProcs"></tbody></table>
     </div>
   </div>
 </div>
@@ -439,6 +455,43 @@ const RANGES = {
 let histMetric = "cpu";
 let histRange  = "6h";
 
+// One device's history (/api/detail): a core, a disk, an interface or a
+// filesystem, each with metrics of its own. The keys are the lists'
+// names in the detail JSON; `id` is an entry's name in its list, `live`
+// the list's name in "collected".
+const pct  = v => v.toFixed(0) + "%";
+const rate = v => fmtBytes(v) + "/s";
+const ENTITIES = {
+  cores:       { label: "core", live: "cpu.cores", id: e => String(e.id),
+                 metrics: { cpu:    { label: "CPU %",    pick: e => e.total_percent, fmt: pct },
+                            iowait: { label: "iowait %", pick: e => e.iowait_percent, fmt: pct } } },
+  disks:       { label: "disk", live: "disk.devices", id: e => e.name,
+                 metrics: { io:   { label: "B/s",    pick: e => e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
+                            busy: { label: "busy %", pick: e => e.busy_percent, fmt: pct } } },
+  interfaces:  { label: "interface", live: "net.interfaces", id: e => e.name,
+                 metrics: { net: { label: "B/s",      pick: e => e.rx_bytes_per_sec + e.tx_bytes_per_sec, fmt: rate },
+                            err: { label: "errors/s", pick: e => e.rx_errors_per_sec + e.tx_errors_per_sec,
+                                   fmt: v => v.toFixed(2) } } },
+  filesystems: { label: "filesystem", live: "fs.mounts", id: e => e.mount,
+                 metrics: { used:   { label: "used %",   pick: e => e.used_percent, fmt: pct },
+                            inodes: { label: "inodes %", pick: e => e.inodes_used_percent, fmt: pct } } },
+};
+// "" the totals, else "<list>:<name>" (a list's name has no colon).
+let histEntity = "";
+function entityOf(v) {
+  const i = v.indexOf(":");
+  return i < 0 ? null : { kind: v.slice(0, i), name: v.slice(i + 1) };
+}
+// The metric drawn: a total's, or the device's (its points carry `ent`,
+// the device's entry then; a tick without it is a gap).
+function curMetric() {
+  const e = entityOf(histEntity);
+  if (!e || !ENTITIES[e.kind]) return METRICS[histMetric] || METRICS.cpu;
+  const ms = ENTITIES[e.kind].metrics;
+  const m = ms[histMetric] || Object.values(ms)[0];
+  return { label: m.label, group: null, fmt: m.fmt, pick: s => s.ent ? m.pick(s.ent) : null };
+}
+
 function fmtClock(ms) {
   const d = new Date(ms);
   const p = n => String(n).padStart(2, "0");
@@ -450,9 +503,10 @@ function fmtClockDay(ms) {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+let lastChart = null;       // the drawn window's t0, t1 (ms): a click's time
 function drawChart(samples) {
   const svg = $("histSvg");
-  const m   = METRICS[histMetric];
+  const m   = curMetric();
   const W = 1000, H = 220, padL = 6, padR = 6, padT = 14, padB = 22;
 
   // null: not collected there (a gap). In time order: a clock step back
@@ -460,11 +514,12 @@ function drawChart(samples) {
   // took its first and last point for the axis (points off the chart,
   // the axis reading backwards).
   const all = (samples || [])
-    .map(s => ({ t: Number(s.ts) / 1e6, v: collected(s, m.group) ? m.pick(s) : null }))
+    .map(s => ({ t: Number(s.ts) / 1e6, v: m.group == null || collected(s, m.group) ? m.pick(s) : null }))
     .filter(p => Number.isFinite(p.t) && (p.v === null || Number.isFinite(p.v)))
     .sort((a, b) => a.t - b.t);
   const pts = all.filter(p => p.v !== null);
 
+  lastChart = null;
   if (pts.length < 2) {
     svg.innerHTML =
       '<text x="500" y="110" class="axis" text-anchor="middle">' +
@@ -474,6 +529,7 @@ function drawChart(samples) {
   }
 
   const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+  lastChart = { t0, t1, padL, padR, W };
   let vmin = Infinity, vmax = -Infinity;
   for (const p of pts) { if (p.v < vmin) vmin = p.v; if (p.v > vmax) vmax = p.v; }
   // Pad the value axis a touch and never collapse to a zero-height band.
@@ -525,6 +581,18 @@ async function fetchRange(sinceNs) {
   return doc.samples || [];
 }
 
+// One device's points over the window: {ts, ent}, ent its entry in each
+// tick of the per-entity history (null where the tick had it not).
+async function fetchDevice(sinceNs, e) {
+  const url = `api/detail?level=all&since=${sinceNs}&limit=1000&kind=${e.kind}` +
+              `&name=${encodeURIComponent(e.name)}`;
+  const r = await fetch(url, { credentials: "same-origin" });
+  if (!r.ok) throw new Error("detail " + r.status);
+  const doc = await r.json();
+  const id = ENTITIES[e.kind].id;
+  return (doc.ticks || []).map(t => ({ ts: t.ts, ent: (t[e.kind] || []).find(x => id(x) === e.name) || null }));
+}
+
 let histTimer = null;
 let histSamples = [];     // the last window fetched: a metric drawn from it
 let histSeq = 0;          // the newest request: an older reply is not drawn
@@ -536,6 +604,14 @@ let histSinceNs = 0n;     // the window's start of the last fetch
 // nothing, where the chart said "no data" with 300 samples on the page.
 const LIVE_MAX = 300;
 let liveSamples = [];
+// The newest sample's detail of each frame that had one, for a device's
+// chart: its time and the lists.
+let liveDetail = [];
+function noteLiveDetail(ts, d) {
+  if (!d) return;
+  liveDetail.push({ ts, d });
+  if (liveDetail.length > LIVE_MAX) liveDetail.shift();
+}
 function noteLive(arr) {
   if (arr.length > 1) {
     liveSamples = arr.slice(-LIVE_MAX);          // a catch-up: the newest, whole
@@ -551,7 +627,16 @@ function noteLive(arr) {
 function withLive(samples, sinceNs) {
   const since = Number(sinceNs);
   const seen = new Set(samples.map(s => String(s.ts)));
-  const extra = liveSamples.filter(s => Number(s.ts) >= since && !seen.has(String(s.ts)));
+  const e = entityOf(histEntity);
+  let live = liveSamples;
+  if (e && ENTITIES[e.kind]) {
+    // A device: the frames whose level collected its list.
+    const def = ENTITIES[e.kind];
+    live = liveDetail
+      .filter(x => !Array.isArray(x.d.collected) || x.d.collected.includes(def.live))
+      .map(x => ({ ts: x.ts, ent: (x.d[e.kind] || []).find(y => def.id(y) === e.name) || null }));
+  }
+  const extra = live.filter(s => Number(s.ts) >= since && !seen.has(String(s.ts)));
   return extra.length ? samples.concat(extra) : samples;
 }
 // A history load that failed said "error" until the next tick's frame
@@ -578,7 +663,8 @@ async function loadHistory() {
   // refresh. Only the newest request's reply is drawn.
   const seq = ++histSeq;
   try {
-    const got = await fetchRange(sinceNs.toString());
+    const e = entityOf(histEntity);
+    const got = e ? await fetchDevice(sinceNs.toString(), e) : await fetchRange(sinceNs.toString());
     if (seq !== histSeq) return;
     histSamples = got;
     histSinceNs = sinceNs;
@@ -593,10 +679,14 @@ async function loadHistory() {
   }
 }
 
-function wireHistoryControls() {
+// The metric buttons: the totals', or the chosen device's.
+function buildMetricButtons() {
   const mc = $("metricCtl");
   mc.innerHTML = "";
-  for (const [key, def] of Object.entries(METRICS)) {
+  const e = entityOf(histEntity);
+  const defs = e && ENTITIES[e.kind] ? ENTITIES[e.kind].metrics : METRICS;
+  if (!defs[histMetric]) histMetric = Object.keys(defs)[0];
+  for (const [key, def] of Object.entries(defs)) {
     const b = document.createElement("button");
     b.textContent = def.label;
     b.className = key === histMetric ? "on" : "";
@@ -608,6 +698,108 @@ function wireHistoryControls() {
     };
     mc.appendChild(b);
   }
+}
+
+// The device list, from the newest detail: rebuilt when its entries
+// change, not on every tick (an open list closed under the pointer). A
+// device chosen and gone since stays in it.
+let entitySig = "";
+function updateEntities(d) {
+  const sel = $("entSel");
+  const groups = [];
+  for (const [kind, def] of Object.entries(ENTITIES)) {
+    const names = (d && Array.isArray(d[kind]) ? d[kind] : []).map(def.id);
+    if (names.length) groups.push({ kind, def, names });
+  }
+  const sig = JSON.stringify(groups.map(g => [g.kind, g.names]));
+  if (sig === entitySig) return;
+  entitySig = sig;
+  sel.replaceChildren();
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "the totals";
+  sel.appendChild(all);
+  let found = histEntity === "";
+  for (const g of groups) {
+    const og = document.createElement("optgroup");
+    og.label = g.kind;
+    for (const n of g.names) {
+      const o = document.createElement("option");
+      o.value = g.kind + ":" + n;
+      o.textContent = g.def.label + " " + n;
+      if (o.value === histEntity) found = true;
+      og.appendChild(o);
+    }
+    sel.appendChild(og);
+  }
+  if (!found) {
+    const e = entityOf(histEntity);
+    const o = document.createElement("option");
+    o.value = histEntity;
+    o.textContent = (ENTITIES[e.kind]?.label ?? e.kind) + " " + e.name + " (gone)";
+    sel.appendChild(o);
+  }
+  sel.value = histEntity;
+}
+
+// The top processes of the stored tick at or before `ms`: what ran then.
+let atSeq = 0;
+async function showProcessesAt(ms) {
+  const seq = ++atSeq;
+  const until = BigInt(Math.round(ms)) * 1000000n;
+  $("atWrap").classList.remove("hidden");
+  $("atTitle").textContent = "Top processes at " + fmtClockDay(ms) + ": loading…";
+  let tick = null;
+  try {
+    const r = await fetch(`api/detail?level=all&kind=processes&until=${until}&limit=1`,
+                          { credentials: "same-origin" });
+    if (!r.ok) throw new Error("detail " + r.status);
+    const doc = await r.json();
+    tick = (doc.ticks || [])[0] || null;
+  } catch (_) {
+    if (seq !== atSeq) return;
+    $("atTitle").textContent = "Top processes at " + fmtClockDay(ms) + ": cannot load them";
+    fillRows("atProcs", [], () => {});
+    return;
+  }
+  if (seq !== atSeq) return;
+  if (!tick) {
+    $("atTitle").textContent = "No process history at or before " + fmtClockDay(ms) +
+                               " (kept while a level that reads them runs)";
+    fillRows("atProcs", [], () => {});
+    return;
+  }
+  const at = Number(tick.ts) / 1e6;
+  $("atTitle").textContent = "Top processes at " + fmtClockDay(at) +
+                             (tick.folded ? " (CPU the mean over that interval, RSS its largest)" : "");
+  fillRows("atProcs", tick.processes, (tr, p) => {
+    cell(tr, p.name ?? "");
+    cell(tr, String(p.pid ?? ""));
+    cell(tr, p.state ?? "");
+    cell(tr, (p.cpu_percent ?? 0).toFixed(1) + "%");
+    cell(tr, fmtBytes(p.rss_bytes ?? 0));
+    cell(tr, String(p.threads ?? ""));
+  });
+}
+
+function wireHistoryControls() {
+  buildMetricButtons();
+  const sel = $("entSel");
+  if (!sel.options.length) updateEntities(null);
+  sel.onchange = () => {
+    histEntity = sel.value;
+    buildMetricButtons();
+    histSamples = [];
+    loadHistory();
+  };
+  $("histSvg").onclick = (ev) => {
+    if (!lastChart) return;
+    const box = $("histSvg").getBoundingClientRect();
+    const c = lastChart;
+    const x = (ev.clientX - box.left) / (box.width || 1) * c.W;
+    const f = Math.max(0, Math.min(1, (x - c.padL) / (c.W - c.padL - c.padR)));
+    showProcessesAt(c.t0 + f * (c.t1 - c.t0));
+  };
   const rc = $("rangeCtl");
   rc.innerHTML = "";
   for (const key of Object.keys(RANGES)) {
@@ -734,6 +926,7 @@ function notCollected(d, name) {
 }
 function renderDetail(d) {
   if (!d) return;
+  updateEntities(d);
   $("detail").classList.remove("hidden");
   const cores = $("cores");
   cores.replaceChildren();
@@ -861,6 +1054,7 @@ function openWs() {
       if (arr.length) {
         render(arr[arr.length - 1]);
         noteLive(arr);
+        noteLiveDetail(arr[arr.length - 1].ts, doc.detail);
         redrawHistory();                 // the chart's newest points are these
       }
       renderDetail(doc.detail);

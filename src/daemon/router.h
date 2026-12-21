@@ -4,6 +4,7 @@
 #include "core/alert_event.h"
 #include "hot_buffer/hot_buffer.h"
 #include "scheduler/scheduler.h"
+#include "storage/detail_store.h"
 #include "storage/tier_manager.h"
 #include "web/login_limiter.h"
 #include "web/server.h"
@@ -36,6 +37,8 @@ struct RouterDeps {
     /// hot_mtx; /api/alerts returns them. Optional.
     const std::deque<AlertEvent>* recent_alerts = nullptr;
     TierManager*           tm           = nullptr;
+    /// The per-entity history, for /api/detail (404 without it).
+    const DetailStore*     ds           = nullptr;
     SessionStore*          sessions     = nullptr;
     LoginLimiter*          limiter      = nullptr;
     WebSocketHub*          ws           = nullptr;
@@ -62,7 +65,7 @@ struct RouterDeps {
 constexpr size_t kRecentAlerts = 100;
 
 /// The daemon's HTTP routes: the SPA, /api/health, auth, samples, range,
-/// levels, alerts and the WebSocket upgrade.
+/// detail, levels, alerts and the WebSocket upgrade.
 HttpHandler make_router(const RouterDeps& deps);
 
 /// The session cookie's name, one per budyk: `budyk_session_` and a

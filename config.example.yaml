@@ -119,6 +119,15 @@ storage:
                            # L2 interval
   tier3_max_mb: 50         # tier3.ring: the L1 samples (5 min) and one
                            # folded record per L1 interval
+  # The per-entity history: each core, disk, interface, filesystem and
+  # the top processes, in 1 KiB records (a tick of a few disks and
+  # filesystems takes 3 or 4). A level stores the lists it collects
+  # (L2's `full` set does, L1's `standard` none), and the finer ticks are
+  # folded into one per interval, as above; the L3 ticks are not kept as
+  # they are. 0 leaves the ring out.
+  tier2_detail_max_mb: 100 # tier2-detail.ring: the L2 cadence (about a
+                           # week of a small server's lists every 30 s)
+  tier3_detail_max_mb: 50  # tier3-detail.ring: the L1 cadence
 
 # ---- Rules engine --------------------------------------------------------
 # The engine is always Lua internally, but a `.yaml` / `.yml` rules file

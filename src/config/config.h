@@ -56,6 +56,12 @@ struct Config {
     int   tier1_max_mb           = 250;
     int   tier2_max_mb           = 150;
     int   tier3_max_mb           = 50;
+    /// storage.tier2_detail_max_mb, tier3_detail_max_mb: the rings of the
+    /// per-entity history (DetailStore: each core, disk, interface,
+    /// filesystem and the top processes) at the L2 and L1 cadence; 0
+    /// leaves the ring out.
+    int   tier2_detail_max_mb    = 100;
+    int   tier3_detail_max_mb    = 50;
 
     int   hot_buffer_capacity    = 300;
     int   hot_buffer_warm_grace  = 60;

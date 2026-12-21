@@ -157,6 +157,7 @@ jobs:
           tests/smoke/auth.sh build-static/src/budyk
           tests/smoke/exec.sh build-static/src/budyk
           tests/smoke/host_root.sh build-static/src/budyk
+          tests/smoke/detail.sh build-static/src/budyk
           tests/smoke/resources.sh build-static/src/budyk
           tests/smoke/crosscheck.sh build-static/src/budyk
           tests/smoke/swap_devices.sh build-static/src/budyk
@@ -178,6 +179,7 @@ jobs:
             tests/smoke/auth.sh ./budyk-cross
             tests/smoke/exec.sh ./budyk-cross
             tests/smoke/host_root.sh ./budyk-cross
+            tests/smoke/detail.sh ./budyk-cross
             echo "::endgroup::"
           fi
 

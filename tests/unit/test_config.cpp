@@ -112,6 +112,8 @@ int main(int argc, char** argv) {
             "  tier1_max_mb: 500\n"
             "  tier2_max_mb: 200\n"
             "  tier3_max_mb: 100\n"
+            "  tier2_detail_max_mb: 0\n"
+            "  tier3_detail_max_mb: 20\n"
             "rules:\n"
             "  path: /etc/budyk/rules.lua\n"
             "  enable_exec: true\n"
@@ -126,6 +128,7 @@ int main(int argc, char** argv) {
         assert(c.tier1_max_mb == 500);
         assert(c.tier2_max_mb == 200);
         assert(c.tier3_max_mb == 100);
+        assert(c.tier2_detail_max_mb == 0 && c.tier3_detail_max_mb == 20);
         assert(std::strcmp(c.rules_path, "/etc/budyk/rules.lua") == 0);
         assert(c.rules_enable_exec == true);
         assert(c.rules_instruction_limit == 250000);
@@ -153,6 +156,14 @@ int main(int argc, char** argv) {
             "rules: { limits: { instructions: 5, memory_mb: 0 } }\n", &bad) == 0);
         assert(bad.rules_instruction_limit == 1000000);
         assert(bad.rules_memory_mb         == 16);
+
+        // The detail rings: 100 and 50 MiB unless set, 0 off, a negative
+        // size the default.
+        assert(d.tier2_detail_max_mb == 100 && d.tier3_detail_max_mb == 50);
+        Config neg;
+        assert(config_load_string(
+            "storage: { tier2_detail_max_mb: -1, tier3_detail_max_mb: 0 }\n", &neg) == 0);
+        assert(neg.tier2_detail_max_mb == 100 && neg.tier3_detail_max_mb == 0);
     }
 
     // 5. Malformed YAML rejected.
