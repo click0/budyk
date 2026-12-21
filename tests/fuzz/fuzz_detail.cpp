@@ -9,8 +9,12 @@
 //   odd   a detail ring (a sparse 1 MiB tier2-detail.ring): a header
 //         from the input, then records from it, their CRC put right; fsck
 //         reads it, budyk serve's store opens it (the records a crash
-//         left counted in), queries it, stores a tick and closes it
+//         left counted in), queries it, stores a tick and closes it;
+//         suggest-rules reads it (read only) and writes a rule per disk,
+//         which must load: a disk's name is anyone's bytes there
 
+#include "ai/baseline.h"
+#include "ai/suggest.h"
 #include "core/endian.h"
 #include "core/metric_set.h"
 #include "core/sample.h"
@@ -25,6 +29,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -141,6 +146,27 @@ void ring(const uint8_t* p, size_t n) {
     const uint64_t now = 2000000000ULL * 1000000000ULL;
     RingCheck c;
     assert(check_ring(path.c_str(), false, now, &c) == 0);
+
+    // suggest-rules: the ring read only, each disk's busy stretches, a
+    // rule for each; the file must load as budyk serve loads it.
+    {
+        DetailStore ro;
+        (void)ro.open_read_only(dir.c_str(), 1, 0);
+        ro.set_fold_windows(30ULL * 1000000000ULL, 300ULL * 1000000000ULL);
+        std::vector<DetailTick> got;
+        (void)ro.query_all(0, 0, SIZE_MAX, kDetailDisks, "", &got);
+        ro.close();
+        const std::vector<DiskBusy> disks =
+            compute_disk_busy(got, kDiskBusyThreshold, 30ULL * 1000000000ULL, 300ULL * 1000000000ULL);
+        if (!disks.empty()) {
+            const std::string doc = suggest_rules_for_disks(disks, got.size(), 30.0);
+            std::string why;
+            if (check_suggested_rules(doc, &why) < 0) {
+                std::fprintf(stderr, "%s\n%s\n", why.c_str(), doc.c_str());
+                assert(false && "the per-disk rules do not load");
+            }
+        }
+    }
 
     DetailStore ds;
     if (ds.init(dir.c_str(), 1, 0) != 0) return;

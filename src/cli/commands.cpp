@@ -12,6 +12,7 @@
 #include "core/sample.h"
 #include "security/file_watcher.h"
 #include "storage/codec.h"
+#include "storage/detail_store.h"
 #include "storage/ring_file.h"
 #include "tui/tui.h"
 #include "web/auth.h"
@@ -108,6 +109,47 @@ int load_samples_for_suggest(const char* ring_path,
     return 0;
 }
 
+// The per-disk history suggest-rules reads (spec §3.7.1: a disk's
+// sustained episodes of busy_percent), from the detail rings, read only:
+// each disk's statistics into `disks`, the ticks read into `ticks`. With
+// none, `note` says why, for the file's comment. A ring that cannot be
+// read is said on stderr, with why; the other one is still read.
+void load_disk_history(const budyk::Config& cfg, uint64_t window_ns, uint64_t l2_ns,
+                       uint64_t l1_ns, std::vector<budyk::DiskBusy>* disks, size_t* ticks,
+                       std::string* note) {
+    if (cfg.tier2_detail_max_mb <= 0 && cfg.tier3_detail_max_mb <= 0) {
+        *note = "the per-disk history is off (storage.tier2_detail_max_mb and "
+                "tier3_detail_max_mb are 0)";
+        return;
+    }
+    budyk::DetailStore ds;
+    if (ds.open_read_only(cfg.data_dir, cfg.tier2_detail_max_mb, cfg.tier3_detail_max_mb) != 0) {
+        std::fprintf(stderr, "budyk suggest-rules: cannot read the per-disk history in '%s': %s\n",
+                     cfg.data_dir, ds.last_error().c_str());
+    }
+    if (!ds.has(budyk::Level::L2) && !ds.has(budyk::Level::L1)) {
+        *note = "the per-disk history cannot be read (" + ds.last_error() + ")";
+        ds.close();
+        return;
+    }
+    ds.set_fold_windows(l2_ns, l1_ns);
+    // As the samples: a tick stamped past now (the clock stepped back
+    // since) is in no window.
+    const uint64_t now   = now_realtime_ns();
+    const uint64_t since = window_ns < now ? now - window_ns : 0;
+    std::vector<budyk::DetailTick> got;
+    ds.query_all(since, now + uint64_t{60} * 1000000000ULL, SIZE_MAX, budyk::kDetailDisks,
+                 std::string(), &got);
+    ds.close();
+    *ticks = got.size();
+    if (got.empty()) {
+        *note = "no disk in the per-disk history of the window (L1's standard set reads "
+                "no lists; L2, L3 and the folds of their ticks do)";
+        return;
+    }
+    *disks = budyk::compute_disk_busy(got, budyk::kDiskBusyThreshold, l2_ns, l1_ns);
+}
+
 #ifdef BUDYK_LLM_ENABLED
 // Format a MetricBaseline as a one-line digest for the LLM prompt.
 std::string fmt_baseline_line(const char* name, const budyk::MetricBaseline& b) {
@@ -119,7 +161,20 @@ std::string fmt_baseline_line(const char* name, const budyk::MetricBaseline& b) 
     return buf;
 }
 
-std::string build_llm_summary(const budyk::Sample* s, size_t n, const double* w) {
+// A disk's name in the summary: the kernel's names (sda, nvme0n1, dm-0,
+// cciss!c0d0); one with any other byte is left out of what is sent.
+bool summary_safe_name(const std::string& name) {
+    if (name.empty()) return false;
+    for (const char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == '_' || c == '-' || c == '.' || c == '!' || c == ':';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string build_llm_summary(const budyk::Sample* s, size_t n, const double* w,
+                              const std::vector<budyk::DiskBusy>& disks) {
     if (s == nullptr || n == 0) return "no samples available\n";
     std::string out;
     out += "samples=" + std::to_string(n) + "\n";
@@ -140,6 +195,28 @@ std::string build_llm_summary(const budyk::Sample* s, size_t n, const double* w)
                              budyk::compute_net_rx_bytes_per_sec_stats(s, n, w));
     out += fmt_baseline_line("net.tx_bytes_per_sec",
                              budyk::compute_net_tx_bytes_per_sec_stats(s, n, w));
+    // Each disk's busy percentage (the per-disk history), the busiest
+    // first, as many as Tier A writes rules for. Indices, not pointers: a
+    // sort of pointers reads as one by address.
+    std::vector<size_t> order;
+    for (size_t i = 0; i < disks.size(); ++i) {
+        if (disks[i].busy.n > 0 && summary_safe_name(disks[i].name)) order.push_back(i);
+    }
+    std::stable_sort(order.begin(), order.end(), [&disks](size_t a, size_t b) {
+        return disks[a].busy.p99 > disks[b].busy.p99;
+    });
+    if (order.size() > budyk::kMaxDiskRules) order.resize(budyk::kMaxDiskRules);
+    for (const size_t i : order) {
+        const budyk::DiskBusy* d = &disks[i];
+        std::string line = fmt_baseline_line(
+            ("disk.devices[\"" + d->name + "\"].busy_percent").c_str(), d->busy);
+        if (!line.empty()) line.pop_back();   // the newline, after what follows
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), " stretches_above_%.0f=%zu longest_above_%.0f_s=%.0f\n",
+                      budyk::kDiskBusyThreshold, d->stretches, budyk::kDiskBusyThreshold,
+                      d->longest_above_s);
+        out += line + buf;
+    }
     return out;
 }
 #endif // BUDYK_LLM_ENABLED
@@ -404,6 +481,14 @@ int cmd_suggest_rules(int argc, char* argv[]) {
     // records) counted ten times what the same time at L1 did.
     const std::vector<double> weights = budyk::sample_weights(samples.data(), samples.size(), l1_ns);
 
+    // Each disk's busy percentage over the window (spec §3.7.1), from the
+    // per-disk history; without it, why, in the file.
+    const uint64_t l2_ns = static_cast<uint64_t>(cfg.scheduler.l2_interval_sec) * uint64_t{1000000000};
+    std::vector<budyk::DiskBusy> disks;
+    size_t      disk_ticks = 0;
+    std::string disk_note;
+    load_disk_history(cfg, window_ns, l2_ns, l1_ns, &disks, &disk_ticks, &disk_note);
+
     // The check engine as `budyk serve` sets its own up from this config:
     // exec on or off, its allowlist, the limits, the level names. A reply
     // that called exec() passed a check with exec on, and the daemon
@@ -419,7 +504,7 @@ int cmd_suggest_rules(int argc, char* argv[]) {
     if (ai) {
 #ifdef BUDYK_LLM_ENABLED
         const std::string summary = build_llm_summary(samples.data(), samples.size(),
-                                                      weights.data());
+                                                      weights.data(), disks);
         std::string why;
         if (suggest_rules_llm_cancellable(api_key, summary, &doc, &why) != 0) {
             std::fprintf(stderr, "budyk suggest-rules: LLM call failed: %s\n", why.c_str());
@@ -455,6 +540,12 @@ int cmd_suggest_rules(int argc, char* argv[]) {
 #endif // BUDYK_LLM_ENABLED: --ai was refused above
     } else {
         doc = budyk::suggest_rules_for_samples(samples.data(), samples.size(), weights.data());
+        if (disks.empty()) {
+            doc += "-- No per-disk rules: " + disk_note + ".\n";
+        } else {
+            doc += budyk::suggest_rules_for_disks(disks, disk_ticks,
+                                                  static_cast<double>(cfg.scheduler.l2_interval_sec));
+        }
         // The templates' own output, checked as the daemon would load it:
         // a comment in a condition once made every such file fail to load.
         std::string why;

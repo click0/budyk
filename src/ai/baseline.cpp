@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -157,6 +160,67 @@ MetricBaseline compute_net_tx_bytes_per_sec_stats(const Sample* s, size_t n, con
     return extract_and_compute(s, n, weights, kGroupNet, [](const Sample& x) {
         return static_cast<double>(x.net.tx_bytes_per_sec);
     });
+}
+
+std::vector<DiskBusy> compute_disk_busy(const std::vector<DetailTick>& ticks, double threshold,
+                                        uint64_t l2_ns, uint64_t l1_ns) {
+    struct Acc {
+        std::vector<Weighted> vals;
+        double longest = 0.0, run = 0.0;
+        size_t stretches = 0;
+        bool   in_run = false;
+        size_t last_tick = 0;   // the tick the disk was last in, +1 (0: none yet)
+    };
+    std::map<std::string, Acc> by_name;
+    for (size_t i = 0; i < ticks.size(); ++i) {
+        const DetailTick& t = ticks[i];
+        const uint64_t own = t.level == Level::L1 ? l1_ns : l2_ns;
+        const uint64_t prev = i > 0 ? ticks[i - 1].timestamp_nanos : 0;
+        const uint64_t gap = i > 0 && t.timestamp_nanos > prev ? t.timestamp_nanos - prev : 0;
+        // Next to the one before it: no more than half an interval late
+        // (a tick is scheduled from the start of the one before it, and
+        // runs some ms late), and after it.
+        const bool next = i > 0 && gap > 0 && gap <= own + own / 2;
+        double w = static_cast<double>(next && gap < own ? gap : own) / 1e9;
+        if (w < 0.001) w = 0.001;   // as sample_weights(): never nothing
+        for (const budyk_disk_dev_c& d : t.disks) {
+            // A ring is data: a percentage that is no number (NaN sorts
+            // nowhere, and the sort of the statistics needs an order) is
+            // no reading, as the disk not in the tick.
+            if (!std::isfinite(d.busy_percent)) continue;
+            // The name as the collector wrote it, up to its NUL: its
+            // bytes past the name are anyone's.
+            const std::string name(d.name, strnlen(d.name, sizeof(d.name)));
+            Acc& a = by_name[name];
+            if (a.last_tick == i + 1) continue;   // the disk twice in one tick
+            const bool joined = next && a.last_tick == i;   // in the tick before this one
+            a.vals.emplace_back(d.busy_percent, w);
+            if (d.busy_percent > threshold) {
+                if (a.in_run && joined) {
+                    a.run += w;
+                } else {
+                    a.run = w;
+                    ++a.stretches;
+                }
+                a.in_run = true;
+                if (a.run > a.longest) a.longest = a.run;
+            } else {
+                a.in_run = false;
+            }
+            a.last_tick = i + 1;
+        }
+    }
+    std::vector<DiskBusy> out;
+    out.reserve(by_name.size());
+    for (auto& [name, a] : by_name) {
+        DiskBusy b;
+        b.name            = name;
+        b.busy            = compute_from_vector(a.vals);
+        b.longest_above_s = a.longest;
+        b.stretches       = a.stretches;
+        out.push_back(std::move(b));
+    }
+    return out;
 }
 
 } // namespace budyk

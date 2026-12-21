@@ -160,6 +160,9 @@ the code still differ, the code wins and this file says how.
   raw L3 lists are not kept. `/api/detail` (kind, name percent-decoded,
   level L2 / L1 / all) keeps to some 10 000 rows: the newest tick's rows
   cap the ticks asked for, and wider ticks before it are halved.
+  `suggest-rules` reads the rings read-only
+  (`DetailStore::open_read_only()`) for a rule per disk
+  (`compute_disk_busy()`, `suggest_rules_for_disks()`).
 - **Web:** hand-written HTTP/1.1 + WebSocket (RFC 6455) server in `src/web`;
   a request's head is read by `http_take_head()` (`src/web/http_parse.h`),
   apart from the socket, so a fuzz target reaches it; the SPA is a string

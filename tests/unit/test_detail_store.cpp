@@ -816,6 +816,78 @@ void test_ring_check_detail() {
 
 } // namespace
 
+// open_read_only() (suggest-rules): the rings a daemon made, read; none
+// created, none written; a ring that does not open named, the other read.
+void test_read_only() {
+    const std::string d = mkdtmp();
+    {
+        // Nothing there yet: both named, neither made.
+        DetailStore r;
+        assert(r.open_read_only(d.c_str(), 1, 1) == -3);
+        assert(!r.has(Level::L2) && !r.has(Level::L1));
+        assert(r.last_error().find("tier2-detail.ring: ") == 0);
+        assert(r.last_error().find("; tier3-detail.ring: ") != std::string::npos);
+        assert(r.last_error().find("No such file") != std::string::npos);
+        std::vector<DetailTick> out;
+        assert(r.query_all(0, 0, 10, kDetailAll, "", &out) == 0 && out.empty());
+        r.close();
+        assert(::access((d + "/tier2-detail.ring").c_str(), F_OK) != 0);
+        assert(::access((d + "/tier3-detail.ring").c_str(), F_OK) != 0);
+        assert(r.open_read_only(nullptr, 1, 1) == -1);
+        DetailStore off;
+        assert(off.open_read_only(d.c_str(), 0, 0) == 0);           // both off: nothing to open
+        assert(!off.has(Level::L2) && !off.has(Level::L1));
+        assert(off.open_read_only(d.c_str(), 0, 0) == -2);
+    }
+    {
+        DetailStore w;
+        assert(w.init(d.c_str(), 1, 1) == 0);
+        w.set_fold_windows(10 * kSec, 60 * kSec);
+        for (uint64_t s = 0; s < 5; ++s) assert(w.store(disk_tick((100 + s * 10) * kSec, Level::L2, s)) == 0);
+        assert(w.store(disk_tick(200 * kSec, Level::L1, 9)) == 0);
+        w.close();
+    }
+    {
+        DetailStore r;
+        assert(r.open_read_only(d.c_str(), 1, 1) == 0);
+        assert(r.has(Level::L2) && r.has(Level::L1) && r.last_error().empty());
+        r.set_fold_windows(10 * kSec, 60 * kSec);
+        std::vector<DetailTick> out;
+        // The five L2 ticks, their fold in the L1 ring (its window starts
+        // before the L2 ring's oldest tick: kept), the L1 tick.
+        assert(r.query_all(0, 0, SIZE_MAX, kDetailDisks, "", &out) == 7);
+        assert(out[5].folded && out[5].level == Level::L1);
+        assert(out.front().disks.size() == 1 && out.front().cores.empty());   // the kind asked for
+        assert(out.back().level == Level::L1 && out.back().disks[0].read_bytes_per_sec == 9);
+        // Nothing stored, nothing flushed.
+        assert(r.store(disk_tick(300 * kSec, Level::L2, 1)) == -1);
+        r.close();
+        DetailStore again;
+        assert(again.init(d.c_str(), 1, 1) == 0);
+        std::vector<DetailTick> all;
+        assert(again.query(Level::L2, 0, 0, SIZE_MAX, kDetailAll, "", &all) == 5);
+        again.close();
+    }
+    {
+        // The L1 ring gone: the L2 ring still read, the L1 one named.
+        assert(::unlink((d + "/tier3-detail.ring").c_str()) == 0);
+        DetailStore r;
+        assert(r.open_read_only(d.c_str(), 1, 1) == -4);
+        assert(r.has(Level::L2) && !r.has(Level::L1));
+        assert(r.last_error().find("tier3-detail.ring: ") == 0);
+        std::vector<DetailTick> out;
+        assert(r.query_all(0, 0, SIZE_MAX, kDetailDisks, "", &out) == 5);
+        r.close();
+        assert(::access((d + "/tier3-detail.ring").c_str(), F_OK) != 0);   // not made again
+        // A size the config no longer has: named, with the setting.
+        DetailStore s2;
+        assert(s2.open_read_only(d.c_str(), 2, 0) == -3);
+        assert(s2.last_error().find("tier2_detail_max_mb") != std::string::npos);
+        s2.close();
+    }
+    rmrf(d);
+}
+
 int main() {
     test_codec_roundtrip();
     test_codec_packing_and_strings();
@@ -829,6 +901,7 @@ int main() {
     test_store_error();
     test_store_from_detail();
     test_ring_check_detail();
+    test_read_only();
     std::printf("test_detail_store: OK\n");
     return 0;
 }

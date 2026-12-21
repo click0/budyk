@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "ai/baseline.h"
 #include "ai/suggest.h"
+#include "core/metric_set.h"
 #include "core/sample.h"
 #include "rules/lua_engine.h"
 
@@ -9,6 +10,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -435,6 +437,114 @@ int main() {
         }
         assert(contains(suggest_rules_for_samples(h, 100), "cpu.total_percent > 95"));
         assert(contains(suggest_rules_for_samples(h, 100, w), "cpu.total_percent > 85"));
+    }
+
+    // 25. A disk's rule (spec §3.7.1): busy above 90 % for longer than
+    //     the longest stretch the per-disk history has, in L2 ticks, at
+    //     least 10; none for a disk never busy; a comment alone for one
+    //     that runs that busy.
+    {
+        DiskBusy d;
+        d.name = "sda";
+        assert(suggest_rule_disk_busy(d, 30.0).empty());              // no tick
+        d.busy.n = 100; d.busy.max = 0.5; d.busy.p95 = 0.2; d.busy.p99 = 0.4;
+        assert(suggest_rule_disk_busy(d, 30.0).empty());              // never busy
+
+        d.busy.max = 60; d.busy.p95 = 40; d.busy.p99 = 50;
+        std::string r = suggest_rule_disk_busy(d, 30.0);
+        assert(contains(r, "watch(\"disk_busy_sda\""));
+        assert(contains(r, "local d = disk.devices[\"sda\"]"));
+        assert(contains(r, "return d and d.busy_percent > 90"));
+        assert(contains(r, "for_ticks = 10,") && contains(r, "never above 90%"));
+        std::string why;
+        assert(check_suggested_rules(r, &why) == 1);
+
+        d.busy.max = 100; d.stretches = 2; d.longest_above_s = 900;
+        r = suggest_rule_disk_busy(d, 30.0);
+        assert(contains(r, "for_ticks = 31,"));                       // 900 s / 30 s, and one more
+        assert(contains(r, "2 times, the longest 15 min"));
+        assert(contains(r, "for_ticks 31: 16 min at L2"));
+        d.stretches = 1; d.longest_above_s = 200;
+        r = suggest_rule_disk_busy(d, 30.0);
+        assert(contains(r, "for_ticks = 10,") && contains(r, "1 time, the longest 200 s"));
+
+        d.longest_above_s = 7 * 3600.0;
+        r = suggest_rule_disk_busy(d, 30.0);
+        assert(contains(r, "disk_busy_sda: no rule") && contains(r, "7.0 h at a stretch"));
+        assert(!contains(r, "watch("));
+        d.longest_above_s = 900; d.busy.p95 = 95;
+        r = suggest_rule_disk_busy(d, 30.0);
+        assert(contains(r, "no rule: p95 is 95.0%") && !contains(r, "watch("));
+
+        // A name with a quote and a line break: a Lua string that says
+        // it, and a comment it does not end.
+        DiskBusy odd = d;
+        odd.busy.p95 = 40;
+        odd.name = "we\"ird\nname\\";
+        r = suggest_rule_disk_busy(odd, 30.0);
+        assert(contains(r, "disk.devices[\"we\\\"ird\\010name\\\\\"]"));
+        assert(contains(r, "-- Tier A: disk \"we\"ird?name\\\""));
+        assert(check_suggested_rules(r, &why) == 1);
+    }
+
+    // 26. The per-disk section: the busiest kMaxDiskRules disks get a
+    //     rule, the others are counted in a comment; a quiet disk is
+    //     neither.
+    {
+        assert(suggest_rules_for_disks({}, 0, 30.0).empty());
+        std::vector<DiskBusy> disks;
+        for (int i = 0; i < 41; ++i) {
+            DiskBusy d;
+            char name[8];
+            std::snprintf(name, sizeof(name), "d%02d", i);
+            d.name = name;
+            d.busy.n = 10;
+            d.busy.max = i == 40 ? 0.1 : 50.0 + i;
+            d.busy.p95 = d.busy.p99 = i == 40 ? 0.1 : 1.0 + i;
+            disks.push_back(d);
+        }
+        const std::string doc = suggest_rules_for_disks(disks, 123, 30.0);
+        assert(contains(doc, "-- Per disk: 41 disks in 123 ticks of the per-disk history."));
+        assert(contains(doc, "-- 8 more disks left out: the 32 busiest have a rule."));
+        assert(contains(doc, "\"disk_busy_d39\"") && contains(doc, "\"disk_busy_d08\""));
+        assert(!contains(doc, "\"disk_busy_d07\"") && !contains(doc, "\"disk_busy_d40\""));
+        std::string why;
+        assert(check_suggested_rules(doc, &why) == 32);
+    }
+
+    // 27. The rule as the engine runs it: it fires on its for_ticks-th
+    //     tick above 90 %; a tick without the lists (L1's standard set)
+    //     skips it, the count kept; a tick under 90 % starts it again.
+    {
+        DiskBusy d;
+        d.name = "sda";
+        d.busy.n = 10; d.busy.max = 60; d.busy.p95 = 40; d.busy.p99 = 50;
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_buffer(suggest_rule_disk_busy(d, 30.0), "=disk") == 0);
+        assert(e.rule_count() == 1);
+        Sample s{};
+        s.groups = kGroupsAll;
+        s.level = Level::L2;
+        std::unique_ptr<budyk_detail_c> det(new budyk_detail_c());
+        det->collected = kDetailAll;
+        det->ndisks = 1;
+        std::snprintf(det->disks[0].name, sizeof(det->disks[0].name), "sda");
+        det->disks[0].busy_percent = 95.0;
+        for (int i = 0; i < 9; ++i) {
+            assert(e.eval_tick(s, det.get()) == 0);
+            if (i == 4) assert(e.eval_tick(s, nullptr) == 0);   // no lists: skipped
+        }
+        assert(e.eval_tick(s, det.get()) == 1);                  // the tenth
+        LuaEngine f;
+        assert(f.init(false) == 0);
+        assert(f.load_buffer(suggest_rule_disk_busy(d, 30.0), "=disk") == 0);
+        for (int i = 0; i < 9; ++i) assert(f.eval_tick(s, det.get()) == 0);
+        det->disks[0].busy_percent = 50.0;
+        assert(f.eval_tick(s, det.get()) == 0);
+        det->disks[0].busy_percent = 95.0;
+        for (int i = 0; i < 9; ++i) assert(f.eval_tick(s, det.get()) == 0);
+        assert(f.eval_tick(s, det.get()) == 1);
     }
 
     std::printf("test_suggest: PASS\n");

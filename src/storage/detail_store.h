@@ -42,6 +42,13 @@ public:
     /// ring out: not opened, nothing stored in it. 0, or negative with
     /// last_error() saying which ring and why.
     int  init(const char* data_dir, int l2_mb, int l1_mb);
+    /// The rings a daemon made, for reading only (suggest-rules): nothing
+    /// is created, counted in or written; store() fails and close()
+    /// writes nothing. A ring that does not open is left out (has()) and
+    /// named in last_error(), the other one still read: 0 when each ring
+    /// of a size over 0 opened, else -3 (the L2 ring did not), -4 (the
+    /// L1 ring did not, the L2 ring did), -1 or -2 as init().
+    int  open_read_only(const char* data_dir, int l2_mb, int l1_mb);
     const std::string& last_error() const;
 
     /// Records init() counted in past a ring's write index (a crash
@@ -98,13 +105,15 @@ private:
     int  write(RingFile* ring, const DetailTick& t);
     int  feed(DetailAggregator* agg, RingFile* ring, uint64_t window_ns, const DetailTick& t);
     int  flush(DetailAggregator* agg, RingFile* ring);
-    bool open_ring(const char* data_dir, const char* leaf, uint8_t tier, int mb, RingFile* ring);
+    bool open_ring(const char* data_dir, const char* leaf, uint8_t tier, int mb, RingFile* ring,
+                   bool read_only);
     int  query_ring(const RingFile* ring, uint64_t since_ns, uint64_t until_ns, size_t max_ticks,
                     uint32_t kinds, const std::string& name, std::vector<DetailTick>* out) const;
 
     RingFile ring2_, ring1_;
     bool     on2_ = false, on1_ = false;
     bool     ready_ = false;
+    bool     read_only_ = false;
     std::string last_error_;
     std::vector<Recovered> recovered_;
     std::vector<std::pair<const RingFile*, std::string>> failing_;

@@ -55,6 +55,8 @@ Suggest monitoring rules from the history collected over the last
 seconds, minutes, hours or days (7d, at most a year), as Lua for the
 rules file, to the standard output or
 .IR file .
+Each disk that did any I/O gets a rule from the per-disk history:
+busy above 90% for longer than the longest such stretch in the window.
 With
 .BR \-\-ai ,
 an LLM writes them from a summary of that history, with the API key

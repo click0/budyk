@@ -114,23 +114,28 @@ uint64_t DetailStore::capacity_for_mb(int mb) {
 }
 
 bool DetailStore::open_ring(const char* data_dir, const char* leaf, uint8_t tier, int mb,
-                            RingFile* ring) {
+                            RingFile* ring, bool read_only) {
     char path[1024];
     const int n = std::snprintf(path, sizeof(path), "%s/%s", data_dir, leaf);
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) {
-        last_error_ = std::string(leaf) + ": data_dir path too long";
+        const std::string why = std::string(leaf) + ": data_dir path too long";
+        last_error_ += last_error_.empty() ? why : "; " + why;
         return false;
     }
-    const int rc = ring->open(path, tier, kDetailRecordSize, capacity_for_mb(mb));
+    const int rc = read_only
+        ? ring->open_read_only(path, tier, kDetailRecordSize, capacity_for_mb(mb))
+        : ring->open(path, tier, kDetailRecordSize, capacity_for_mb(mb));
     if (rc != 0) {
-        last_error_ = std::string(leaf) + ": " + RingFile::describe(rc);
-        if (ring->last_errno() != 0) last_error_ += std::string(": ") + std::strerror(ring->last_errno());
+        std::string why = std::string(leaf) + ": " + RingFile::describe(rc);
+        if (ring->last_errno() != 0) why += std::string(": ") + std::strerror(ring->last_errno());
         if (rc == -6 || rc == -11 || rc == -12) {
-            last_error_ += " (storage.tier2_detail_max_mb / tier3_detail_max_mb changed? move "
-                           "the file aside or restore the old size)";
+            why += " (storage.tier2_detail_max_mb / tier3_detail_max_mb changed? move "
+                   "the file aside or restore the old size)";
         }
+        last_error_ += last_error_.empty() ? why : "; " + why;
         return false;
     }
+    if (read_only) return true;
     const uint64_t back = count_unindexed(*ring);
     if (back > 0 && ring->advance_write_index(back) == 0) recovered_.push_back(Recovered{leaf, back});
     return true;
@@ -142,11 +147,11 @@ int DetailStore::init(const char* data_dir, int l2_mb, int l1_mb) {
     if (data_dir == nullptr) { last_error_ = "data_dir is null"; return -1; }
     if (ready_)              { last_error_ = "already initialised"; return -2; }
     if (l2_mb > 0) {
-        if (!open_ring(data_dir, kL2Ring, kDetailRingTier | 2, l2_mb, &ring2_)) return -3;
+        if (!open_ring(data_dir, kL2Ring, kDetailRingTier | 2, l2_mb, &ring2_, false)) return -3;
         on2_ = true;
     }
     if (l1_mb > 0) {
-        if (!open_ring(data_dir, kL1Ring, kDetailRingTier | 3, l1_mb, &ring1_)) {
+        if (!open_ring(data_dir, kL1Ring, kDetailRingTier | 3, l1_mb, &ring1_, false)) {
             if (on2_) ring2_.close();
             on2_ = false;
             return -4;
@@ -155,6 +160,24 @@ int DetailStore::init(const char* data_dir, int l2_mb, int l1_mb) {
     }
     ready_ = true;
     return 0;
+}
+
+int DetailStore::open_read_only(const char* data_dir, int l2_mb, int l1_mb) {
+    last_error_.clear();
+    recovered_.clear();
+    if (data_dir == nullptr) { last_error_ = "data_dir is null"; return -1; }
+    if (ready_)              { last_error_ = "already initialised"; return -2; }
+    int rc = 0;
+    if (l2_mb > 0) {
+        on2_ = open_ring(data_dir, kL2Ring, kDetailRingTier | 2, l2_mb, &ring2_, true);
+        if (!on2_) rc = -3;
+    }
+    if (l1_mb > 0) {
+        on1_ = open_ring(data_dir, kL1Ring, kDetailRingTier | 3, l1_mb, &ring1_, true);
+        if (!on1_ && rc == 0) rc = -4;
+    }
+    ready_ = read_only_ = true;
+    return rc;
 }
 
 const std::string& DetailStore::last_error() const { return last_error_; }
@@ -171,7 +194,7 @@ bool DetailStore::has(Level level) const {
 }
 
 int DetailStore::store(const Sample& s, const budyk_detail_c& d) {
-    if (!ready_) return -1;
+    if (!ready_ || read_only_) return -1;
     DetailTick t;
     t.timestamp_nanos = s.timestamp_nanos;
     t.level = s.level;
@@ -180,7 +203,7 @@ int DetailStore::store(const Sample& s, const budyk_detail_c& d) {
 }
 
 int DetailStore::store(const DetailTick& t) {
-    if (!ready_) return -1;
+    if (!ready_ || read_only_) return -1;
     RingFile* r2 = on2_ ? &ring2_ : nullptr;
     RingFile* r1 = on1_ ? &ring1_ : nullptr;
     // As TierManager::store(): the window folding into a ring is written
@@ -258,12 +281,14 @@ int DetailStore::flush(DetailAggregator* agg, RingFile* ring) {
 
 void DetailStore::close() {
     if (!ready_) return;
-    flush(&fold_l2_, on2_ ? &ring2_ : nullptr);
-    flush(&fold_l1_, on1_ ? &ring1_ : nullptr);
+    if (!read_only_) {
+        flush(&fold_l2_, on2_ ? &ring2_ : nullptr);
+        flush(&fold_l1_, on1_ ? &ring1_ : nullptr);
+    }
     if (on2_) ring2_.close();
     if (on1_) ring1_.close();
     on2_ = on1_ = false;
-    ready_ = false;
+    ready_ = read_only_ = false;
 }
 
 int DetailStore::query(Level level, uint64_t since_ns, uint64_t until_ns, size_t max_ticks,

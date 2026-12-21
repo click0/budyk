@@ -13,10 +13,14 @@
 #   3. SIGTERM: the open fold windows are written as the daemon stops
 #      (both detail rings end at the last tick tier1.ring has), and fsck
 #      reads both rings clean.
-#   4. adaptive with no client, L1 every second (the `standard` set, no
-#      lists): the idle ticks store no detail.
-#   5. both sizes 0: said at start, no detail ring made, /api/detail
-#      empty.
+#   4. suggest-rules on those rings (spec §3.7.1): a section per disk
+#      from the per-disk history, and its busy percentages in what
+#      --ai sends (a stand-in curl keeps the request).
+#   5. adaptive with no client, L1 every second (the `standard` set, no
+#      lists): the idle ticks store no detail, and suggest-rules says
+#      there is no disk in that history.
+#   6. both sizes 0: said at start, no detail ring made, /api/detail
+#      empty; suggest-rules says the history is off.
 #
 #   tests/smoke/detail.sh path/to/budyk [port]
 
@@ -165,7 +169,60 @@ else
     echo "FAIL: the detail rings end at '$t2' and '$t3', tier1.ring at '$t1'"; fail=1
 fi
 
-# 4. adaptive, idle: no detail stored -------------------------------------
+# 4. suggest-rules on the per-disk history -----------------------------
+# The disks the stored ticks have (a host with none: the file says so).
+disks=$(python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+print(len({x["name"] for t in d["ticks"] for x in t.get("disks", [])}))' "$DIR/before.json")
+if "$BIN" suggest-rules --config "$DIR/always.yaml" --window 1h > "$DIR/rules.lua" 2> "$DIR/err"; then
+    if python3 -c 'import re, sys
+text = open(sys.argv[1]).read()
+if int(sys.argv[2]) == 0:
+    sys.exit(0 if "-- No per-disk rules: no disk in the per-disk history" in text else 1)
+m = re.search(r"^-- Per disk: (\d+) disks? in (\d+) ticks of the per-disk history\.$", text, re.M)
+sys.exit(0 if m and int(m.group(1)) >= int(sys.argv[2]) and int(m.group(2)) >= 2 else 1)' \
+            "$DIR/rules.lua" "$disks"; then
+        echo "ok   suggest-rules: $(grep -E '^-- (Per disk|No per-disk)' "$DIR/rules.lua")"
+    else
+        echo "FAIL: suggest-rules wrote no per-disk section: $(tail -12 "$DIR/rules.lua")"; fail=1
+    fi
+else
+    echo "FAIL: suggest-rules: $(cat "$DIR/err")"; fail=1
+fi
+# What --ai sends: each disk's busy percentage, the field named. A
+# stand-in curl keeps the request's body and answers with a canned reply.
+mkdir -p "$DIR/bin"
+# shellcheck disable=SC2016 # the stand-in's own $1 and $2
+printf '%s\n' '#!/bin/sh' \
+    'while [ $# -gt 1 ]; do' \
+    '    case "$1" in' \
+    "        -d) cp \"\${2#@}\" '$DIR/body.json' ;;" \
+    "        -o) cp '$DIR/ai_reply.json' \"\$2\" ;;" \
+    '    esac' \
+    '    shift' \
+    'done' > "$DIR/bin/curl"
+chmod +x "$DIR/bin/curl"
+# shellcheck disable=SC2016 # a Markdown code block, not a command
+printf '%s\n' '{"content":[{"type":"text","text":"```lua\nwatch(\"a\", { when = function() return cpu.total_percent > 95 end })\n```"}],"stop_reason":"end_turn"}' \
+    > "$DIR/ai_reply.json"
+if PATH="$DIR/bin:$PATH" ANTHROPIC_API_KEY=sk-smoke-not-a-key \
+   "$BIN" suggest-rules --config "$DIR/always.yaml" --window 1h --ai > /dev/null 2> "$DIR/err"; then
+    if python3 -c 'import json, sys
+c = json.load(open(sys.argv[1]))["messages"][0]["content"]
+sent = ".busy_percent n=" in c and "longest_above_90_s=" in c
+sys.exit(0 if "disk.devices[\"<name>\"].busy_percent" in c and
+         sent == (int(sys.argv[2]) > 0) else 1)' "$DIR/body.json" "$disks"; then
+        echo "ok   suggest-rules --ai sends each disk's busy percentage"
+    else
+        echo "FAIL: suggest-rules --ai sent no disk: $(cut -c1-600 "$DIR/body.json")"; fail=1
+    fi
+elif grep -q "built without the LLM client" "$DIR/err"; then
+    echo "ok   suggest-rules --ai: not in this build (ENABLE_LLM=OFF)"
+else
+    echo "FAIL: suggest-rules --ai: $(cat "$DIR/err")"; fail=1
+fi
+
+# 5. adaptive, idle: no detail stored -------------------------------------
 config idle '  l1: { interval: 1 }'
 start idle
 sleep 3
@@ -174,8 +231,11 @@ stop idle
 says "$DIR/fsck.out" "idle L1 ticks store no detail (tier3-detail)" "tier3-detail.ring: 0 records (L1 detail): ok"
 says "$DIR/fsck.out" "idle L1 ticks store no detail (tier2-detail)" "tier2-detail.ring: 0 records (L2 detail): ok"
 says "$DIR/fsck.out" "while tier3.ring has the L1 samples" "tier3.ring: "
+"$BIN" suggest-rules --config "$DIR/idle.yaml" --window 1h > "$DIR/rules.lua" 2> "$DIR/err" || true
+says "$DIR/rules.lua" "suggest-rules: no disk in the history of L1 ticks" \
+    "-- No per-disk rules: no disk in the per-disk history of the window"
 
-# 5. off ------------------------------------------------------------------
+# 6. off ------------------------------------------------------------------
 config off '  mode: always
   l3: { interval: 1 }' 'storage: { tier2_detail_max_mb: 0, tier3_detail_max_mb: 0 }'
 start off
@@ -194,6 +254,9 @@ if [ -e "$DIR/off/tier2-detail.ring" ] || [ -e "$DIR/off/tier3-detail.ring" ]; t
 else
     echo "ok   no detail ring made"
 fi
+"$BIN" suggest-rules --config "$DIR/off.yaml" --window 1h > "$DIR/rules.lua" 2> "$DIR/err" || true
+says "$DIR/rules.lua" "suggest-rules: the per-disk history is off" \
+    "-- No per-disk rules: the per-disk history is off"
 
 if [ "$fail" = 0 ]; then
     echo "detail smoke test: PASS"

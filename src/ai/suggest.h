@@ -3,6 +3,7 @@
 #include "ai/baseline.h"
 #include "core/sample.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,6 +28,28 @@ std::string suggest_rule_disk_read_bytes_per_sec (const MetricBaseline& b);
 std::string suggest_rule_disk_write_bytes_per_sec(const MetricBaseline& b);
 std::string suggest_rule_net_rx_bytes_per_sec    (const MetricBaseline& b);
 std::string suggest_rule_net_tx_bytes_per_sec    (const MetricBaseline& b);
+
+/// The busy percentage spec §3.7.1 names for a disk's sustained
+/// episodes: the threshold of compute_disk_busy() and of the rules.
+constexpr double kDiskBusyThreshold = 90.0;
+
+/// At most this many disks get a rule, the busiest (p99, then max); the
+/// rest are named in a comment.
+constexpr size_t kMaxDiskRules = 32;
+
+/// A rule for one disk (spec §3.7.1): busy above kDiskBusyThreshold for
+/// longer than the longest stretch the history has, in ticks of `l2_s`
+/// seconds (the lists are read at L2 and L3; L1's `standard` set reads
+/// none, and the rule skips those ticks), at least 10 ticks. Empty for a
+/// disk never busy (max under 1 %); a comment alone for one above the
+/// threshold at p95 or for over 6 hours at a stretch: it runs that way.
+std::string suggest_rule_disk_busy(const DiskBusy& d, double l2_s);
+
+/// The per-disk section of suggested-rules.lua: a header naming the
+/// ticks read and each warranted rule (suggest_rule_disk_busy()), the
+/// busiest kMaxDiskRules disks. Empty for no disk.
+std::string suggest_rules_for_disks(const std::vector<DiskBusy>& disks, size_t ticks,
+                                    double l2_s);
 
 /// Extracts baselines from a Sample array and returns the full
 /// suggested-rules.lua document (header + each warranted rule). With
