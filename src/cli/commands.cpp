@@ -196,17 +196,18 @@ std::string build_llm_summary(const budyk::Sample* s, size_t n, const double* w,
     out += fmt_baseline_line("net.tx_bytes_per_sec",
                              budyk::compute_net_tx_bytes_per_sec_stats(s, n, w));
     // Each disk's busy percentage (the per-disk history), the busiest
-    // first, as many as Tier A writes rules for.
-    std::vector<const budyk::DiskBusy*> order;
-    for (const auto& d : disks) {
-        if (d.busy.n > 0 && summary_safe_name(d.name)) order.push_back(&d);
+    // first, as many as Tier A writes rules for. Indices, not pointers: a
+    // sort of pointers reads as one by address.
+    std::vector<size_t> order;
+    for (size_t i = 0; i < disks.size(); ++i) {
+        if (disks[i].busy.n > 0 && summary_safe_name(disks[i].name)) order.push_back(i);
     }
-    std::stable_sort(order.begin(), order.end(),
-                     [](const budyk::DiskBusy* a, const budyk::DiskBusy* b) {
-                         return a->busy.p99 > b->busy.p99;
-                     });
+    std::stable_sort(order.begin(), order.end(), [&disks](size_t a, size_t b) {
+        return disks[a].busy.p99 > disks[b].busy.p99;
+    });
     if (order.size() > budyk::kMaxDiskRules) order.resize(budyk::kMaxDiskRules);
-    for (const budyk::DiskBusy* d : order) {
+    for (const size_t i : order) {
+        const budyk::DiskBusy* d = &disks[i];
         std::string line = fmt_baseline_line(
             ("disk.devices[\"" + d->name + "\"].busy_percent").c_str(), d->busy);
         if (!line.empty()) line.pop_back();   // the newline, after what follows

@@ -329,24 +329,27 @@ std::string suggest_rule_disk_busy(const DiskBusy& d, double l2_s) {
 std::string suggest_rules_for_disks(const std::vector<DiskBusy>& disks, size_t ticks,
                                     double l2_s) {
     if (disks.empty()) return {};
-    // The busiest first, then by name.
-    std::vector<const DiskBusy*> order;
-    order.reserve(disks.size());
-    for (const auto& d : disks) order.push_back(&d);
-    std::stable_sort(order.begin(), order.end(), [](const DiskBusy* a, const DiskBusy* b) {
-        if (a->busy.p99 != b->busy.p99) return a->busy.p99 > b->busy.p99;
-        return a->busy.max > b->busy.max;
+    // The busiest first, then in the order given (by name). Indices, not
+    // pointers: a sort of pointers reads as one by address.
+    std::vector<size_t> order(disks.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&disks](size_t a, size_t b) {
+        const MetricBaseline& x = disks[a].busy;
+        const MetricBaseline& y = disks[b].busy;
+        if (x.p99 != y.p99) return x.p99 > y.p99;
+        return x.max > y.max;
     });
     std::ostringstream os;
     os << "-- Per disk: " << disks.size() << (disks.size() == 1 ? " disk" : " disks")
        << " in " << ticks << " ticks of the per-disk history.\n\n";
     size_t written = 0, left = 0;
-    for (const DiskBusy* d : order) {
+    for (const size_t i : order) {
+        const DiskBusy& d = disks[i];
         if (written == kMaxDiskRules) {
-            if (d->busy.n > 0 && d->busy.max >= kDiskActivePercent) ++left;
+            if (d.busy.n > 0 && d.busy.max >= kDiskActivePercent) ++left;
             continue;
         }
-        const std::string r = suggest_rule_disk_busy(*d, l2_s);
+        const std::string r = suggest_rule_disk_busy(d, l2_s);
         if (!r.empty()) ++written;
         os << r;
     }
