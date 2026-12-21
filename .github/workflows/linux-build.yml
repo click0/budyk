@@ -640,8 +640,18 @@ jobs:
             if [ "$i" -ge 30 ]; then docker compose logs; exit 1; fi
             sleep 1
           done
-          curl -sf http://127.0.0.1:18799/api/samples |
-            python3 -c 'import json, sys; s = json.load(sys.stdin)["samples"]; assert s and s[-1]["mem"]["total"] > 0 and s[-1]["proc"]["total"] > 1'
+          # /api/health answers once the HTTP thread is up, before the
+          # first tick has put a sample in the hot buffer: asked once, a
+          # few ms after the start, the samples were none.
+          first='import json, sys
+          s = json.load(sys.stdin)["samples"]
+          assert s and s[-1]["mem"]["total"] > 0 and s[-1]["proc"]["total"] > 1, s'
+          i=0
+          until curl -sf 'http://127.0.0.1:18799/api/samples?last=1' | python3 -c "$first"; do
+            i=$((i + 1))
+            if [ "$i" -ge 20 ]; then docker compose logs; exit 1; fi
+            sleep 1
+          done
           docker compose logs | grep -q "config=/etc/budyk/config.yaml"
           # The host's filesystems (--host-root /host), not the
           # container's own mounts: "/" is the runner's, of its size. The
