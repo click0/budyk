@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.16] — 2026-12-21
+
+Each core, disk, interface and filesystem, and the top processes, now
+have a history: two rings of their own (`tier2-detail.ring`,
+`tier3-detail.ring`), `GET /api/detail`, a device chosen above the
+dashboard's history chart and the top processes at a clicked time.
+An idle host at L1's default `standard` set writes no more than
+before. The record format of the totals is 0.8.15's (codec v10), so
+its rings are used as they are; the libraries are too (libyaml 0.2.7,
+Lua 5.4.8, Argon2 20190702, from budyk-static-deps 1.0.1).
+
 ### Added
 
 - **A history for each core, disk, interface and filesystem, and the
@@ -2970,6 +2981,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.16]: https://github.com/click0/budyk/releases/tag/v0.8.16
 [0.8.15]: https://github.com/click0/budyk/releases/tag/v0.8.15
 [0.8.14]: https://github.com/click0/budyk/releases/tag/v0.8.14
 [0.8.13]: https://github.com/click0/budyk/releases/tag/v0.8.13
