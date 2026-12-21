@@ -35,6 +35,9 @@ constexpr const char* kSystemPrompt =
     "  swap.total, swap.used, swap.used_percent\n"
     "  load.avg_1m, load.avg_5m, load.avg_15m\n"
     "  disk.read_bytes_per_sec, disk.write_bytes_per_sec, disk.device_count\n"
+    "  disk.devices[\"<name>\"].busy_percent: a disk of the summary; nil where "
+    "the per-disk lists are not read, so: local d = disk.devices[\"sda\"] "
+    "return d and d.busy_percent > 90\n"
     "  net.rx_bytes_per_sec, net.tx_bytes_per_sec, net.interface_count\n"
     "  uptime_seconds\n";
 

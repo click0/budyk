@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`suggest-rules` suggests a rule for each disk.** Spec §3.7.1's
+  template for a disk's sustained busy stretches (marked "not
+  implemented") now reads the per-disk history 0.8.16 keeps, read-only.
+  - Each disk that did any I/O in the window gets `watch("disk_busy_<name>")`:
+    `disk.devices["<name>"].busy_percent` above 90 % for one L2 tick
+    longer than the longest stretch above 90 % in the window, 10 ticks
+    at least.
+  - A disk above 90 % at p95, or for over 6 hours at a stretch, gets a
+    comment saying so, not a rule; the 32 busiest disks get a rule and
+    the rest are counted in a comment.
+  - When there is no rule, the file says why: the history is off, a
+    ring cannot be read (also said on stderr, with why), or only L1's
+    `standard` ticks ran, which read no lists.
+  - `--ai` also sends each disk's distribution and its stretches above
+    90 %; the prompt names the field.
+
 ## [0.8.16] — 2026-12-21
 
 Each core, disk, interface and filesystem, and the top processes, now

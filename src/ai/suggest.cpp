@@ -222,6 +222,141 @@ std::string suggest_rule_net_tx_bytes_per_sec(const MetricBaseline& b) {
                                    /*min_floor_mb*/    5.0);
 }
 
+// ---------------------------------------------------------------------------
+// Per disk: busy_percent's sustained stretches (the per-disk history).
+// ---------------------------------------------------------------------------
+namespace {
+
+// A disk busier than this at some time gets a rule; one under it never
+// did any I/O worth a rule (an idle spare, a CD drive).
+constexpr double kDiskActivePercent = 1.0;
+// A disk above the threshold for longer than this at a stretch runs that
+// way (a backup target, a scrub): a rule past it is no rule.
+constexpr double kDiskLongestCapS = 6.0 * 3600.0;
+// A disk never above the threshold: as rules/examples.lua's sda_busy.
+constexpr int kDiskSustainTicks = 10;
+
+// The name as a Lua string literal: a disk's name is the kernel's (dm-0,
+// cciss!c0d0) and the history's bytes are anyone's.
+std::string lua_quote(const std::string& s) {
+    std::string out = "\"";
+    for (const char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += ch;
+        } else if (c < 0x20 || c == 0x7f) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\%03u", static_cast<unsigned>(c));
+            out += buf;
+        } else {
+            out += ch;
+        }
+    }
+    return out + "\"";
+}
+
+// The name in a `--` comment: a line break there ended the comment, and
+// what followed it was code.
+std::string comment_safe(const std::string& s) {
+    std::string out = s;
+    for (char& ch : out) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7f) ch = '?';
+    }
+    return out;
+}
+
+std::string fmt_duration(double s) {
+    char buf[32];
+    if (s >= 3600.0)      std::snprintf(buf, sizeof(buf), "%.1f h", s / 3600.0);
+    else if (s >= 600.0)  std::snprintf(buf, sizeof(buf), "%.0f min", s / 60.0);
+    else                  std::snprintf(buf, sizeof(buf), "%.0f s", s);
+    return buf;
+}
+
+} // namespace
+
+std::string suggest_rule_disk_busy(const DiskBusy& d, double l2_s) {
+    if (d.busy.n == 0 || d.busy.max < kDiskActivePercent) return {};
+    if (l2_s <= 0.0) l2_s = 30.0;
+    const std::string shown = "disk \"" + comment_safe(d.name) + "\"";
+    const std::string rule  = "disk_busy_" + d.name;
+    const std::string limit = fmt_num(kDiskBusyThreshold, 0);
+
+    std::ostringstream rat;
+    rat << "Tier A: " << shown << " busy_percent p99=" << fmt_num(d.busy.p99)
+        << "%, max=" << fmt_num(d.busy.max) << "% over " << d.busy.n << " ticks";
+    if (d.busy.p95 > kDiskBusyThreshold) {
+        return fmt_no_rule(("disk_busy_" + comment_safe(d.name)).c_str(),
+                           "p95 is " + fmt_num(d.busy.p95) + "%, above " + limit +
+                           "%: the disk runs that busy (" + rat.str() + ")");
+    }
+    if (d.longest_above_s > kDiskLongestCapS) {
+        return fmt_no_rule(("disk_busy_" + comment_safe(d.name)).c_str(),
+                           "above " + limit + "% for " + fmt_duration(d.longest_above_s) +
+                           " at a stretch: the disk runs that busy (" + rat.str() + ")");
+    }
+    // Spec §3.7.1: the observed duration as for_ticks. Longer than the
+    // longest stretch the history has, in L2 ticks: at L3 (1 s) the same
+    // count comes sooner.
+    int ticks = kDiskSustainTicks;
+    if (d.stretches > 0) {
+        rat << "; above " << limit << "% " << d.stretches
+            << (d.stretches == 1 ? " time" : " times") << ", the longest "
+            << fmt_duration(d.longest_above_s);
+        const double over = std::floor(d.longest_above_s / l2_s) + 1.0;
+        if (over > ticks) ticks = static_cast<int>(over);
+    } else {
+        rat << "; never above " << limit << "%";
+    }
+    std::ostringstream os;
+    os << "-- " << rat.str() << ".\n"
+       << "-- for_ticks " << ticks << ": " << fmt_duration(ticks * l2_s)
+       << " at L2; the per-disk lists are read at L2 and L3, L1's standard set skips the rule.\n"
+       << "watch(" << lua_quote(rule) << ", {\n"
+       << "  when      = function()\n"
+       << "    local d = disk.devices[" << lua_quote(d.name) << "]\n"
+       << "    return d and d.busy_percent > " << limit << "\n"
+       << "  end,\n"
+       << "  for_ticks = " << ticks << ",\n"
+       << "  severity  = \"warning\",\n"
+       << "  action    = alert,\n"
+       << "})\n\n";
+    return os.str();
+}
+
+std::string suggest_rules_for_disks(const std::vector<DiskBusy>& disks, size_t ticks,
+                                    double l2_s) {
+    if (disks.empty()) return {};
+    // The busiest first, then by name.
+    std::vector<const DiskBusy*> order;
+    order.reserve(disks.size());
+    for (const auto& d : disks) order.push_back(&d);
+    std::stable_sort(order.begin(), order.end(), [](const DiskBusy* a, const DiskBusy* b) {
+        if (a->busy.p99 != b->busy.p99) return a->busy.p99 > b->busy.p99;
+        return a->busy.max > b->busy.max;
+    });
+    std::ostringstream os;
+    os << "-- Per disk: " << disks.size() << (disks.size() == 1 ? " disk" : " disks")
+       << " in " << ticks << " ticks of the per-disk history.\n\n";
+    size_t written = 0, left = 0;
+    for (const DiskBusy* d : order) {
+        if (written == kMaxDiskRules) {
+            if (d->busy.n > 0 && d->busy.max >= kDiskActivePercent) ++left;
+            continue;
+        }
+        const std::string r = suggest_rule_disk_busy(*d, l2_s);
+        if (!r.empty()) ++written;
+        os << r;
+    }
+    if (left > 0) {
+        os << "-- " << left << " more " << (left == 1 ? "disk" : "disks")
+           << " left out: the " << kMaxDiskRules << " busiest have a rule.\n\n";
+    }
+    return os.str();
+}
+
 std::string suggest_rules_for_samples(const Sample* s, size_t n, const double* w) {
     std::ostringstream os;
     os << "-- AI-suggested rules (Tier A, local heuristics). Review before using.\n"

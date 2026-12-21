@@ -6,6 +6,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
 
 using namespace budyk;
 
@@ -190,6 +193,86 @@ int main() {
         assert(near(w[0], 300.0) && near(w[1], 30.0) && near(w[2], 30.0));
         assert(near(w[3], 300.0) && near(w[4], 0.001));
         assert(sample_weights(nullptr, 3, 300 * sec).empty());
+    }
+
+    // 12. compute_disk_busy(): each disk's busy_percent over the per-disk
+    //     history, by name; a stretch above the threshold is the time its
+    //     ticks stand for, ended by a tick under it, a tick without the
+    //     disk, or a gap of more than half an interval again.
+    {
+        const uint64_t sec = 1000000000ULL;
+        auto tick = [&](uint64_t at_s, Level lv) {
+            DetailTick t;
+            t.timestamp_nanos = at_s * sec;
+            t.level = lv;
+            return t;
+        };
+        auto disk = [](DetailTick* t, const char* name, double busy) {
+            budyk_disk_dev_c d{};
+            std::snprintf(d.name, sizeof(d.name), "%s", name);
+            d.busy_percent = busy;
+            t->disks.push_back(d);
+        };
+        std::vector<DetailTick> ticks;
+        // L2 ticks 30 s apart; sda above 90 % in ticks 1-3 (90 s, one
+        // of them 10 s late: still next to the one before) and 5.
+        const uint64_t at[] = {0, 30, 60, 100, 130, 160, 190};
+        const double sda[]  = {10, 95, 95, 95, 10, 95, 10};
+        for (int i = 0; i < 7; ++i) {
+            ticks.push_back(tick(at[i], Level::L2));
+            disk(&ticks.back(), "sda", sda[i]);
+        }
+        // sdb above 90 % in ticks 0 and 2, not in tick 1: two stretches.
+        disk(&ticks[0], "sdb", 99);
+        disk(&ticks[2], "sdb", 99);
+        // A gap of 790 s, then sda above 90 % again: a new stretch.
+        ticks.push_back(tick(980, Level::L2));
+        disk(&ticks.back(), "sda", 97);
+        // L1 ticks 300 s apart, both above 90 %: one stretch of 600 s.
+        ticks.push_back(tick(2000, Level::L1));
+        disk(&ticks.back(), "sdc", 92);
+        ticks.push_back(tick(2300, Level::L1));
+        disk(&ticks.back(), "sdc", 93);
+        disk(&ticks.back(), "sdc", 1);    // twice in one tick: the first counts
+        // A name that fills its 32 bytes, no NUL.
+        ticks.push_back(tick(2330, Level::L2));
+        budyk_disk_dev_c full{};
+        std::memset(full.name, 'x', sizeof(full.name));
+        full.busy_percent = 50;
+        ticks.back().disks.push_back(full);
+
+        const std::vector<DiskBusy> got = compute_disk_busy(ticks, 90.0, 30 * sec, 300 * sec);
+        assert(got.size() == 4);
+        assert(got[0].name == "sda" && got[1].name == "sdb" && got[2].name == "sdc");
+        assert(got[3].name == std::string(32, 'x'));
+        const DiskBusy& a = got[0];
+        assert(a.busy.n == 8 && a.stretches == 3 && near(a.longest_above_s, 90.0));
+        assert(near(a.busy.max, 97.0) && near(a.busy.min, 10.0));
+        assert(near(a.busy.mean, 507.0 / 8));   // each tick 30 s, the late one too
+        const DiskBusy& b = got[1];
+        assert(b.busy.n == 2 && b.stretches == 2 && near(b.longest_above_s, 30.0));
+        const DiskBusy& c = got[2];
+        assert(c.busy.n == 2 && c.stretches == 1 && near(c.longest_above_s, 600.0));
+        assert(near(c.busy.mean, 92.5));
+        assert(got[3].stretches == 0 && near(got[3].longest_above_s, 0.0));
+        // The weights: a tick after a gap stands for its own interval,
+        // 30 s, not the 1000 s since the one before it.
+        std::vector<DetailTick> two;
+        two.push_back(tick(0, Level::L2));
+        disk(&two.back(), "sda", 0);
+        two.push_back(tick(1000, Level::L2));
+        disk(&two.back(), "sda", 100);
+        assert(near(compute_disk_busy(two, 90.0, 30 * sec, 300 * sec)[0].busy.mean, 50.0));
+        assert(compute_disk_busy({}, 90.0, 30 * sec, 300 * sec).empty());
+        // A value that is no number is no reading, and ends a stretch.
+        std::vector<DetailTick> odd;
+        const double vals[] = {95, NAN, 95, INFINITY, 95};
+        for (int i = 0; i < 5; ++i) {
+            odd.push_back(tick(30 * static_cast<uint64_t>(i), Level::L2));
+            disk(&odd.back(), "sda", vals[i]);
+        }
+        const DiskBusy o = compute_disk_busy(odd, 90.0, 30 * sec, 300 * sec)[0];
+        assert(o.busy.n == 3 && o.stretches == 3 && near(o.busy.max, 95.0));
     }
 
     std::printf("test_baseline: PASS\n");

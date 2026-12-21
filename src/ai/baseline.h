@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 #include "core/sample.h"
+#include "storage/detail_codec.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace budyk {
@@ -51,5 +53,26 @@ MetricBaseline compute_disk_read_bytes_per_sec_stats (const Sample* s, size_t n,
 MetricBaseline compute_disk_write_bytes_per_sec_stats(const Sample* s, size_t n, const double* weights = nullptr);
 MetricBaseline compute_net_rx_bytes_per_sec_stats    (const Sample* s, size_t n, const double* weights = nullptr);
 MetricBaseline compute_net_tx_bytes_per_sec_stats    (const Sample* s, size_t n, const double* weights = nullptr);
+
+/// One disk's `busy_percent` over the per-disk history (spec §3.7.1:
+/// sustained episodes above a threshold), for suggest-rules.
+struct DiskBusy {
+    std::string    name;                ///< sda, nvme0n1, ada0
+    MetricBaseline busy{};              ///< each tick weighed by the time it stands for
+    double         longest_above_s = 0; ///< the longest stretch above the threshold, seconds
+    size_t         stretches       = 0; ///< the stretches above it
+};
+
+/// Each disk's `busy_percent` in `ticks` (the per-disk history,
+/// DetailStore::query_all(): oldest first), by name. A tick stands for
+/// the time since the one before it, at most its own level's interval
+/// (`l2_ns` for an L2 tick, `l1_ns` for an L1 one, the first tick that
+/// interval); a gap of more than half as long again (the daemon down, a
+/// stretch at L1's `standard` set, which reads no lists) or a tick
+/// without the disk ends a stretch above `threshold`, and a stretch is
+/// the time its ticks stand for. A percentage that is not finite (a
+/// ring is data) is no reading.
+std::vector<DiskBusy> compute_disk_busy(const std::vector<DetailTick>& ticks, double threshold,
+                                        uint64_t l2_ns, uint64_t l1_ns);
 
 } // namespace budyk
