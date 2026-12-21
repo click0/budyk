@@ -287,7 +287,7 @@ int main() {
         RingCheck c = check(p, false);
         assert(c.header_rc == -8 && c.errors());
 
-        make_ring(d + "/odd.ring", 0x42, 4, Level::L3, 1000, 1);
+        make_ring(d + "/odd.ring", 0x41, 4, Level::L3, 1000, 1);   // 0x42, 0x43: detail rings
         c = check(d + "/odd.ring", false);
         assert(c.unknown_tier && c.errors());
 

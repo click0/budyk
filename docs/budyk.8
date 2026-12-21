@@ -148,6 +148,33 @@ overwritten. The history API marks such records
 and, for the whole-history view, shows each stretch once, at the finest
 level still on disk.
 .PP
+The per-entity detail (each core, disk, interface and filesystem, and
+the top processes) has two rings of its own:
+.I tier2\-detail.ring
+at the L2 cadence and
+.I tier3\-detail.ring
+at the L1 cadence
+.RB ( storage.tier2_detail_max_mb ,
+100, and
+.BR storage.tier3_detail_max_mb ,
+50; 0 leaves a ring out). An L2 or L1 tick stores the lists its metric
+set reads (L1's default
+.B standard
+reads none, so an idle host writes no detail); the ticks of L3 and the
+custom levels are folded into one per interval, as above: per entity
+the mean of its rates and percentages, the fullest a filesystem was,
+and the top processes by mean CPU and by largest RSS.
+.B GET /api/detail
+serves them
+.RB ( kind ,
+.BR name ,
+.BR since ,
+.BR until ,
+.BR level ,
+.BR limit );
+the dashboard's history charts one device from them, and a click on
+the chart lists the top processes at that time.
+.PP
 Each level reads its own set of metrics,
 \fBcollection.\fIlevel\fB.metrics\fR:
 .B minimal
@@ -214,6 +241,20 @@ Ring-buffer data directory
 the .deb and the .rpm use
 .IR /var/lib/budyk ).
 Its parent must exist; the directory itself is made on the first start.
+.TP
+.IR /var/db/budyk/tier1.ring ", " tier2.ring ", " tier3.ring ", " level\- name .ring
+The levels' samples (see DESCRIPTION), each of the size
+.BR storage.tier N _max_mb
+or the level's
+.B storage_mb
+gives when it is made; a ring of another size stops the start.
+.TP
+.IR /var/db/budyk/tier2\-detail.ring ", " tier3\-detail.ring
+The per-entity history: each core, disk, interface, filesystem and the
+top processes at the L2 and the L1 cadence
+.RB ( storage.tier2_detail_max_mb ,
+.BR storage.tier3_detail_max_mb ;
+0 leaves the ring out, and the file is left alone).
 .TP
 .I /var/db/budyk/budyk.lock
 Held (flock) by the running daemon, with its pid inside, so a second

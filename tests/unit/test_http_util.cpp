@@ -63,6 +63,18 @@ int main() {
         assert(query_str("levels=all", "level").empty());
     }
 
+    // 4b. url_decode: a mount point, a space either way, a % that is no
+    //     escape, a NUL and a high byte as they came.
+    {
+        assert(url_decode("%2Fvar%2Flib") == "/var/lib");
+        assert(url_decode("/mnt/my+disk") == "/mnt/my disk");
+        assert(url_decode("a%20b") == "a b");
+        assert(url_decode("100%") == "100%" && url_decode("%4") == "%4" && url_decode("%zz") == "%zz");
+        assert(url_decode("%e2%82%ac") == "\xe2\x82\xac");
+        assert(url_decode("x%00y") == std::string("x\0y", 3));
+        assert(url_decode("").empty());
+    }
+
     // 5. ascii_ieq / ascii_icontains: header names and token lists.
     {
         assert(ascii_ieq("Content-Length", "content-length"));

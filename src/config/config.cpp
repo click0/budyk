@@ -330,6 +330,7 @@ const KeySpec kCollectionKeys[] = {{"mode"}, {"l1", kL1Keys}, {"l2", kL2Keys},
                                    {"l3", kL3Keys}, {"levels", kLevelKeys, true},
                                    {"hot_buffer", kHotBufferKeys}, {"host_root"}, {nullptr}};
 const KeySpec kStorageKeys[]    = {{"tier1_max_mb"}, {"tier2_max_mb"}, {"tier3_max_mb"},
+                                   {"tier2_detail_max_mb"}, {"tier3_detail_max_mb"},
                                    {nullptr}};
 const KeySpec kGateKeys[]       = {{"enabled"}, {"allow"}, {nullptr}};
 const KeySpec kLimitKeys[]      = {{"instructions"}, {"memory_mb"}, {nullptr}};
@@ -577,6 +578,8 @@ void clamp_numbers(Config* c) {
     clamp_int(&c->tier1_max_mb, 1, 100000, d.tier1_max_mb, "storage.tier1_max_mb");
     clamp_int(&c->tier2_max_mb, 1, 100000, d.tier2_max_mb, "storage.tier2_max_mb");
     clamp_int(&c->tier3_max_mb, 1, 100000, d.tier3_max_mb, "storage.tier3_max_mb");
+    clamp_int(&c->tier2_detail_max_mb, 0, 100000, d.tier2_detail_max_mb, "storage.tier2_detail_max_mb");
+    clamp_int(&c->tier3_detail_max_mb, 0, 100000, d.tier3_detail_max_mb, "storage.tier3_detail_max_mb");
     clamp_int(&c->rules_instruction_limit, 10000, 1000000000, d.rules_instruction_limit, "rules.limits.instructions");
     clamp_int(&c->rules_memory_mb,         1,     1024,       d.rules_memory_mb,         "rules.limits.memory_mb");
     clamp_int(&c->auth_max_login_failures, 1, 1000,  d.auth_max_login_failures, "web.auth.max_login_failures");
@@ -689,6 +692,10 @@ int parse_document(yaml_parser_t* parser, Config* out, std::string* error) {
         apply_int(&doc, storage, "tier1_max_mb", &out->tier1_max_mb, "storage.tier1_max_mb");
         apply_int(&doc, storage, "tier2_max_mb", &out->tier2_max_mb, "storage.tier2_max_mb");
         apply_int(&doc, storage, "tier3_max_mb", &out->tier3_max_mb, "storage.tier3_max_mb");
+        apply_int(&doc, storage, "tier2_detail_max_mb", &out->tier2_detail_max_mb,
+                  "storage.tier2_detail_max_mb");
+        apply_int(&doc, storage, "tier3_detail_max_mb", &out->tier3_detail_max_mb,
+                  "storage.tier3_detail_max_mb");
     }
 
     if (auto* rules = yaml_find_key(&doc, root, "rules")) {

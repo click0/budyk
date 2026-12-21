@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // budyk fsck [--repair] [--config FILE] [DATA_DIR]
 //
-// Checks every ring file in the data directory (tier1..3.ring and the
-// level-<name>.ring files): the header, then each record write_idx
+// Checks every ring file in the data directory (tier1..3.ring, the
+// detail rings and the level-<name>.ring files): the header, then each record write_idx
 // counts (CRC, level, time order). --repair counts in the records that
 // were written past write_idx but never indexed, the one thing a crash
 // leaves that can be put right; it takes the data_dir lock, so the
@@ -15,6 +15,8 @@
 #include "config/config.h"
 #include "core/clock.h"
 #include "storage/codec.h"
+#include "storage/detail_codec.h"
+#include "storage/detail_store.h"
 #include "storage/ring_check.h"
 #include "storage/tier_manager.h"
 #include "util/dir_lock.h"
@@ -53,20 +55,26 @@ const char* ring_level(uint8_t tier) {
         case 1: return "L3";
         case 2: return "L2";
         case 3: return "L1";
+        case kDetailRingTier | 2: return "L2 detail";
+        case kDetailRingTier | 3: return "L1 detail";
         default: return "custom level";
     }
 }
 
-// tier1..3.ring, then the level-*.ring files in name order. A directory
+// tier1..3.ring, the detail rings that are there, then the level-*.ring
+// files in name order. A directory
 // that cannot be listed sets *err (errno): it was passed over without a
 // word, and every ring was "missing" with exit 0 (clean).
 std::vector<std::string> ring_files(const char* dir, int* err) {
     std::vector<std::string> names = {"tier1.ring", "tier2.ring", "tier3.ring"};
     std::vector<std::string> custom;
+    bool detail2 = false, detail3 = false;
     *err = 0;
     if (DIR* d = ::opendir(dir)) {
         while (const dirent* e = ::readdir(d)) {
             const std::string n = e->d_name;
+            if (n == DetailStore::kL2Ring) detail2 = true;
+            if (n == DetailStore::kL1Ring) detail3 = true;
             if (n.size() > 11 && n.compare(0, 6, "level-") == 0 &&
                 n.compare(n.size() - 5, 5, ".ring") == 0) {
                 custom.push_back(n);
@@ -77,6 +85,8 @@ std::vector<std::string> ring_files(const char* dir, int* err) {
         *err = errno;
     }
     std::sort(custom.begin(), custom.end());
+    if (detail2) names.emplace_back(DetailStore::kL2Ring);
+    if (detail3) names.emplace_back(DetailStore::kL1Ring);
     names.insert(names.end(), custom.begin(), custom.end());
     return names;
 }
@@ -116,15 +126,18 @@ bool report(const std::string& name, const RingCheck& c, bool repair, const char
                     name.c_str(), h.tier);
         return true;
     }
-    if (c.older_format) {
+    if (c.older_format && !is_detail_ring(h.tier)) {
         std::printf("%s: %u-byte records, from an older budyk (this one writes %zu): "
                     "budyk serve converts it on start; not checked\n",
                     name.c_str(), h.record_size, record_size_for_sample());
         return false;
     }
-    if (c.newer_format) {
-        std::printf("%s: %u-byte records, from a newer budyk (this one writes %zu): "
-                    "not checked\n", name.c_str(), h.record_size, record_size_for_sample());
+    if (c.older_format || c.newer_format) {
+        std::printf("%s: %u-byte records, from %s budyk (this one writes %zu): "
+                    "not checked%s\n", name.c_str(), h.record_size,
+                    c.older_format ? "an older" : "a newer", record_size_for_ring(h.tier),
+                    is_detail_ring(h.tier) ? "; budyk serve refuses it: move it aside and it "
+                                             "starts a new one" : "");
         return true;
     }
     if (c.open_rc != 0) {
@@ -300,7 +313,14 @@ int cmd_fsck(int argc, char* argv[]) {
         if (c.header_rc == 0) {
             uint8_t  tier = 0;
             uint64_t cap  = 0;
-            if (name == "tier1.ring" || name == "tier2.ring" || name == "tier3.ring") {
+            bool off = false;   // a detail ring the config leaves out
+            if (name == DetailStore::kL2Ring || name == DetailStore::kL1Ring) {
+                const bool l2 = name == DetailStore::kL2Ring;
+                tier = static_cast<uint8_t>(kDetailRingTier | (l2 ? 2 : 3));
+                const int mb = l2 ? cfg.tier2_detail_max_mb : cfg.tier3_detail_max_mb;
+                if (have_cfg) cap = DetailStore::capacity_for_mb(mb);
+                off = have_cfg && mb == 0;
+            } else if (name == "tier1.ring" || name == "tier2.ring" || name == "tier3.ring") {
                 tier = static_cast<uint8_t>(name[4] - '0');
                 const int mb = tier == 1 ? cfg.tier1_max_mb : tier == 2 ? cfg.tier2_max_mb
                                                             : cfg.tier3_max_mb;
@@ -325,6 +345,10 @@ int cmd_fsck(int argc, char* argv[]) {
                             static_cast<unsigned long long>(c.header.capacity),
                             static_cast<unsigned long long>(cap));
                 ++left;
+            } else if (off) {
+                std::printf("%s: note: storage.%s is 0: budyk serve leaves it alone\n",
+                            name.c_str(), name == DetailStore::kL2Ring ? "tier2_detail_max_mb"
+                                                                       : "tier3_detail_max_mb");
             }
         }
     }

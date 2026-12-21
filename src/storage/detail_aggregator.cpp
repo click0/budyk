@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#include "storage/detail_aggregator.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace budyk {
+
+namespace {
+
+// Byte rates are whole: the mean rounded, as TierAggregator rounds them.
+uint64_t whole(double v) {
+    if (!(v > 0)) return 0;                              // 0, below, NaN
+    const double r = v + 0.5;
+    if (r >= 18446744073709551616.0) return UINT64_MAX;  // 2^64
+    return static_cast<uint64_t>(r);
+}
+
+// A process's key: its pid and name (a pid reused within the window by
+// another program is another process).
+std::string proc_key(const budyk_process_c& p) {
+    return std::to_string(p.pid) + '/' + p.name;
+}
+
+} // namespace
+
+DetailAggregator::DetailAggregator(Level out_level) : out_level_(out_level) {}
+
+size_t DetailAggregator::size() const { return n_; }
+
+uint64_t DetailAggregator::first_timestamp() const { return first_ts_; }
+
+void DetailAggregator::reset() {
+    n_ = 0;
+    first_ts_ = last_ts_ = 0;
+    proc_ticks_ = 0;
+    cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear();
+    core_at_.clear(); disk_at_.clear(); iface_at_.clear(); mount_at_.clear(); proc_at_.clear();
+}
+
+void DetailAggregator::add(const DetailTick& t) {
+    if (t.empty()) return;
+    if (n_ == 0) first_ts_ = t.timestamp_nanos;
+    last_ts_ = t.timestamp_nanos;
+    ++n_;
+
+    for (const auto& c : t.cores) {
+        auto it = core_at_.find(c.id);
+        if (it == core_at_.end()) {
+            it = core_at_.emplace(c.id, cores_.size()).first;
+            cores_.emplace_back();
+        }
+        CoreAcc& a = cores_[it->second];
+        a.last = c;
+        const double v[7] = {c.total_percent, c.user_percent, c.system_percent, c.iowait_percent,
+                             c.irq_percent, c.steal_percent, c.idle_percent};
+        for (int k = 0; k < 7; ++k) a.sum[k] += v[k];
+        ++a.n;
+    }
+    for (const auto& x : t.disks) {
+        auto it = disk_at_.find(x.name);
+        if (it == disk_at_.end()) {
+            it = disk_at_.emplace(x.name, disks_.size()).first;
+            disks_.emplace_back();
+        }
+        DiskAcc& a = disks_[it->second];
+        a.last = x;
+        const double v[5] = {static_cast<double>(x.read_bytes_per_sec),
+                             static_cast<double>(x.write_bytes_per_sec),
+                             x.reads_per_sec, x.writes_per_sec, x.busy_percent};
+        for (int k = 0; k < 5; ++k) a.sum[k] += v[k];
+        ++a.n;
+    }
+    for (const auto& x : t.ifaces) {
+        auto it = iface_at_.find(x.name);
+        if (it == iface_at_.end()) {
+            it = iface_at_.emplace(x.name, ifaces_.size()).first;
+            ifaces_.emplace_back();
+        }
+        IfaceAcc& a = ifaces_[it->second];
+        a.last = x;
+        const double v[7] = {static_cast<double>(x.rx_bytes_per_sec),
+                             static_cast<double>(x.tx_bytes_per_sec),
+                             x.rx_packets_per_sec, x.tx_packets_per_sec,
+                             x.rx_errors_per_sec, x.tx_errors_per_sec, x.rx_drops_per_sec};
+        for (int k = 0; k < 7; ++k) a.sum[k] += v[k];
+        ++a.n;
+    }
+    for (const auto& m : t.mounts) {
+        auto it = mount_at_.find(m.mount);
+        if (it == mount_at_.end()) {
+            mount_at_.emplace(m.mount, mounts_.size());
+            mounts_.push_back(MountAcc{m});
+            continue;
+        }
+        budyk_mount_c& a = mounts_[it->second].m;
+        // The fullest the filesystem was; its size, type and device as
+        // the window ends.
+        const uint64_t used = std::max(a.used_bytes, m.used_bytes);
+        const uint64_t avail = std::min(a.avail_bytes, m.avail_bytes);
+        const double   pct = std::max(a.used_percent, m.used_percent);
+        const uint64_t iused = std::max(a.inodes_used, m.inodes_used);
+        const double   ipct = std::max(a.inodes_used_percent, m.inodes_used_percent);
+        a = m;
+        a.used_bytes = used;
+        a.avail_bytes = avail;
+        a.used_percent = pct;
+        a.inodes_used = iused;
+        a.inodes_used_percent = ipct;
+    }
+    if (!t.procs.empty()) ++proc_ticks_;
+    for (const auto& p : t.procs) {
+        const std::string key = proc_key(p);
+        auto it = proc_at_.find(key);
+        if (it == proc_at_.end()) {
+            if (procs_.size() >= kMaxProcesses) continue;
+            it = proc_at_.emplace(key, procs_.size()).first;
+            procs_.emplace_back();
+        }
+        ProcAcc& a = procs_[it->second];
+        a.last = p;
+        a.cpu_sum += p.cpu_percent;
+        a.rss_max = std::max(a.rss_max, p.rss_bytes);
+        a.threads_max = std::max(a.threads_max, p.threads);
+    }
+}
+
+bool DetailAggregator::fold(DetailTick* out) {
+    if (n_ == 0) { reset(); return false; }
+    *out = DetailTick{};
+    out->timestamp_nanos = last_ts_;
+    out->level  = out_level_;
+    out->folded = true;
+
+    for (const auto& a : cores_) {
+        budyk_core_c c = a.last;
+        const double n = a.n;
+        c.total_percent  = a.sum[0] / n; c.user_percent  = a.sum[1] / n;
+        c.system_percent = a.sum[2] / n; c.iowait_percent = a.sum[3] / n;
+        c.irq_percent    = a.sum[4] / n; c.steal_percent = a.sum[5] / n;
+        c.idle_percent   = a.sum[6] / n;
+        out->cores.push_back(c);
+    }
+    std::sort(out->cores.begin(), out->cores.end(),
+              [](const budyk_core_c& x, const budyk_core_c& y) { return x.id < y.id; });
+    for (const auto& a : disks_) {
+        budyk_disk_dev_c x = a.last;
+        const double n = a.n;
+        x.read_bytes_per_sec  = whole(a.sum[0] / n);
+        x.write_bytes_per_sec = whole(a.sum[1] / n);
+        x.reads_per_sec  = a.sum[2] / n;
+        x.writes_per_sec = a.sum[3] / n;
+        x.busy_percent   = a.sum[4] / n;
+        out->disks.push_back(x);
+    }
+    for (const auto& a : ifaces_) {
+        budyk_iface_c x = a.last;
+        const double n = a.n;
+        x.rx_bytes_per_sec   = whole(a.sum[0] / n);
+        x.tx_bytes_per_sec   = whole(a.sum[1] / n);
+        x.rx_packets_per_sec = a.sum[2] / n;
+        x.tx_packets_per_sec = a.sum[3] / n;
+        x.rx_errors_per_sec  = a.sum[4] / n;
+        x.tx_errors_per_sec  = a.sum[5] / n;
+        x.rx_drops_per_sec   = a.sum[6] / n;
+        out->ifaces.push_back(x);
+    }
+    for (const auto& a : mounts_) out->mounts.push_back(a.m);
+
+    // The top by the window's mean CPU and by RSS, as the live list.
+    std::vector<budyk_process_c> all;
+    all.reserve(procs_.size());
+    for (const auto& a : procs_) {
+        budyk_process_c p = a.last;
+        p.cpu_percent = proc_ticks_ > 0 ? a.cpu_sum / proc_ticks_ : 0.0;
+        p.rss_bytes   = a.rss_max;
+        p.threads     = a.threads_max;
+        all.push_back(p);
+    }
+    std::vector<size_t> by_cpu, by_rss;
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i].cpu_percent > 0.0) by_cpu.push_back(i);
+        by_rss.push_back(i);
+    }
+    auto cpu_first = [&](size_t a, size_t b) {
+        if (all[a].cpu_percent != all[b].cpu_percent) return all[a].cpu_percent > all[b].cpu_percent;
+        return all[a].pid < all[b].pid;
+    };
+    auto rss_first = [&](size_t a, size_t b) {
+        if (all[a].rss_bytes != all[b].rss_bytes) return all[a].rss_bytes > all[b].rss_bytes;
+        return all[a].pid < all[b].pid;
+    };
+    const size_t kTop = BUDYK_TOP_EACH;
+    if (by_cpu.size() > kTop) {
+        std::partial_sort(by_cpu.begin(), by_cpu.begin() + kTop, by_cpu.end(), cpu_first);
+        by_cpu.resize(kTop);
+    } else {
+        std::sort(by_cpu.begin(), by_cpu.end(), cpu_first);
+    }
+    if (by_rss.size() > kTop) {
+        std::partial_sort(by_rss.begin(), by_rss.begin() + kTop, by_rss.end(), rss_first);
+        by_rss.resize(kTop);
+    } else {
+        std::sort(by_rss.begin(), by_rss.end(), rss_first);
+    }
+    for (size_t i : by_cpu) out->procs.push_back(all[i]);
+    for (size_t i : by_rss) {
+        if (std::find(by_cpu.begin(), by_cpu.end(), i) == by_cpu.end()) out->procs.push_back(all[i]);
+    }
+
+    reset();
+    return true;
+}
+
+} // namespace budyk

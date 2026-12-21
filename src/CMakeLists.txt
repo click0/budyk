@@ -87,6 +87,9 @@ add_library(budyk_storage STATIC
     storage/tier_aggregator.cpp
     storage/ring_check.cpp
     storage/codec.cpp
+    storage/detail_codec.cpp
+    storage/detail_aggregator.cpp
+    storage/detail_store.cpp
 )
 target_link_libraries(budyk_storage PRIVATE budyk_core)
 

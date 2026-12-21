@@ -3,6 +3,7 @@
 
 #include "core/clock.h"
 #include "core/metric_set.h"
+#include "storage/detail_store.h"
 #include "web/auth.h"
 #include "web/http_util.h"
 #include "web/json.h"
@@ -213,6 +214,124 @@ std::string cookie_attrs(const HttpRequest& req) {
     std::string a = "; HttpOnly; Path=" + cookie_path(req) + "; SameSite=Strict";
     if (via_https(req)) a += "; Secure";
     return a;
+}
+
+// GET /api/detail: the per-entity history (DetailStore).
+//   kind   cores, disks, interfaces, filesystems, processes (or the rules'
+//          names: cpu.cores, disk.devices, net.interfaces, fs.mounts,
+//          proc.top), comma-separated; all when absent
+//   name   one entity: a core's number, a disk's or interface's name, a
+//          mount point, a process's name (percent-encoded)
+//   since, until  ns, as /api/range (until 0: now)
+//   level  all (default: both rings, as /api/range?level=all), L2, L1
+//   limit  ticks, spread over the window, the newest in (default 300,
+//          at most 2000), fewer when the ticks are wide: some kMaxRows
+//          rows in all
+constexpr uint64_t kDetailDefaultTicks = 300;
+constexpr uint64_t kDetailMaxTicks     = 2000;
+constexpr size_t   kDetailMaxRows      = 10000;
+
+HttpResponse detail_response(const std::string& query, const DetailStore* ds,
+                             const Scheduler& sched) {
+    auto bad = [](int status, const std::string& why) {
+        return HttpResponse{status, "application/json",
+                            "{\"error\":\"" + json_escape(why) + "\"}\n"};
+    };
+    if (ds == nullptr) return bad(404, "no detail history in this budyk");
+
+    uint32_t kinds = 0;
+    const std::string kind = url_decode(query_str(query, "kind"));
+    static const struct { const char* key; uint32_t bit; } kKinds[] = {
+        {"cores", kDetailCores}, {"disks", kDetailDisks}, {"interfaces", kDetailInterfaces},
+        {"filesystems", kDetailMounts}, {"processes", kDetailProcesses},
+    };
+    size_t p = 0;
+    while (p < kind.size()) {
+        size_t comma = kind.find(',', p);
+        if (comma == std::string::npos) comma = kind.size();
+        const std::string k = kind.substr(p, comma - p);
+        p = comma + 1;
+        if (k.empty()) continue;
+        uint32_t bit = 0;
+        for (const auto& e : kKinds) {
+            if (k == e.key || k == metric_detail_name(e.bit)) bit = e.bit;
+        }
+        if (bit == 0) {
+            return bad(400, "unknown kind '" + k + "' (cores, disks, interfaces, filesystems, processes)");
+        }
+        kinds |= bit;
+    }
+    if (kinds == 0) kinds = kDetailAll;
+    const std::string name = url_decode(query_str(query, "name"));
+    const uint64_t since = query_u64(query, "since", 0);
+    const uint64_t until = query_u64(query, "until", 0);
+    uint64_t limit = query_u64(query, "limit", kDetailDefaultTicks);
+    if (limit == 0 || limit > kDetailMaxTicks) limit = kDetailMaxTicks;
+
+    const std::string level_name = query_str(query, "level");
+    bool all = level_name.empty() || level_name == "all";
+    Level lv = Level::L1;
+    if (!all) {
+        if (!sched.level_by_name(level_name, &lv)) return bad(404, "unknown level");
+        if (lv != Level::L2 && lv != Level::L1) {
+            return bad(400, "the detail history is kept at L2 and L1 (a finer level's ticks are folded in)");
+        }
+        if (!ds->has(lv)) {
+            return bad(404, std::string("no detail ring for ") + sched.level_name(lv) +
+                            " (storage.tier" + (lv == Level::L2 ? "2" : "3") + "_detail_max_mb is 0)");
+        }
+    }
+    auto run = [&](size_t n, std::vector<DetailTick>* out) {
+        return all ? ds->query_all(since, until, n, kinds, name, out)
+                   : ds->query(lv, since, until, n, kinds, name, out);
+    };
+
+    // The newest tick's rows say how many ticks fit in kDetailMaxRows.
+    std::vector<DetailTick> ticks;
+    if (run(1, &ticks) < 0) return bad(400, "bad detail query");
+    if (!ticks.empty()) {
+        const size_t rows = ticks.front().rows() > 0 ? ticks.front().rows() : 1;
+        const size_t fit  = kDetailMaxRows / rows > 0 ? kDetailMaxRows / rows : 1;
+        if (limit > fit) limit = fit;
+        if (limit > 1) {
+            ticks.clear();
+            run(static_cast<size_t>(limit), &ticks);
+        }
+    }
+    // Wider ticks than the newest: every other one dropped, the newest
+    // kept, until they fit.
+    auto total = [&ticks]() {
+        size_t n = 0;
+        for (const auto& t : ticks) n += t.rows();
+        return n;
+    };
+    while (ticks.size() > 1 && total() > 2 * kDetailMaxRows) {
+        std::vector<DetailTick> kept;
+        for (size_t i = ticks.size(); i-- > 0;) {
+            if ((ticks.size() - 1 - i) % 2 == 0) kept.push_back(std::move(ticks[i]));
+        }
+        ticks.assign(std::make_move_iterator(kept.rbegin()), std::make_move_iterator(kept.rend()));
+    }
+
+    std::string body = "{\"count\":" + std::to_string(ticks.size()) + ",\"ticks\":[";
+    for (size_t i = 0; i < ticks.size(); ++i) {
+        const DetailTick& t = ticks[i];
+        if (i > 0) body.push_back(',');
+        body += "{\"ts\":" + std::to_string(t.timestamp_nanos) +
+                ",\"level\":" + std::to_string(static_cast<unsigned>(t.level));
+        if (t.folded) body += ",\"folded\":true";
+        body.push_back(',');
+        DetailLists l;
+        l.cores  = t.cores.data();  l.ncores  = t.cores.size();
+        l.disks  = t.disks.data();  l.ndisks  = t.disks.size();
+        l.ifaces = t.ifaces.data(); l.nifaces = t.ifaces.size();
+        l.mounts = t.mounts.data(); l.nmounts = t.mounts.size();
+        l.procs  = t.procs.data();  l.nprocs  = t.procs.size();
+        append_detail_lists(&body, l);
+        body.push_back('}');
+    }
+    body += "]}\n";
+    return HttpResponse{200, "application/json", std::move(body)};
 }
 
 } // namespace
@@ -477,6 +596,15 @@ HttpHandler make_router(const RouterDeps& d) {
                 r.body         = budyk::samples_to_json(out.data(), out.size());
                 return r;
             }
+        }
+
+        // The per-entity history: see detail_response().
+        if (req.method == "GET" && req.path == "/api/detail") {
+            if (!authed(req)) {
+                return budyk::HttpResponse{
+                    401, "application/json", "{\"error\":\"unauthenticated\"}\n"};
+            }
+            return detail_response(req.query, d.ds, sched);
         }
 
         // The latest alerts the rules raised (RAM only): what a dashboard

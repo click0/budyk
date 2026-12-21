@@ -1,0 +1,834 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The per-entity history: the detail rings' record codec, the folds of
+// finer ticks' lists, DetailStore's writes, queries and recovery, and
+// fsck's check of a detail ring.
+
+#include "core/endian.h"
+#include "core/metric_set.h"
+#include "core/sample.h"
+#include "core/sample_c.h"
+#include "storage/codec.h"
+#include "storage/detail_aggregator.h"
+#include "storage/detail_codec.h"
+#include "storage/detail_store.h"
+#include "storage/ring_check.h"
+#include "storage/ring_file.h"
+
+#include <cassert>
+#include <cerrno>
+#include <cmath>
+#include <csignal>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+using namespace budyk;
+
+namespace {
+
+constexpr uint64_t kSec = 1000000000ULL;
+
+std::string mkdtmp() {
+    char tmpl[] = "/tmp/budyk_detail_XXXXXX";
+    const char* d = ::mkdtemp(tmpl);
+    assert(d != nullptr);
+    return d;
+}
+
+void rmrf(const std::string& d) {
+    const std::string cmd = "rm -rf " + d;
+    if (std::system(cmd.c_str()) != 0) std::fprintf(stderr, "rm -rf %s failed\n", d.c_str());
+}
+
+void set_write_idx(const std::string& path, uint64_t v) {
+    const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    assert(fd >= 0);
+    uint8_t b[8];
+    le_put_u64(b, v);
+    assert(::pwrite(fd, b, sizeof(b), 28) == static_cast<ssize_t>(sizeof(b)));
+    ::close(fd);
+}
+
+// Rewrites a record's CRC after a test changed its bytes.
+void recrc(uint8_t* r, size_t len) {
+    uint32_t c = crc32c(r, 10);
+    c = crc32c(r + kRecordHeaderSize, len - kRecordHeaderSize, c);
+    le_put_u32(r + 10, c);
+}
+
+budyk_core_c core(uint32_t id, double total) {
+    budyk_core_c c{};
+    c.id = id;
+    c.total_percent = total;
+    c.user_percent = total / 2;
+    c.system_percent = total / 4;
+    c.iowait_percent = 1.5;
+    c.irq_percent = 0.25;
+    c.steal_percent = 0.125;
+    c.idle_percent = 100 - total;
+    return c;
+}
+
+budyk_disk_dev_c disk(const char* name, uint64_t rd, uint64_t wr, double busy) {
+    budyk_disk_dev_c x{};
+    std::snprintf(x.name, sizeof(x.name), "%s", name);
+    x.read_bytes_per_sec = rd;
+    x.write_bytes_per_sec = wr;
+    x.reads_per_sec = 10.5;
+    x.writes_per_sec = 20.25;
+    x.busy_percent = busy;
+    return x;
+}
+
+budyk_iface_c iface(const char* name, uint64_t rx, uint64_t tx, uint8_t up) {
+    budyk_iface_c x{};
+    std::snprintf(x.name, sizeof(x.name), "%s", name);
+    x.rx_bytes_per_sec = rx;
+    x.tx_bytes_per_sec = tx;
+    x.rx_packets_per_sec = 100;
+    x.tx_packets_per_sec = 50;
+    x.rx_errors_per_sec = 0.5;
+    x.tx_errors_per_sec = 0.25;
+    x.rx_drops_per_sec = 1;
+    x.up = up;
+    return x;
+}
+
+budyk_mount_c mount(const char* point, uint64_t used, uint64_t avail, double pct) {
+    budyk_mount_c m{};
+    std::snprintf(m.mount, sizeof(m.mount), "%s", point);
+    std::snprintf(m.type, sizeof(m.type), "ext4");
+    std::snprintf(m.device, sizeof(m.device), "/dev/sda1");
+    m.total_bytes = 1000000;
+    m.used_bytes = used;
+    m.avail_bytes = avail;
+    m.used_percent = pct;
+    m.inodes_total = 5000;
+    m.inodes_used = 100;
+    m.inodes_used_percent = 2;
+    return m;
+}
+
+budyk_process_c proc(int32_t pid, const char* name, double cpu, uint64_t rss, char state = 'S') {
+    budyk_process_c p{};
+    p.pid = pid;
+    std::snprintf(p.name, sizeof(p.name), "%s", name);
+    p.state = state;
+    p.threads = 3;
+    p.cpu_percent = cpu;
+    p.rss_bytes = rss;
+    return p;
+}
+
+DetailTick full_tick(uint64_t ts, Level level, double cpu = 30) {
+    DetailTick t;
+    t.timestamp_nanos = ts;
+    t.level = level;
+    t.cores  = {core(0, cpu), core(1, cpu + 10)};
+    t.disks  = {disk("sda", 4096, 8192, 12.5), disk("nvme0n1", 1, 2, 3)};
+    t.ifaces = {iface("eth0", 1000, 2000, 1), iface("wlan0", 3, 4, 0)};
+    t.mounts = {mount("/", 400000, 600000, 40), mount("/home", 10, 20, 1)};
+    t.procs  = {proc(1, "init", 0.5, 1 << 20), proc(42, "budyk", 2.5, 3 << 20, 'R')};
+    return t;
+}
+
+bool feq(double a, double b) { return std::fabs(a - b) < 1e-3 * (1 + std::fabs(b)); }
+
+std::vector<DetailTick> decode_all(const std::vector<uint8_t>& recs, size_t n,
+                                   uint32_t kinds = kDetailAll, const std::string& name = "") {
+    std::vector<DetailTick> out;
+    for (size_t i = 0; i < n; ++i) {
+        DetailTick t;
+        assert(detail_decode(recs.data() + i * kDetailRecordSize, kDetailRecordSize, &t, kinds, name) == 0);
+        out.push_back(t);
+    }
+    return out;
+}
+
+void test_codec_roundtrip() {
+    DetailTick t = full_tick(123456789ULL, Level::L2);
+    t.folded = true;
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0);
+    assert(n == 1 && recs.size() == kDetailRecordSize);
+
+    uint64_t ts = 0;
+    uint8_t level = 0;
+    bool folded = false;
+    assert(detail_record_head(recs.data(), recs.size(), &ts, &level, &folded) == 0);
+    assert(ts == 123456789ULL && level == static_cast<uint8_t>(Level::L2) && folded);
+
+    DetailTick d;
+    assert(detail_decode(recs.data(), recs.size(), &d) == 0);
+    assert(d.timestamp_nanos == t.timestamp_nanos && d.level == Level::L2 && d.folded);
+    assert(d.rows() == 10 && !d.empty());
+    assert(d.cores[1].id == 1 && feq(d.cores[1].total_percent, 40) && feq(d.cores[1].steal_percent, 0.125));
+    assert(feq(d.cores[0].idle_percent, 70) && feq(d.cores[0].iowait_percent, 1.5));
+    assert(std::strcmp(d.disks[0].name, "sda") == 0 && d.disks[0].read_bytes_per_sec == 4096 &&
+           d.disks[0].write_bytes_per_sec == 8192 && feq(d.disks[0].busy_percent, 12.5) &&
+           feq(d.disks[0].writes_per_sec, 20.25));
+    assert(std::strcmp(d.ifaces[1].name, "wlan0") == 0 && d.ifaces[1].up == 0 && d.ifaces[0].up == 1 &&
+           d.ifaces[0].tx_bytes_per_sec == 2000 && feq(d.ifaces[0].rx_drops_per_sec, 1));
+    assert(std::strcmp(d.mounts[0].mount, "/") == 0 && std::strcmp(d.mounts[0].type, "ext4") == 0 &&
+           std::strcmp(d.mounts[0].device, "/dev/sda1") == 0 && d.mounts[0].avail_bytes == 600000 &&
+           d.mounts[0].inodes_total == 5000 && feq(d.mounts[0].used_percent, 40));
+    assert(d.procs[1].pid == 42 && std::strcmp(d.procs[1].name, "budyk") == 0 && d.procs[1].state == 'R' &&
+           d.procs[1].threads == 3 && d.procs[1].rss_bytes == (3u << 20) && feq(d.procs[1].cpu_percent, 2.5));
+
+    // An empty tick takes no record.
+    DetailTick e;
+    recs.clear();
+    assert(detail_encode(e, &recs, &n) == 0 && n == 0 && recs.empty());
+    assert(e.empty());
+    assert(detail_encode(e, nullptr, &n) == -1 && detail_encode(e, &recs, nullptr) == -1);
+}
+
+void test_codec_packing_and_strings() {
+    // Every core and every filesystem of a large host: many records, each
+    // with the tick's timestamp, the rows in order, none split.
+    DetailTick t;
+    t.timestamp_nanos = 77;
+    t.level = Level::L1;
+    for (uint32_t i = 0; i < BUDYK_MAX_CORES; ++i) t.cores.push_back(core(i, i % 100));
+    std::string longest(255, 'm');
+    longest[0] = '/';
+    for (int i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+        budyk_mount_c m = mount("/x", static_cast<uint64_t>(i), 1, 1);
+        std::snprintf(m.mount, sizeof(m.mount), "%s", longest.c_str());
+        std::memset(m.device, 'd', sizeof(m.device) - 1);
+        m.device[sizeof(m.device) - 1] = '\0';
+        t.mounts.push_back(m);
+    }
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0);
+    assert(n > 100 && recs.size() == n * kDetailRecordSize);
+    const auto parts = decode_all(recs, n);
+    std::vector<budyk_core_c> cores;
+    std::vector<budyk_mount_c> mounts;
+    for (const auto& p : parts) {
+        assert(p.timestamp_nanos == 77 && p.level == Level::L1 && !p.folded && !p.empty());
+        cores.insert(cores.end(), p.cores.begin(), p.cores.end());
+        mounts.insert(mounts.end(), p.mounts.begin(), p.mounts.end());
+    }
+    assert(cores.size() == BUDYK_MAX_CORES && mounts.size() == BUDYK_MAX_ENTITIES);
+    for (uint32_t i = 0; i < BUDYK_MAX_CORES; ++i) assert(cores[i].id == i);
+    for (int i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+        assert(mounts[static_cast<size_t>(i)].used_bytes == static_cast<uint64_t>(i));
+        assert(std::strlen(mounts[static_cast<size_t>(i)].mount) == 255);
+        assert(std::strlen(mounts[static_cast<size_t>(i)].device) == 127);
+    }
+
+    // A C field with no NUL is cut at its size less one.
+    DetailTick u;
+    u.timestamp_nanos = 1;
+    u.level = Level::L2;
+    budyk_disk_dev_c x = disk("", 1, 1, 1);
+    std::memset(x.name, 'n', sizeof(x.name));
+    u.disks.push_back(x);
+    recs.clear();
+    assert(detail_encode(u, &recs, &n) == 0 && n == 1);
+    DetailTick back;
+    assert(detail_decode(recs.data(), recs.size(), &back) == 0);
+    assert(std::strlen(back.disks[0].name) == sizeof(x.name) - 1);
+}
+
+void test_codec_filters() {
+    const DetailTick t = full_tick(5, Level::L2);
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailDisks) == 0);
+    assert(d.disks.size() == 2 && d.cores.empty() && d.ifaces.empty() && d.mounts.empty() && d.procs.empty());
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailDisks | kDetailInterfaces, "sda") == 0);
+    assert(d.rows() == 1 && std::strcmp(d.disks[0].name, "sda") == 0);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll, "1") == 0);       // a core by id
+    assert(d.rows() == 1 && d.cores.size() == 1 && d.cores[0].id == 1);   // not pid 1: by name
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailMounts, "/home") == 0);
+    assert(d.rows() == 1 && d.mounts[0].used_bytes == 10);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailProcesses, "budyk") == 0);
+    assert(d.rows() == 1 && d.procs[0].pid == 42);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll, "none") == 0 && d.empty());
+    assert(d.timestamp_nanos == 5);
+
+    // detail_tick_from(): the lists this tick collected, of those asked.
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    std::memset(c.get(), 0, sizeof(*c));
+    c->ncores = 2;  c->cores[0] = core(0, 1); c->cores[1] = core(1, 2);
+    c->ndisks = 1;  c->disks[0] = disk("sda", 1, 2, 3);
+    c->nprocs = 1;  c->procs[0] = proc(7, "x", 1, 1);
+    c->nmounts = 1; c->mounts[0] = mount("/", 1, 1, 1);
+    c->collected = kDetailCores | kDetailDisks | kDetailMounts;   // the processes from an earlier tick
+    DetailTick f;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.cores.size() == 2 && f.disks.size() == 1 && f.mounts.size() == 1 && f.procs.empty());
+    detail_tick_from(*c, kDetailDisks, &f);
+    assert(f.rows() == 1 && f.disks.size() == 1);
+    c->collected = kDetailAll;
+    c->nprocs = 999;   // never past the list's size
+    detail_tick_from(*c, kDetailProcesses, &f);
+    assert(f.procs.size() == 2 * BUDYK_TOP_EACH);
+}
+
+void test_codec_damage() {
+    const DetailTick t = full_tick(9, Level::L1);
+    std::vector<uint8_t> good;
+    size_t n = 0;
+    assert(detail_encode(t, &good, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(nullptr, kDetailRecordSize, &d) == -1);
+    assert(detail_decode(good.data(), good.size(), nullptr) == -1);
+    assert(detail_record_head(nullptr, 1, nullptr, nullptr, nullptr) == -1);
+    assert(detail_decode(good.data(), 16, &d) == -2);
+    assert(detail_record_head(good.data(), good.size(), nullptr, nullptr, nullptr) == 0);
+
+    std::vector<uint8_t> r = good;
+    r[500] ^= 0x40;                                   // a bit flipped: the CRC
+    assert(detail_decode(r.data(), r.size(), &d) == -3);
+
+    r = good; r[8] = 0;   recrc(r.data(), r.size());  // no level
+    assert(detail_decode(r.data(), r.size(), &d) == -4);
+    r = good; r[8] = 200; recrc(r.data(), r.size());
+    assert(detail_decode(r.data(), r.size(), &d) == -4);
+
+    r = good; r[kRecordHeaderSize] = 2; recrc(r.data(), r.size());   // a later payload version
+    assert(detail_decode(r.data(), r.size(), &d) == -5);
+    r = good; r[kRecordHeaderSize + 1] = 0xFF; r[kRecordHeaderSize + 2] = 0xFF; recrc(r.data(), r.size());
+    assert(detail_decode(r.data(), r.size(), &d) == -5);              // more rows than fit
+
+    // One row more than the record holds: the zeros after the last row
+    // read as a row of kind 0, length 0 (skipped), and so on to the end.
+    const size_t rows = 10;
+    r = good; r[kRecordHeaderSize + 1] = static_cast<uint8_t>(rows + 1); recrc(r.data(), r.size());
+    d = DetailTick{};
+    assert(detail_decode(r.data(), r.size(), &d) == 0 && d.rows() == rows);
+
+    // The first row's body runs past the record's end.
+    const size_t row0 = kRecordHeaderSize + 3;
+    r = good; r[row0 + 1] = 0xFF; r[row0 + 2] = 0x0F; recrc(r.data(), r.size());
+    d = DetailTick{};
+    assert(detail_decode(r.data(), r.size(), &d) == -6 && d.empty());
+
+    // A core's body shorter than its fields: -6, the rows before it kept.
+    r = good;
+    const size_t row1 = row0 + 3 + 32;   // the second core
+    assert(r[row1] == static_cast<uint8_t>(DetailKind::Core));
+    r[row1 + 1] = 4; recrc(r.data(), r.size());
+    d = DetailTick{};
+    assert(detail_decode(r.data(), r.size(), &d) == -6 && d.cores.size() == 1);
+
+    // A kind of a later version is skipped, and so are the bytes a later
+    // version appends to a row this one knows.
+    r = good; r[row0] = 9; recrc(r.data(), r.size());
+    d = DetailTick{};
+    assert(detail_decode(r.data(), r.size(), &d) == 0 && d.cores.size() == 1 && d.cores[0].id == 1);
+    {
+        DetailTick one;
+        one.timestamp_nanos = 3;
+        one.level = Level::L2;
+        one.cores.push_back(core(5, 50));
+        std::vector<uint8_t> rec;
+        assert(detail_encode(one, &rec, &n) == 0);
+        rec[row0 + 1] = 32 + 6;      // six bytes more in the body: zeros already there
+        recrc(rec.data(), rec.size());
+        DetailTick b;
+        assert(detail_decode(rec.data(), rec.size(), &b) == 0 && b.cores.size() == 1 && b.cores[0].id == 5);
+    }
+    // A string longer than its row: -6.
+    {
+        DetailTick one;
+        one.timestamp_nanos = 3;
+        one.level = Level::L2;
+        one.disks.push_back(disk("sda", 1, 1, 1));
+        std::vector<uint8_t> rec;
+        assert(detail_encode(one, &rec, &n) == 0);
+        rec[row0 + 3] = 250;         // the name's length
+        recrc(rec.data(), rec.size());
+        DetailTick b;
+        assert(detail_decode(rec.data(), rec.size(), &b) == -6 && b.empty());
+    }
+}
+
+void test_aggregator() {
+    DetailAggregator agg(Level::L2);
+    DetailTick out;
+    assert(!agg.fold(&out) && agg.size() == 0 && agg.first_timestamp() == 0);
+    agg.add(DetailTick{});                                  // nothing collected
+    assert(agg.size() == 0);
+
+    DetailTick a = full_tick(10 * kSec, Level::L3, 20);
+    DetailTick b = full_tick(11 * kSec, Level::L3, 40);
+    DetailTick c = full_tick(12 * kSec, Level::L3, 60);
+    b.cores = {core(2, 90), core(1, 50)};                   // core 0 offline, core 2 back
+    b.disks[0] = disk("sda", 4097, 0, 50);                   // (4096 + 4097 + 4096) / 3 = 4096.33
+    b.ifaces[0].up = 0;                                      // last wins: c's 1
+    c.ifaces.pop_back();                                     // wlan0 gone
+    b.mounts[0] = mount("/", 900000, 100000, 90);            // fullest in the middle
+    c.mounts[0] = mount("/", 500000, 500000, 50);
+    c.mounts[0].total_bytes = 2000000;                       // grew: the last size
+    // budyk at 2.5, 2.5, absent (0): a mean of 5/3; a new process at 30 in
+    // one tick: 10; init's RSS largest in b.
+    c.procs = {proc(1, "init", 0.5, 1 << 20), proc(99, "make", 30, 1 << 10)};
+    b.procs[0].rss_bytes = 64u << 20;
+    b.procs[0].threads = 9;
+    agg.add(a);
+    agg.add(b);
+    agg.add(c);
+    assert(agg.size() == 3 && agg.first_timestamp() == 10 * kSec);
+    assert(agg.fold(&out));
+    assert(agg.size() == 0);
+    assert(out.timestamp_nanos == 12 * kSec && out.level == Level::L2 && out.folded);
+
+    assert(out.cores.size() == 3);
+    assert(out.cores[0].id == 0 && feq(out.cores[0].total_percent, 40));     // (20 + 60) / 2
+    assert(out.cores[1].id == 1 && feq(out.cores[1].total_percent, (30 + 50 + 70) / 3.0));
+    assert(out.cores[2].id == 2 && feq(out.cores[2].total_percent, 90));
+    assert(feq(out.cores[0].idle_percent, 60));
+
+    assert(out.disks.size() == 2 && std::strcmp(out.disks[0].name, "sda") == 0);
+    assert(out.disks[0].read_bytes_per_sec == 4096);                         // rounded
+    assert(out.disks[0].write_bytes_per_sec == 5461);                        // 16384 / 3 = 5461.33
+    assert(feq(out.disks[0].busy_percent, (12.5 + 50 + 12.5) / 3));
+
+    assert(out.ifaces.size() == 2);
+    assert(out.ifaces[0].up == 1 && out.ifaces[0].rx_bytes_per_sec == 1000);
+    assert(std::strcmp(out.ifaces[1].name, "wlan0") == 0 && out.ifaces[1].rx_bytes_per_sec == 3);
+
+    assert(out.mounts.size() == 2);
+    assert(out.mounts[0].used_bytes == 900000 && out.mounts[0].avail_bytes == 100000 &&
+           feq(out.mounts[0].used_percent, 90) && out.mounts[0].total_bytes == 2000000);
+
+    // By CPU: make (10), budyk (5/3), init (0.5); then by RSS: none left.
+    assert(out.procs.size() == 3);
+    assert(out.procs[0].pid == 99 && feq(out.procs[0].cpu_percent, 10));
+    assert(out.procs[1].pid == 42 && feq(out.procs[1].cpu_percent, 5.0 / 3));
+    assert(out.procs[2].pid == 1 && out.procs[2].rss_bytes == (64u << 20) && out.procs[2].threads == 9);
+
+    // The top BUDYK_TOP_EACH by CPU and by RSS, the second without the
+    // first's; a process at 0 % only by its RSS.
+    DetailTick many;
+    many.timestamp_nanos = 1;
+    many.level = Level::L3;
+    for (int i = 0; i < 30; ++i) {
+        many.procs.push_back(proc(100 + i, "p", i < 15 ? 1.0 + i : 0.0,
+                                  static_cast<uint64_t>(i < 15 ? 1 : 1000 + i)));
+    }
+    agg.add(many);
+    assert(agg.fold(&out));
+    assert(out.procs.size() == 2 * BUDYK_TOP_EACH);
+    assert(out.procs[0].pid == 114 && out.procs[9].pid == 105);              // 15 % .. 6 %
+    assert(out.procs[10].pid == 129 && out.procs[19].pid == 120);            // RSS 1029 .. 1020
+
+    // A window follows at most kMaxProcesses.
+    for (size_t i = 0; i < DetailAggregator::kMaxProcesses + 5; ++i) {
+        DetailTick one;
+        one.timestamp_nanos = 2 + i;
+        one.level = Level::L3;
+        one.procs.push_back(proc(static_cast<int32_t>(i), "q", 1, static_cast<uint64_t>(i)));
+        agg.add(one);
+    }
+    assert(agg.fold(&out));
+    assert(out.procs.size() == 2 * BUDYK_TOP_EACH);
+    for (const auto& p : out.procs) assert(static_cast<size_t>(p.pid) < DetailAggregator::kMaxProcesses);
+
+    // A byte rate past 2^64 in its mean stays at the largest.
+    DetailTick big;
+    big.timestamp_nanos = 1;
+    big.level = Level::L3;
+    big.disks.push_back(disk("sdz", UINT64_MAX, 0, 0));
+    agg.add(big);
+    agg.add(big);
+    assert(agg.fold(&out));
+    assert(out.disks[0].read_bytes_per_sec == UINT64_MAX && out.disks[0].write_bytes_per_sec == 0);
+}
+
+// A tick of one disk whose read rate is `v`.
+DetailTick disk_tick(uint64_t ts, Level level, uint64_t v) {
+    DetailTick t;
+    t.timestamp_nanos = ts;
+    t.level = level;
+    t.disks.push_back(disk("sda", v, 0, 0));
+    t.cores.push_back(core(0, 1));
+    return t;
+}
+
+void test_store_off_and_args() {
+    assert(DetailStore::capacity_for_mb(0) == 0);
+    assert(DetailStore::capacity_for_mb(-1) == 0);
+    assert(DetailStore::capacity_for_mb(1) == 1024);
+    assert(DetailStore::capacity_for_mb(100) == 102400);
+
+    const std::string d = mkdtmp();
+    DetailStore ds;
+    std::vector<DetailTick> out;
+    assert(ds.store(disk_tick(1, Level::L1, 1)) == -1);             // not initialised
+    assert(ds.query(Level::L2, 0, 0, 10, kDetailAll, "", &out) == -1);
+    assert(ds.query_all(0, 0, 10, kDetailAll, "", &out) == -1);
+    assert(ds.init(nullptr, 1, 1) == -1);
+    // Both off: nothing opened, nothing stored, every query refused.
+    assert(ds.init(d.c_str(), 0, 0) == 0);
+    assert(ds.init(d.c_str(), 0, 0) == -2);
+    assert(!ds.has(Level::L2) && !ds.has(Level::L1) && !ds.has(Level::L3));
+    assert(ds.store(disk_tick(1, Level::L1, 1)) == 0);
+    assert(ds.query(Level::L1, 0, 0, 10, kDetailAll, "", &out) == -1);
+    assert(ds.query_all(0, 0, 10, kDetailAll, "", &out) == 0 && out.empty());
+    ds.close();
+    assert(::access((d + "/tier2-detail.ring").c_str(), F_OK) != 0);
+    assert(::access((d + "/tier3-detail.ring").c_str(), F_OK) != 0);
+
+    // A ring of another size: init names it, and the setting.
+    {
+        DetailStore a;
+        assert(a.init(d.c_str(), 1, 1) == 0);
+        a.close();
+        DetailStore b;
+        assert(b.init(d.c_str(), 2, 1) == -3);
+        assert(b.last_error().find("tier2-detail.ring") == 0);
+        assert(b.last_error().find("tier2_detail_max_mb") != std::string::npos);
+        DetailStore c2;
+        assert(c2.init(d.c_str(), 1, 3) == -4);
+        assert(c2.last_error().find("tier3-detail.ring") == 0);
+        assert(!c2.has(Level::L2));
+    }
+    // A data_dir that is not there.
+    {
+        DetailStore e;
+        assert(e.init((d + "/missing").c_str(), 1, 0) == -3);
+        assert(e.last_error().find("tier2-detail.ring: ") == 0);
+        const std::string longdir(1100, 'x');
+        assert(e.init(longdir.c_str(), 1, 0) == -3);
+        assert(e.last_error().find("too long") != std::string::npos);
+    }
+    rmrf(d);
+}
+
+void test_store_and_query() {
+    const std::string d = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(d.c_str(), 1, 1) == 0);
+    assert(ds.has(Level::L2) && ds.has(Level::L1));
+    ds.set_fold_windows(10 * kSec, 60 * kSec);
+
+    // 0..19 s at L3: two L2 windows; then L2 every 10 s to 100 s, an L1
+    // tick with no lists at 110 s, one with lists at 170 s.
+    const uint64_t base = 1000 * kSec;
+    for (uint64_t s = 0; s < 20; ++s) {
+        assert(ds.store(disk_tick(base + s * kSec, Level::L3, 100 + s)) == 0);
+    }
+    for (uint64_t s = 20; s <= 100; s += 10) {
+        assert(ds.store(disk_tick(base + s * kSec, Level::L2, 1000 + s)) == 0);
+    }
+    DetailTick none;
+    none.timestamp_nanos = base + 110 * kSec;
+    none.level = Level::L1;
+    assert(ds.store(none) == 0);
+    assert(ds.store(disk_tick(base + 170 * kSec, Level::L1, 7)) == 0);
+    assert(ds.store_error().empty());
+
+    // tier2-detail: the folds of 0..9 and 10..19 (at 9 s and 19 s), then
+    // the L2 ticks 20..100: 11 ticks.
+    std::vector<DetailTick> t2;
+    assert(ds.query(Level::L2, 0, 0, 1000, kDetailAll, "", &t2) == 11);
+    assert(t2[0].folded && t2[0].timestamp_nanos == base + 9 * kSec && t2[0].level == Level::L2);
+    assert(t2[0].disks[0].read_bytes_per_sec == 105);       // mean of 100..109 = 104.5, rounded
+    assert(t2[1].folded && t2[1].timestamp_nanos == base + 19 * kSec);
+    assert(!t2[2].folded && t2[2].timestamp_nanos == base + 20 * kSec && t2[2].disks[0].read_bytes_per_sec == 1020);
+    assert(t2[10].timestamp_nanos == base + 100 * kSec);
+
+    // tier3-detail: the fold of 0..59 (L3 and L2 ticks), the fold of
+    // 60..100 (written by the L1 tick at 110), the L1 tick at 170.
+    std::vector<DetailTick> t1;
+    assert(ds.query(Level::L1, 0, 0, 1000, kDetailAll, "", &t1) == 3);
+    assert(t1[0].folded && t1[0].level == Level::L1 && t1[0].timestamp_nanos == base + 50 * kSec);
+    assert(t1[1].folded && t1[1].timestamp_nanos == base + 100 * kSec);
+    // (1060 + 1070 + 1080 + 1090 + 1100) / 5
+    assert(t1[1].disks[0].read_bytes_per_sec == 1080);
+    assert(!t1[2].folded && t1[2].timestamp_nanos == base + 170 * kSec);
+
+    // A window, a limit spread over it with the newest in, a filter.
+    std::vector<DetailTick> w;
+    assert(ds.query(Level::L2, base + 20 * kSec, base + 60 * kSec, 1000, kDetailAll, "", &w) == 5);
+    assert(w.front().timestamp_nanos == base + 20 * kSec && w.back().timestamp_nanos == base + 60 * kSec);
+    w.clear();
+    assert(ds.query(Level::L2, 0, 0, 1, kDetailAll, "", &w) == 1 && w[0].timestamp_nanos == base + 100 * kSec);
+    w.clear();
+    assert(ds.query(Level::L2, 0, 0, 3, kDetailAll, "", &w) == 3);
+    assert(w[0].timestamp_nanos == base + 9 * kSec && w[2].timestamp_nanos == base + 100 * kSec);
+    w.clear();
+    assert(ds.query(Level::L2, 0, 0, 1000, kDetailCores, "", &w) == 11 && w[0].disks.empty() && w[0].cores.size() == 1);
+    w.clear();
+    assert(ds.query(Level::L2, 0, 0, 1000, kDetailDisks, "sdb", &w) == 0);       // no tick has it
+    assert(ds.query(Level::L2, base + 200 * kSec, 0, 10, kDetailAll, "", &w) == 0);
+    assert(ds.query(Level::L2, base + 50 * kSec, base + 40 * kSec, 10, kDetailAll, "", &w) == 0);
+    assert(ds.query(Level::L2, 0, 0, 0, kDetailAll, "", &w) == -1);
+    assert(ds.query(Level::L3, 0, 0, 10, kDetailAll, "", &w) == -1);
+    assert(ds.query(Level::L2, 0, 0, 10, kDetailAll, "", nullptr) == -1);
+
+    // level=all: tier2-detail reaches back to 9 s, so the L1 folds of
+    // 0..59 (from 50 - 60 < 9) stays, the fold of 60..100 goes; the L1
+    // tick stays.
+    std::vector<DetailTick> all;
+    assert(ds.query_all(0, 0, 1000, kDetailAll, "", &all) == 13);
+    assert(all[0].level == Level::L2 && all[0].timestamp_nanos == base + 9 * kSec);
+    size_t l1 = 0;
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (i > 0) assert(all[i - 1].timestamp_nanos <= all[i].timestamp_nanos);
+        if (all[i].level == Level::L1) {
+            ++l1;
+            assert(all[i].timestamp_nanos != base + 100 * kSec);
+        }
+    }
+    assert(l1 == 2);
+    // Thinned by time to some 4 slices of 9..170 s.
+    all.clear();
+    const int thinned = ds.query_all(0, 0, 4, kDetailAll, "", &all);
+    assert(thinned >= 2 && thinned <= 4);
+    assert(all.back().timestamp_nanos == base + 170 * kSec);
+    assert(ds.query_all(0, 0, 0, kDetailAll, "", &all) == -1);
+
+    // A rate's window open at close() is written by it: 2 L3 ticks.
+    assert(ds.store(disk_tick(base + 180 * kSec, Level::L3, 1)) == 0);
+    assert(ds.store(disk_tick(base + 181 * kSec, Level::L3, 3)) == 0);
+    ds.close();
+    ds.close();                                     // twice: nothing more
+
+    DetailStore again;
+    assert(again.init(d.c_str(), 1, 1) == 0);
+    assert(again.recovered().empty());
+    t2.clear();
+    assert(again.query(Level::L2, base + 150 * kSec, 0, 10, kDetailAll, "", &t2) == 1);
+    assert(t2[0].folded && t2[0].timestamp_nanos == base + 181 * kSec && t2[0].disks[0].read_bytes_per_sec == 2);
+    t1.clear();
+    assert(again.query(Level::L1, base + 175 * kSec, 0, 10, kDetailAll, "", &t1) == 1 && t1[0].folded);
+    again.close();
+    rmrf(d);
+}
+
+// A tick with enough cores to take several records.
+DetailTick wide_tick(uint64_t ts, Level level, uint32_t ncores) {
+    DetailTick t;
+    t.timestamp_nanos = ts;
+    t.level = level;
+    for (uint32_t i = 0; i < ncores; ++i) t.cores.push_back(core(i, 1));
+    return t;
+}
+
+void test_store_multi_record_ticks() {
+    const std::string d = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(d.c_str(), 1, 0) == 0);
+    ds.set_fold_windows(10 * kSec, 60 * kSec);
+    for (uint64_t i = 0; i < 50; ++i) {
+        assert(ds.store(wide_tick((100 + i) * kSec, Level::L2, 100)) == 0);   // 4 records each
+    }
+    std::vector<DetailTick> out;
+    assert(ds.query(Level::L2, 0, 0, 1000, kDetailAll, "", &out) == 50);
+    for (size_t i = 0; i < out.size(); ++i) {
+        assert(out[i].cores.size() == 100);
+        assert(out[i].timestamp_nanos == (100 + i) * kSec);
+        for (uint32_t k = 0; k < 100; ++k) assert(out[i].cores[k].id == k);
+    }
+    // Spread: each tick read whole, wherever the spread landed in it.
+    out.clear();
+    assert(ds.query(Level::L2, 0, 0, 7, kDetailAll, "", &out) == 7);
+    for (const auto& t : out) assert(t.cores.size() == 100);
+    assert(out.back().timestamp_nanos == 149 * kSec);
+    out.clear();
+    assert(ds.query(Level::L2, 0, 0, 1000, kDetailCores, "99", &out) == 50);
+    assert(out[0].cores.size() == 1 && out[0].cores[0].id == 99);
+
+    // A crash: the last tick's records are in their slots, the index
+    // short of them. The next init counts them in.
+    ds.close();
+    const std::string p = d + "/tier2-detail.ring";
+    RingFile::Header h;
+    int err = 0;
+    assert(RingFile::read_header(p.c_str(), &h, &err) == 0);
+    assert(h.write_idx == 200 && h.tier == 0x42 && h.record_size == kDetailRecordSize);
+    set_write_idx(p, 197);
+    RingCheck c;
+    assert(check_ring(p.c_str(), false, 0, &c) == 0);
+    assert(c.records == 197 && c.valid == 197 && c.unindexed == 3 && c.errors());
+    DetailStore again;
+    assert(again.init(d.c_str(), 1, 0) == 0);
+    assert(again.recovered().size() == 1 && again.recovered()[0].ring == "tier2-detail.ring" &&
+           again.recovered()[0].records == 3);
+    out.clear();
+    assert(again.query(Level::L2, 149 * kSec, 0, 10, kDetailAll, "", &out) == 1);
+    assert(out[0].cores.size() == 100);
+    again.close();
+    rmrf(d);
+}
+
+void test_store_step_back() {
+    // A clock step back in the ring: no binary search; the newest ticks
+    // in the window, found by a walk from the newest record.
+    const std::string d = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(d.c_str(), 0, 1) == 0);
+    for (uint64_t i = 0; i < 20; ++i) assert(ds.store(disk_tick((500 + i) * kSec, Level::L1, i)) == 0);
+    for (uint64_t i = 0; i < 10; ++i) assert(ds.store(wide_tick((300 + i) * kSec, Level::L1, 60)) == 0);
+    std::vector<DetailTick> out;
+    assert(ds.query(Level::L1, 0, 0, 1000, kDetailAll, "", &out) == 30);
+    // Write order, the step included: 500..519, then 300..309.
+    assert(out[0].timestamp_nanos == 500 * kSec && out[19].timestamp_nanos == 519 * kSec);
+    assert(out[20].timestamp_nanos == 300 * kSec && out[29].timestamp_nanos == 309 * kSec);
+    assert(out[29].cores.size() == 60);
+    out.clear();
+    assert(ds.query(Level::L1, 505 * kSec, 510 * kSec, 1000, kDetailAll, "", &out) == 6);
+    assert(out[0].timestamp_nanos == 505 * kSec && out[5].timestamp_nanos == 510 * kSec);
+    out.clear();
+    assert(ds.query(Level::L1, 0, 0, 3, kDetailAll, "", &out) == 3);
+    assert(out[2].timestamp_nanos == 309 * kSec && out[0].timestamp_nanos == 307 * kSec);
+    out.clear();
+    assert(ds.query(Level::L1, 0, 0, 1000, kDetailDisks, "", &out) == 20);   // the wide ticks have none
+
+    // fsck: the step back is out of order, no error.
+    ds.close();
+    RingCheck c;
+    assert(check_ring((d + "/tier3-detail.ring").c_str(), false, 0, &c) == 0);
+    assert(c.out_of_order > 0 && !c.errors() && c.valid == c.records);
+    rmrf(d);
+}
+
+void test_store_error() {
+    // A write that fails names the ring and the reason; the ring is
+    // failing until a write to it succeeds.
+    const std::string d = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(d.c_str(), 1, 1) == 0);
+    ds.set_fold_windows(10 * kSec, 60 * kSec);
+    struct sigaction ign{}, old{};
+    ign.sa_handler = SIG_IGN;
+    sigemptyset(&ign.sa_mask);
+    assert(::sigaction(SIGXFSZ, &ign, &old) == 0);
+    struct rlimit lim{}, old_lim{};
+    assert(::getrlimit(RLIMIT_FSIZE, &old_lim) == 0);
+    lim = old_lim;
+    lim.rlim_cur = 64;
+    assert(::setrlimit(RLIMIT_FSIZE, &lim) == 0);
+    const int rc = ds.store(disk_tick(10 * kSec, Level::L2, 1));
+    assert(::setrlimit(RLIMIT_FSIZE, &old_lim) == 0);
+    ::sigaction(SIGXFSZ, &old, nullptr);
+    assert(rc == -4);
+    assert(ds.store_error() == std::string("tier2-detail.ring: writing a record failed: ") +
+                               std::strerror(EFBIG));
+    assert(ds.store(disk_tick(11 * kSec, Level::L1, 1)) == 0);          // tier3 writes
+    assert(ds.store_error().compare(0, 17, "tier2-detail.ring") == 0);
+    assert(ds.store(disk_tick(12 * kSec, Level::L2, 1)) == 0);
+    assert(ds.store_error().empty());
+    ds.close();
+    rmrf(d);
+}
+
+void test_store_from_detail() {
+    // The daemon's call: a Sample's timestamp and level, the lists the
+    // tick collected.
+    const std::string d = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(d.c_str(), 1, 1) == 0);
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    std::memset(c.get(), 0, sizeof(*c));
+    c->ncores = 1;
+    c->cores[0] = core(3, 33);
+    c->nifaces = 1;
+    c->ifaces[0] = iface("em0", 5, 6, 1);
+    c->collected = kDetailCores | kDetailInterfaces;
+    Sample s{};
+    s.timestamp_nanos = 42 * kSec;
+    s.level = Level::L2;
+    assert(ds.store(s, *c) == 0);
+    std::vector<DetailTick> out;
+    assert(ds.query(Level::L2, 0, 0, 10, kDetailAll, "", &out) == 1);
+    assert(out[0].cores.size() == 1 && out[0].cores[0].id == 3 && out[0].ifaces.size() == 1 && !out[0].folded);
+    ds.close();
+    DetailStore off;
+    assert(off.store(s, *c) == -1);
+    rmrf(d);
+}
+
+void test_ring_check_detail() {
+    assert(is_detail_ring(0x42) && is_detail_ring(0x43) && !is_detail_ring(0x41) && !is_detail_ring(2));
+    assert(record_size_for_ring(0x43) == kDetailRecordSize && record_size_for_ring(1) == record_size_for_sample());
+    assert(level_fits_ring(0x42, static_cast<uint8_t>(Level::L2)));
+    assert(!level_fits_ring(0x42, static_cast<uint8_t>(Level::L1)));
+    assert(level_fits_ring(0x43, static_cast<uint8_t>(Level::L1)));
+    assert(!level_fits_ring(0x43, static_cast<uint8_t>(Level::L3)));
+
+    const std::string d = mkdtmp();
+    const std::string p = d + "/tier3-detail.ring";
+    {
+        RingFile r;
+        assert(r.open(p.c_str(), 0x43, kDetailRecordSize, 64) == 0);
+        std::vector<uint8_t> recs;
+        size_t n = 0;
+        DetailTick a = wide_tick(10 * kSec, Level::L1, 100);
+        a.folded = true;
+        assert(detail_encode(a, &recs, &n) == 0 && n == 4);
+        DetailTick b = disk_tick(11 * kSec, Level::L3, 1);   // a level not this ring's
+        assert(detail_encode(b, &recs, &n) == 0 && n == 1);
+        DetailTick c = disk_tick(12 * kSec, Level::L1, 1);
+        assert(detail_encode(c, &recs, &n) == 0 && n == 1);
+        for (size_t i = 0; i < recs.size() / kDetailRecordSize; ++i) {
+            if (i == 5) recs[i * kDetailRecordSize + 300] ^= 1;   // c: damaged
+            assert(r.append(recs.data() + i * kDetailRecordSize, kDetailRecordSize) == 0);
+        }
+        r.close();
+    }
+    RingCheck c;
+    assert(check_ring(p.c_str(), false, 0, &c) == 0);
+    assert(c.records == 6 && c.valid == 5 && c.folded == 4 && c.wrong_level == 1 && c.damaged == 1);
+    assert(c.damaged_slots.size() == 1 && c.damaged_slots[0] == 5);
+    assert(c.out_of_order == 0 && c.errors());
+
+    // A detail ring of other records: an older or a newer budyk's.
+    const std::string q = d + "/tier2-detail.ring";
+    {
+        RingFile r;
+        assert(r.open(q.c_str(), 0x42, 512, 4) == 0);
+        r.close();
+    }
+    assert(check_ring(q.c_str(), false, 0, &c) == 0 && c.older_format && !c.newer_format);
+    ::unlink(q.c_str());
+    {
+        RingFile r;
+        assert(r.open(q.c_str(), 0x42, 2048, 4) == 0);
+        r.close();
+    }
+    assert(check_ring(q.c_str(), false, 0, &c) == 0 && c.newer_format);
+    rmrf(d);
+}
+
+} // namespace
+
+int main() {
+    test_codec_roundtrip();
+    test_codec_packing_and_strings();
+    test_codec_filters();
+    test_codec_damage();
+    test_aggregator();
+    test_store_off_and_args();
+    test_store_and_query();
+    test_store_multi_record_ticks();
+    test_store_step_back();
+    test_store_error();
+    test_store_from_detail();
+    test_ring_check_detail();
+    std::printf("test_detail_store: OK\n");
+    return 0;
+}

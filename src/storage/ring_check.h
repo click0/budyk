@@ -2,6 +2,7 @@
 #pragma once
 #include "storage/ring_file.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -11,7 +12,8 @@ namespace budyk {
 /// a crash between a record's pwrite and the write_idx update leaves one
 /// (a lost header page, more). They are the consecutive slots after the
 /// newest indexed record that decode, carry the ring's level and are
-/// newer than the record before and not stamped after `now_ns` (0: the
+/// newer than the record before (in a detail ring, not older: a tick's
+/// records share its timestamp) and not stamped after `now_ns` (0: the
 /// realtime clock now); in a wrapped ring the oldest record ends the run,
 /// and so does one from before the clock stepped back. TierManager::init()
 /// indexes them on start, fsck --repair too.
@@ -36,8 +38,17 @@ int convert_ring(const char* path, uint8_t tier, uint32_t record_size,
 extern int (*g_convert_dir_fsync)(int fd);
 
 /// True if a record of level `level` belongs in a ring with header tier
-/// byte `tier`: 1 holds L3, 2 L2, 3 L1, kCustomRingTier a custom level.
+/// byte `tier`: 1 holds L3, 2 L2, 3 L1, kCustomRingTier a custom level,
+/// a detail ring (kDetailRingTier with 2 or 3) L2 or L1.
 bool level_fits_ring(uint8_t tier, uint8_t level);
+
+/// True for the header tier byte of a detail ring (DetailStore):
+/// `tier2-detail.ring` or `tier3-detail.ring`.
+bool is_detail_ring(uint8_t tier);
+
+/// The record size this budyk writes in a ring of header tier `tier`: a
+/// detail ring's kDetailRecordSize, else record_size_for_sample().
+size_t record_size_for_ring(uint8_t tier);
 
 /// What budyk fsck found in one ring file.
 struct RingCheck {
@@ -46,7 +57,7 @@ struct RingCheck {
     int      header_rc    = 0;
     int      header_errno = 0;
     RingFile::Header header;
-    bool     unknown_tier  = false;   ///< tier byte not 1, 2, 3 or custom
+    bool     unknown_tier  = false;   ///< tier byte not 1, 2, 3, custom or detail
     bool     older_format  = false;   ///< smaller records: an older budyk
                                       ///< wrote it; budyk serve converts it
     bool     newer_format  = false;   ///< larger records: a newer budyk

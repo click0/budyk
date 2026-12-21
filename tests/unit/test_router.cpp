@@ -6,7 +6,9 @@
 // hub, scheduler), so what is checked is what the daemon serves.
 #include "daemon/router.h"
 
+#include "core/metric_set.h"
 #include "core/sample.h"
+#include "storage/detail_store.h"
 #include "web/auth.h"
 #include "web/http_util.h"
 
@@ -35,6 +37,9 @@ struct World {
     HotBuffer              hot{16};
     std::mutex             hot_mtx;
     TierManager            tm;
+    DetailStore            ds;
+    int                    detail_l1_mb = 1;    // tier3-detail.ring; 0 leaves it out
+    bool                   with_detail = true;  // RouterDeps::ds set
     SessionStore           sessions;
     LoginLimiter           limiter{2, 60};     // two failures, then 429
     WebSocketHub           ws;
@@ -57,8 +62,10 @@ struct World {
         dir = ::mkdtemp(tmpl);
         assert(!dir.empty());
         assert(tm.init(dir.c_str(), 1, 1, 1) == 0);
+        assert(ds.init(dir.c_str(), 1, detail_l1_mb) == 0);
         RouterDeps d;
         d.cfg = &cfg; d.hot = &hot; d.hot_mtx = &hot_mtx; d.tm = &tm;
+        if (with_detail) d.ds = &ds;
         d.sessions = &sessions; d.limiter = &limiter; d.ws = &ws; d.sched = &sched;
         d.last_poll_ns = &last_poll;
         d.poller_window_ns = 5ULL * 1000000000ULL;
@@ -72,7 +79,9 @@ struct World {
     }
     ~World() {
         tm.close();
-        for (const char* f : {"tier1.ring", "tier2.ring", "tier3.ring"}) {
+        ds.close();
+        for (const char* f : {"tier1.ring", "tier2.ring", "tier3.ring", "tier2-detail.ring",
+                              "tier3-detail.ring"}) {
             ::unlink((dir + "/" + f).c_str());
         }
         ::rmdir(dir.c_str());
@@ -158,6 +167,7 @@ int main() {
         assert(w.handler(get("/api/levels")).status  == 401);
         assert(w.handler(get("/api/alerts")).status  == 401);
         assert(w.handler(get("/api/range")).status   == 401);
+        assert(w.handler(get("/api/detail")).status  == 401);
 
         assert(w.handler(post("/api/auth/login", "{}")).status == 400);
         assert(w.handler(post("/api/auth/login", "{\"password\":\"\"}")).status == 400);
@@ -376,6 +386,103 @@ int main() {
         assert(r.status == 200 && has(r.body, "\"count\":7"));
         r = w.handler(get("/api/range?level=nope"));
         assert(r.status == 404 && has(r.body, "unknown level"));
+    }
+
+    // 6b. /api/detail: the per-entity history, by kind and name (the
+    //     name percent-decoded), by level; what cannot be asked is said.
+    {
+        World w; w.init();
+        auto tick = [](uint64_t ts, bool folded) {
+            DetailTick t;
+            t.timestamp_nanos = ts;
+            t.level = Level::L2;
+            t.folded = folded;
+            budyk_disk_dev_c a{}, b{};
+            std::snprintf(a.name, sizeof(a.name), "sda");
+            std::snprintf(b.name, sizeof(b.name), "sdb");
+            a.read_bytes_per_sec = ts;
+            b.read_bytes_per_sec = 7;
+            t.disks = {a, b};
+            budyk_mount_c m{};
+            std::snprintf(m.mount, sizeof(m.mount), "/mnt/my disk");
+            m.used_percent = 50;
+            t.mounts.push_back(m);
+            budyk_process_c pr{};
+            pr.pid = 42;
+            std::snprintf(pr.name, sizeof(pr.name), "budyk");
+            pr.state = 'R';
+            t.procs.push_back(pr);
+            return t;
+        };
+        for (uint64_t ts = 1000; ts < 1010; ++ts) assert(w.ds.store(tick(ts, ts == 1009)) == 0);
+
+        HttpResponse r = w.handler(get("/api/detail"));
+        assert(r.status == 200 && has(r.body, "{\"count\":10,\"ticks\":[{\"ts\":1000,\"level\":2,\"cores\":[]"));
+        assert(has(r.body, "\"ts\":1009,\"level\":2,\"folded\":true,"));
+        assert(has(r.body, "\"mount\":\"/mnt/my disk\"") && has(r.body, "\"state\":\"R\""));
+        r = w.handler(get("/api/detail?kind=disks&name=sdb&limit=2"));
+        assert(r.status == 200 && has(r.body, "\"count\":2") && has(r.body, "\"ts\":1009"));
+        assert(has(r.body, "\"sdb\"") && !has(r.body, "\"sda\"") && has(r.body, "\"filesystems\":[]"));
+        r = w.handler(get("/api/detail?kind=filesystems&name=%2Fmnt%2Fmy+disk&since=1005&until=1006"));
+        assert(r.status == 200 && has(r.body, "\"count\":2") && has(r.body, "my disk"));
+        r = w.handler(get("/api/detail?kind=fs.mounts,proc.top,&name=budyk&level=L2"));   // the rules' names
+        assert(r.status == 200 && has(r.body, "\"count\":10") && has(r.body, "\"pid\":42"));
+        r = w.handler(get("/api/detail?kind=processes&until=1004&limit=1"));
+        assert(r.status == 200 && has(r.body, "\"count\":1,\"ticks\":[{\"ts\":1004,"));
+        r = w.handler(get("/api/detail?name=nothing"));
+        assert(r.status == 200 && has(r.body, "{\"count\":0,\"ticks\":[]}"));
+        r = w.handler(get("/api/detail?level=L1"));
+        assert(r.status == 200 && has(r.body, "\"count\":0"));
+        r = w.handler(get("/api/detail?kind=disks,bogus"));
+        assert(r.status == 400 && has(r.body, "unknown kind 'bogus'"));
+        r = w.handler(get("/api/detail?kind=%22%3C"));                     // escaped in the reply
+        assert(r.status == 400 && has(r.body, "unknown kind '\\\"<'"));
+        r = w.handler(get("/api/detail?level=L3"));
+        assert(r.status == 400 && has(r.body, "kept at L2 and L1"));
+        r = w.handler(get("/api/detail?level=nope"));
+        assert(r.status == 404 && has(r.body, "unknown level"));
+        assert(w.handler(post("/api/detail", "")).status == 404);            // GET only
+    }
+    {
+        World w;
+        w.detail_l1_mb = 0;
+        w.init();
+        HttpResponse r = w.handler(get("/api/detail?level=L1"));
+        assert(r.status == 404 && has(r.body, "no detail ring for L1") && has(r.body, "tier3_detail_max_mb"));
+        assert(w.handler(get("/api/detail?level=L2")).status == 200);
+    }
+    {
+        World w;
+        w.with_detail = false;
+        w.init();
+        HttpResponse r = w.handler(get("/api/detail"));
+        assert(r.status == 404 && has(r.body, "no detail history"));
+    }
+    // 6c. /api/detail keeps to some 10000 rows: as many ticks as the
+    //     newest one's rows let, and wider ones before it thinned.
+    {
+        World w; w.init();
+        auto wide = [](uint64_t ts, uint32_t ncores) {
+            DetailTick t;
+            t.timestamp_nanos = ts;
+            t.level = Level::L2;
+            for (uint32_t i = 0; i < ncores; ++i) {
+                budyk_core_c c{};
+                c.id = i;
+                t.cores.push_back(c);
+            }
+            return t;
+        };
+        for (uint64_t ts = 1; ts <= 20; ++ts) assert(w.ds.store(wide(ts, 1024)) == 0);
+        HttpResponse r = w.handler(get("/api/detail?kind=cores"));
+        assert(r.status == 200 && has(r.body, "\"count\":9,") && has(r.body, "\"ts\":20,"));
+        r = w.handler(get("/api/detail?kind=cores&name=7"));                // one row a tick
+        assert(r.status == 200 && has(r.body, "\"count\":20,"));
+        for (uint64_t ts = 21; ts <= 25; ++ts) assert(w.ds.store(wide(ts, 1024)) == 0);
+        assert(w.ds.store(wide(26, 1)) == 0);
+        r = w.handler(get("/api/detail?kind=cores"));                       // 25601 rows: halved
+        assert(r.status == 200 && has(r.body, "\"count\":13,") && has(r.body, "\"ts\":26,") &&
+               has(r.body, "\"ts\":24,") && !has(r.body, "\"ts\":25,"));
     }
 
     // 7. /api/ws: not an upgrade → 400; an upgrade when unauthenticated

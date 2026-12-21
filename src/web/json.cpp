@@ -249,16 +249,11 @@ std::string sample_to_json(const Sample& s) {
     return out;
 }
 
-std::string detail_to_json(const budyk_detail_c& d) {
-    std::string out;
-    out.reserve(256 + d.ncores * 160 + (d.ndisks + d.nifaces) * 200 + d.nmounts * 320 +
-                d.nprocs * 160);
-    out.push_back('{');
-    append_names(&out, "collected", d.collected, metric_detail_name, kDetailAll);
-    if (d.baseline != 0) append_names(&out, "baseline", d.baseline, metric_detail_name, kDetailAll);
+void append_detail_lists(std::string* out_p, const DetailLists& l) {
+    std::string& out = *out_p;
     out.append("\"cores\":[");
-    for (uint32_t i = 0; i < d.ncores; ++i) {
-        const budyk_core_c& c = d.cores[i];
+    for (size_t i = 0; i < l.ncores; ++i) {
+        const budyk_core_c& c = l.cores[i];
         if (i > 0) out.push_back(',');
         out.push_back('{');
         append_kv_uint  (&out, "id",             c.id);             out.push_back(',');
@@ -272,8 +267,8 @@ std::string detail_to_json(const budyk_detail_c& d) {
         out.push_back('}');
     }
     out.append("],\"disks\":[");
-    for (uint32_t i = 0; i < d.ndisks; ++i) {
-        const budyk_disk_dev_c& x = d.disks[i];
+    for (size_t i = 0; i < l.ndisks; ++i) {
+        const budyk_disk_dev_c& x = l.disks[i];
         if (i > 0) out.push_back(',');
         out.push_back('{');
         append_kv_str   (&out, "name",                x.name);                out.push_back(',');
@@ -285,8 +280,8 @@ std::string detail_to_json(const budyk_detail_c& d) {
         out.push_back('}');
     }
     out.append("],\"interfaces\":[");
-    for (uint32_t i = 0; i < d.nifaces; ++i) {
-        const budyk_iface_c& x = d.ifaces[i];
+    for (size_t i = 0; i < l.nifaces; ++i) {
+        const budyk_iface_c& x = l.ifaces[i];
         if (i > 0) out.push_back(',');
         out.push_back('{');
         append_kv_str   (&out, "name",               x.name);               out.push_back(',');
@@ -301,8 +296,8 @@ std::string detail_to_json(const budyk_detail_c& d) {
         out.push_back('}');
     }
     out.append("],\"filesystems\":[");
-    for (uint32_t i = 0; i < d.nmounts; ++i) {
-        const budyk_mount_c& x = d.mounts[i];
+    for (size_t i = 0; i < l.nmounts; ++i) {
+        const budyk_mount_c& x = l.mounts[i];
         if (i > 0) out.push_back(',');
         out.push_back('{');
         append_kv_str   (&out, "mount",               x.mount);               out.push_back(',');
@@ -318,8 +313,8 @@ std::string detail_to_json(const budyk_detail_c& d) {
         out.push_back('}');
     }
     out.append("],\"processes\":[");
-    for (uint32_t i = 0; i < d.nprocs; ++i) {
-        const budyk_process_c& p = d.procs[i];
+    for (size_t i = 0; i < l.nprocs; ++i) {
+        const budyk_process_c& p = l.procs[i];
         const char state[2] = { p.state, '\0' };
         if (i > 0) out.push_back(',');
         out.push_back('{');
@@ -331,7 +326,24 @@ std::string detail_to_json(const budyk_detail_c& d) {
         append_kv_uint  (&out, "rss_bytes",   p.rss_bytes);
         out.push_back('}');
     }
-    out.append("]}");
+    out.push_back(']');
+}
+
+std::string detail_to_json(const budyk_detail_c& d) {
+    std::string out;
+    out.reserve(256 + d.ncores * 160 + (d.ndisks + d.nifaces) * 200 + d.nmounts * 320 +
+                d.nprocs * 160);
+    out.push_back('{');
+    append_names(&out, "collected", d.collected, metric_detail_name, kDetailAll);
+    if (d.baseline != 0) append_names(&out, "baseline", d.baseline, metric_detail_name, kDetailAll);
+    DetailLists l;
+    l.cores  = d.cores;  l.ncores  = d.ncores;
+    l.disks  = d.disks;  l.ndisks  = d.ndisks;
+    l.ifaces = d.ifaces; l.nifaces = d.nifaces;
+    l.mounts = d.mounts; l.nmounts = d.nmounts;
+    l.procs  = d.procs;  l.nprocs  = d.nprocs;
+    append_detail_lists(&out, l);
+    out.push_back('}');
     return out;
 }
 
