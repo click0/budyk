@@ -56,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three jobs, the 0.8.16 release's first attempt among them.
   `.github/scripts/apt-install.sh` now moves those sources aside on a
   GitHub runner before the update, and the job's log names each one.
+- **The unit test of the rules' CPU time limit passed only on a slow
+  CPU.** `test_lua_engine` ran 200 000 comparisons of 2 MiB strings and
+  expected the 10 s limit of a sanitized build to stop them; a CI runner
+  that compared at 45 us ran them all in 9 s. The test now sizes the
+  strings from what a comparison takes on the machine, so that the
+  loop holds some four limits of CPU.
 
 ## [0.8.16] — 2026-12-21
 
