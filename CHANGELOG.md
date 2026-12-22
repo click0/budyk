@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/api/range?level=all` could show a ring's first fold window
+  twice.** A folded L2 or L1 record is left out where a finer ring (L3,
+  a custom level) still holds the samples folded into it. The check
+  reached back a whole fold interval from the record, which is before
+  the window's first sample. When the ticks in a ring's first window
+  came unevenly (a slow one), that went further back than the ring
+  did, and the folded record was shown beside the samples. A ring that
+  has not wrapped has lost nothing, and now covers its first window.
+  `tests/smoke/serve.sh` met it under ThreadSanitizer on `main`.
+
 ## [0.8.17] — 2026-12-22
 
 `suggest-rules` now suggests a rule for each disk, from the per-disk

@@ -732,6 +732,57 @@ int main() {
         rmrf(d);
     }
 
+    // N+9. The first fold windows of rings that have not wrapped, their
+    //      samples spaced unevenly (a slow tick): a window's last sample
+    //      falls more than the rings' first spacing short of its interval.
+    //      Those rings lost nothing, so level=all shows their samples and
+    //      not the folded copies. tests/smoke/serve.sh met it under TSan:
+    //      the burst ring's first ticks took 390 ms, a later one longer.
+    {
+        const std::string d = mkdtmp();
+        TierManager tm;
+        std::vector<LevelRingSpec> custom = {{kFirstCustomLevel, "burst", 1}};
+        assert(tm.init(d.c_str(), 1, 1, 1, custom) == 0);
+        tm.set_fold_windows(100, 200);
+        const Level burst = static_cast<Level>(kFirstCustomLevel);
+        // The burst ring's first spacing is 39, so it stands from 961.
+        // The L1 window [1000, 1156], folded when 1300 comes, reached
+        // back from 1156 to 956 (the L2 windows, to 978 and 1056, were
+        // covered).
+        for (uint64_t ts : {1000ULL, 1039ULL, 1078ULL, 1117ULL, 1156ULL, 1300ULL}) {
+            assert(tm.store(mk(burst, ts)) == 0);
+        }
+        std::vector<Sample> l1;
+        assert(tm.query_level(Level::L1, 0, 0, 100, &l1) == 1);
+        assert(l1[0].folded && l1[0].timestamp_nanos == 1156);
+        std::vector<Sample> all;
+        assert(tm.query_all(0, 0, 100, &all) == 6);
+        for (const auto& x : all) assert(!x.folded && x.level == burst);
+        tm.close();
+        rmrf(d);
+    }
+    {
+        // L3 likewise, into L2's window: tier1 stands from 1990, and the
+        // L2 window [2000, 2050], folded when 2120 comes, reached back
+        // to 1950.
+        const std::string d = mkdtmp();
+        TierManager tm;
+        assert(tm.init(d.c_str(), 1, 1, 1) == 0);
+        tm.set_fold_windows(100, 200);
+        for (uint64_t ts : {2000ULL, 2010ULL, 2050ULL, 2120ULL, 2190ULL, 2400ULL}) {
+            assert(tm.store(mk(Level::L3, ts)) == 0);
+        }
+        std::vector<Sample> folded;
+        assert(tm.query_level(Level::L2, 0, 0, 100, &folded) == 2);     // 2050, 2190
+        assert(tm.query_level(Level::L1, 0, 0, 100, &folded) == 1);     // 2190
+        for (const auto& x : folded) assert(x.folded);
+        std::vector<Sample> all;
+        assert(tm.query_all(0, 0, 100, &all) == 6);
+        for (const auto& x : all) assert(!x.folded && x.level == Level::L3);
+        tm.close();
+        rmrf(d);
+    }
+
     std::printf("test_tier_manager: PASS\n");
     return 0;
 }
