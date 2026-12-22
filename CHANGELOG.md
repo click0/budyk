@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **FreeBSD on i386 and armv7 has the ICMP group.** It was left out:
+  `struct icmpstat`'s fields are `u_long`, 4 bytes there, and the
+  kernel keeps a `uint64_t` counter for each 8 bytes of a 64-bit
+  kernel's struct. A 64-bit kernel copied out more than a 32-bit
+  budyk's struct holds (ENOMEM). A 32-bit kernel copied out 47
+  counters, each two neighbouring fields. budyk now reads the counters
+  as `uint64_t` (`budyk_freebsd_icmp_totals()`). On a 64-bit kernel
+  every count is exact. On a 32-bit one the errors and destination
+  unreachable are exact, and the messages in and out are off by the
+  errors the kernel did not send about an ICMP error (`icps_oldicmp`).
 - **A YAML rules file could pass the transpiler and fail to load.** A
   name given twice, a `for_ticks` or `cooldown` past watch()'s
   1 000 000, or a `when` of `...` (a chunk's own varargs, not a

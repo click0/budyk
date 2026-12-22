@@ -2,6 +2,7 @@
 #ifndef BUDYK_SAMPLE_C_H
 #define BUDYK_SAMPLE_C_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -575,6 +576,25 @@ char budyk_freebsd_proc_counted_state(int stat, long tdflags, int p_system);
  *  down), and listed the export as local. */
 struct statfs;
 int budyk_freebsd_mount_hidden(const struct statfs* list, int n, int i);
+/** The ICMP group's counts, cumulative, as budyk_freebsd_icmp_totals()
+ *  reads them. */
+typedef struct budyk_icmp_totals_c {
+    uint64_t in;          /**< messages received: taken by type, and the malformed */
+    uint64_t out;         /**< messages the kernel sent */
+    uint64_t in_errors;   /**< received and dropped as malformed */
+    uint64_t in_unreach;  /**< destination unreachable received */
+} budyk_icmp_totals_c;
+/** The ICMP counts of net.inet.icmp.stats from the `n` uint64_t counters
+ *  the kernel copied out: one for each u_long of struct icmpstat on a
+ *  64-bit kernel (a 32-bit process on one too), every count exact; one
+ *  for each pair of them on a 32-bit kernel (i386, armv7: the kernel's
+ *  counters are a struct icmpstat's 8-byte slots, its u_long 4 bytes),
+ *  the errors and destination unreachable exact (source quench, which
+ *  no one sends, in with it), the messages in and out off by the errors
+ *  the kernel did not send about an ICMP error (icps_oldicmp). 0;
+ *  -EPROTO for a count that is neither, or a struct icmpstat this does
+ *  not know the pairs of; -EINVAL for a null pointer. */
+int budyk_freebsd_icmp_totals(const uint64_t* counters, size_t n, budyk_icmp_totals_c* out);
 int budyk_collect_proc_freebsd   (budyk_sample_c* s);
 int budyk_collect_proc_freebsd_ex(budyk_sample_c* s, budyk_detail_c* d);
 int budyk_collect_entropy_freebsd(budyk_sample_c* s);
