@@ -24,9 +24,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `standard` ticks ran, which read no lists.
   - `--ai` also sends each disk's distribution and its stretches above
     90 %; the prompt names the field.
+- **Three more fuzz targets** (`tests/fuzz/`), for what budyk reads from
+  outside and no target reached: a YAML rules file (what the
+  transpiler takes must load), the state files of the data_dir
+  (`rule_state.tsv`, `sessions.tsv`), and the LLM's reply to
+  `suggest-rules --ai`, its rules loaded in the rules sandbox. What
+  they found is under Fixed.
 
 ### Fixed
 
+- **A YAML rules file could pass the transpiler and fail to load.** A
+  name given twice, a `for_ticks` or `cooldown` past watch()'s
+  1 000 000, or a `when` of `...` (a chunk's own varargs, not a
+  function's) was taken, and the load then failed with a line of the
+  generated Lua chunk. Now the transpiler says which rule and why, as
+  it does for the rest: `rule 'a' is named twice (rules 1 and 3)`.
+- **The rules' state file could hold counts no rule can.** A count of
+  hits at 2147483647 overflowed on the next hit, and a cooldown longer
+  than the rule's own, or a negative count, kept the rule silent for as
+  many ticks. `rule_state.tsv` comes from a budyk with older settings,
+  or from another program. Each count is now cut to what its rule holds:
+  no more cooldown than its own, one hit short of firing at most.
+- **`suggest-rules --ai` printed the control bytes of the API's reply.**
+  An error that quoted the body, or its `stop_reason`, put an ESC from
+  it on the terminal as it was. They are now `?`, and the 200-byte cut
+  no longer splits a UTF-8 character.
 - **CI and the release install packages from Ubuntu's archive alone.**
   GitHub's runner images also carry other vendors' apt sources, and
   budyk installs nothing from them. On 21 December 2026 Microsoft's
@@ -34,6 +56,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three jobs, the 0.8.16 release's first attempt among them.
   `.github/scripts/apt-install.sh` now moves those sources aside on a
   GitHub runner before the update, and the job's log names each one.
+- **The unit test of the rules' CPU time limit passed only on a slow
+  CPU.** `test_lua_engine` ran 200 000 comparisons of 2 MiB strings and
+  expected the 10 s limit of a sanitized build to stop them; a CI runner
+  that compared at 45 us ran them all in 9 s. The test now sizes the
+  strings from what a comparison takes on the machine, so that the
+  loop holds some four limits of CPU.
 
 ## [0.8.16] — 2026-12-21
 

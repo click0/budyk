@@ -671,6 +671,43 @@ int main() {
         e.shutdown();
     }
 
+    // 23b. load_state() keeps each count within what its rule holds now:
+    //      hits at INT_MAX overflowed on the next hit, and a cooldown or a
+    //      negative count past the rule's own (a file of an older for_ticks
+    //      or cooldown, or another program's) kept it silent for as many
+    //      ticks. Found by fuzz_state.
+    {
+        char tmpl[] = "/tmp/budyk_state_XXXXXX";
+        const int fd = ::mkstemp(tmpl);
+        assert(fd >= 0);
+        const char text[] =
+            "# budyk rule state v1\n"
+            "99999999999\t2147483647\t4\thot\n"
+            "-5\t-2147483648\t1\tcool\n"
+            "7\t9\t2\tone\n";
+        assert(::write(fd, text, sizeof(text) - 1) == static_cast<ssize_t>(sizeof(text) - 1));
+        ::close(fd);
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('hot',  { when = function() return cpu.total_percent > 90 end,\n"
+            "                for_ticks = 3, cooldown = 5, action = function() end })\n"
+            "watch('cool', { when = function() return cpu.total_percent > 90 end,\n"
+            "                for_ticks = 2, action = function() end })\n"
+            "watch('one',  { when = function() return cpu.total_percent > 90 end,\n"
+            "                cooldown = 0, action = function() end })\n") == 0);
+        assert(e.load_state(tmpl) == 0);
+        const auto& r = e.rules();
+        assert(r[0].cooldown_remaining == 5 && r[0].consecutive_hits == 2 && r[0].fire_count == 4);
+        assert(r[1].cooldown_remaining == 0 && r[1].consecutive_hits == 0 && r[1].fire_count == 1);
+        assert(r[2].cooldown_remaining == 0 && r[2].consecutive_hits == 0 && r[2].fire_count == 2);
+        // 'cool' fires on its second hot tick, 'one' on its first.
+        assert(e.eval_tick(mk(95, 0, 0, 0)) == 1);
+        assert(e.eval_tick(mk(95, 0, 0, 0)) == 2);
+        e.shutdown();
+        ::unlink(tmpl);
+    }
+
     // 24. Alert channels survive shutdown()/init() — the dispatcher is a
     //     LuaEngine member, not tied to the Lua state. This is the exact
     //     invariant the SIGHUP reload path relies on: it must NOT
@@ -2249,23 +2286,8 @@ int main() {
         assert(e.init(false) == 0);
         const uint64_t limit = e.cpu_limit_ns();          // 1 s at the defaults (10 s sanitized)
         assert(limit == 1000000000ULL || limit == 10000000000ULL);
-        assert(e.load_string(
-            "a = string.rep('x', 2 << 20)\n"
-            "b = string.rep('x', 2 << 20)\n"
-            "watch('cmp', { when = function()\n"
-            "  for i = 1, 200000 do if a == b then end end\n"
-            "  return false\n"
-            "end })\n") == 0);
-        // The clock is read once a hook interval (1000 instructions, some
-        // 260 of these comparisons), so the limit may be overrun by one:
-        // 40 ms here, where the interval then shrinks, but seconds on an
-        // emulated CPU, where the first interval crosses the limit by
-        // itself. The allowance is two intervals of nothing but
-        // comparisons, at what 100 of them take on this machine: on
-        // FreeBSD arm64 under QEMU, 100 comparisons of 4 MiB strings took
-        // 36 ms each, and the call that followed was stopped after 27 s,
-        // not the 10 s that speed gives one interval. Both
-        // are the thread's CPU time, as the limit is.
+        // What a comparison of two 2 MiB strings takes on this machine,
+        // in the thread's CPU time, as the limit is.
         LuaEngine probe;
         assert(probe.init(false) == 0);
         assert(probe.load_string(
@@ -2280,21 +2302,60 @@ int main() {
         cmp_cpu = (cpu_now() - p0) / 100;
         assert(probe.rules()[0].last_error.empty());
         probe.shutdown();
+        // The comparisons must cost some times the limit's share of an
+        // instruction (1 us, 10 us sanitized), or the loop ends under the
+        // CPU limit, or at the instruction limit: compared as globals,
+        // five instructions a pass, 2 MiB strings took 9 us an
+        // instruction on a CI runner, and 200 000 comparisons ended in
+        // 9 s, under the sanitized limit of 10 s. Here a comparison is
+        // some two instructions (locals, eight a pass), and the strings
+        // are doubled until it costs four times their share: the 50 000
+        // passes, 850 000 instructions, take nearly four limits of CPU.
+        // No more than 8 MiB: the load's allocations are charged too, 64
+        // bytes an instruction, and two strings of 16 MiB and their
+        // buffers are the whole limit.
+        const double share = static_cast<double>(limit) / 1e9 /
+                             static_cast<double>(LuaEngine::kDefaultInstructionLimit);
+        int mib = 2;
+        while (cmp_cpu * mib / 2 < 4 * share * 17 / 8 && mib < 8) mib *= 2;
+        const double cmp = cmp_cpu * mib / 2;             // one of the loop's comparisons, s
+        e.set_limits(LuaEngine::kDefaultInstructionLimit, static_cast<size_t>(4 * mib + 8) << 20);
+        assert(e.cpu_limit_ns() == limit);
+        char chunk[512];
+        std::snprintf(chunk, sizeof(chunk),
+            "a = string.rep('x', %d << 20)\n"
+            "b = string.rep('x', %d << 20)\n"
+            "watch('cmp', { when = function()\n"
+            "  local x, y = a, b\n"
+            "  for i = 1, 50000 do\n"
+            "    if x == y then end if x == y then end if x == y then end if x == y then end\n"
+            "    if x == y then end if x == y then end if x == y then end if x == y then end\n"
+            "  end\n"
+            "  return false\n"
+            "end })\n", mib, mib);
+        assert(e.load_string(chunk) == 0);
+        // The clock is read once a hook interval (1000 instructions, some
+        // 470 of these comparisons), so the limit may be overrun by one:
+        // milliseconds here, where the interval then shrinks, but seconds
+        // on an emulated CPU, where the first interval crosses the limit
+        // by itself: on FreeBSD arm64 under QEMU, 100 comparisons of 4
+        // MiB strings took 36 ms each, and a call was stopped after
+        // nearly three intervals' time. The allowance is some eight.
         const auto w0 = std::chrono::steady_clock::now();
         const double t0 = cpu_now();
         assert(e.eval_tick(mk(0, 0, 0, 0)) == 0);
         const double took = cpu_now() - t0;
         std::fprintf(stderr, "test_lua_engine: 45c took %.3f s of CPU (%.3f s wall), %llu clock "
-                     "reads, %.3f ms of CPU a comparison, limit %.3f s\n", took,
+                     "reads, %.3f ms of CPU a comparison of %d MiB, limit %.3f s\n", took,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count(),
-                     static_cast<unsigned long long>(e.clock_reads()), cmp_cpu * 1e3,
+                     static_cast<unsigned long long>(e.clock_reads()), cmp * 1e3, mib,
                      static_cast<double>(limit) / 1e9);
         char want[64];
         std::snprintf(want, sizeof(want), "CPU time limit of %llu ms exceeded",
                       static_cast<unsigned long long>(limit / 1000000));
         assert(e.rules()[0].last_error.find(want) != std::string::npos);
-        // Some 30 s unbounded (200 000 comparisons).
-        assert(took < static_cast<double>(limit) / 1e9 + 2000 * cmp_cpu + 0.5);
+        // Four limits or more unbounded (400 000 comparisons).
+        assert(took < static_cast<double>(limit) / 1e9 + 4000 * cmp + 0.5);
         // The CPU time is each call's, not the engine's: rules that each
         // take a few ms, tick after tick, past the limit in all, run on.
         LuaEngine busy;

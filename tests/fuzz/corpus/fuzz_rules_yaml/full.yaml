@@ -1,0 +1,14 @@
+rules:
+  - name: hot_cpu
+    when: cpu.total_percent > 90
+    for_ticks: 3
+    cooldown: 10
+    severity: Critical
+    action: escalate
+    message: "CPU \"hot\"\tfor 3 ticks"
+  - name: low_mem
+    when: mem.available_percent < 10 and swap.used_percent > 50 -- a comment
+    action: log
+  - name: disk_sda
+    when: disk.devices["sda"] and disk.devices["sda"].busy_percent > 90
+    message:

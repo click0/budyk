@@ -27,11 +27,12 @@ failed=
 for t in $targets; do
     mkdir -p "$OUT/corpus/$t"
     echo "=== $t, ${SECONDS_EACH} s"
-    # The config loader logs a bad value, the hub a dropped client, on
-    # stderr: a line an input. -close_fd_mask=2 sends the target's stderr
-    # to /dev/null, libFuzzer's own output and a sanitizer's report not.
+    # The config loader logs a bad value, the hub a dropped client, an
+    # LLM reply's rules their alerts, on stderr: a line an input.
+    # -close_fd_mask=2 sends the target's stderr to /dev/null,
+    # libFuzzer's own output and a sanitizer's report not.
     case $t in
-        fuzz_config|fuzz_ws_frames) quiet=-close_fd_mask=2 ;;
+        fuzz_config|fuzz_ws_frames|fuzz_llm_reply) quiet=-close_fd_mask=2 ;;
         *) quiet= ;;
     esac
     # -timeout: an input that runs past 10 s is a hang; -rss_limit_mb:

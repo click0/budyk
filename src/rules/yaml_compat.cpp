@@ -2,6 +2,7 @@
 #include "rules/yaml_compat.h"
 #include "core/parse_int.h"
 #include "rules/alert.h"
+#include "rules/lua_stdlib.h"
 #include "util/text_file.h"
 #include "util/yaml_dom.h"
 
@@ -12,10 +13,11 @@ extern "C" {
 }
 
 #include <cerrno>
-#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <string>
 
 namespace budyk {
 
@@ -111,32 +113,48 @@ int read_rule_fields(yaml_document_t* doc, const yaml_node_t* item, const std::s
 // Lua reads `when` before the file is put together: a syntax error in
 // the generated chunk named a line of that chunk and its first rule
 // (`[string "watch("r1", {..."]:56: 'end' expected`); here it names the
-// rule and the line of the YAML file. `L` is a scratch state (nullptr
-// when none could be made: the load's own check then stands).
+// rule and the line of the YAML file. Twice: alone, as `return <when>`,
+// so it is one list of expressions (nothing in it ends the function it
+// goes in); then where transpile_rule() puts it, in a function in a
+// table in a call, which takes no `...` (a chunk's own varargs) and
+// nests a few levels deeper (Lua's limit on nesting). `L` is a scratch
+// state (nullptr when none could be made: the load's own check then
+// stands).
 int check_when(lua_State* L, const char* when, const yaml_node_t* when_node,
                const std::string& who, std::string* error) {
     if (L == nullptr) return 0;
-    const std::string chunk = std::string("return ") + when;
-    const int rc = luaL_loadbufferx(L, chunk.data(), chunk.size(), "=when", "t");
-    if (rc == LUA_OK) {
-        lua_pop(L, 1);
-        return 0;
+    const std::string alone = std::string("return ") + when;
+    const std::string placed = std::string("watch(\"\", {\n  when = function() return ") + when +
+                               "\n  end })";
+    for (const std::string* chunk : {&alone, &placed}) {
+        if (luaL_loadbufferx(L, chunk->data(), chunk->size(), "=when", "t") == LUA_OK) {
+            lua_pop(L, 1);
+            continue;
+        }
+        const char* msg = lua_tostring(L, -1);
+        std::string what = msg != nullptr ? msg : "cannot parse";
+        // "when:<line>: " is the chunk and its line, both ours.
+        if (what.compare(0, 5, "when:") == 0) {
+            size_t i = 5;
+            while (i < what.size() && what[i] >= '0' && what[i] <= '9') ++i;
+            if (i > 5 && what.compare(i, 2, ": ") == 0) what.erase(0, i + 2);
+        }
+        *error = who;
+        *error += ": 'when' (line ";
+        *error += std::to_string(when_node->start_mark.line + 1);
+        *error += ") does not parse: ";
+        *error += what;
+        lua_settop(L, 0);
+        return -EINVAL;
     }
-    const char* msg = lua_tostring(L, -1);
-    std::string what = msg != nullptr ? msg : "cannot parse";
-    // "when:1: " is the chunk and the line, both ours.
-    if (what.compare(0, 8, "when:1: ") == 0) what.erase(0, 8);
-    *error = who + ": 'when' (line " + std::to_string(when_node->start_mark.line + 1) +
-             ") does not parse: " + what;
-    lua_pop(L, 1);
-    lua_settop(L, 0);
-    return -EINVAL;
+    return 0;
 }
 
 // The rule's place in an error message: its name once it has one, else
 // its position in the list (from 1).
 int transpile_rule(yaml_document_t* doc, const yaml_node_t* item, size_t index,
-                   lua_State* L, std::string* out, std::string* error) {
+                   lua_State* L, std::map<std::string, size_t>* names, std::string* out,
+                   std::string* error) {
     const std::string at = "rule " + std::to_string(index);
     if (item == nullptr || item->type != YAML_MAPPING_NODE) {
         *error = at + " is not a mapping (name:, when:, ...)";
@@ -155,6 +173,13 @@ int transpile_rule(yaml_document_t* doc, const yaml_node_t* item, size_t index,
         return -EINVAL;
     }
     const std::string who = "rule '" + std::string(name) + "'";
+    // watch() takes a name once: the second failed the load, with a line
+    // of the generated chunk.
+    if (const auto seen = names->emplace(name, index); !seen.second) {
+        *error = who + " is named twice (rules " + std::to_string(seen.first->second) + " and " +
+                 std::to_string(index) + "): each rule needs a name of its own";
+        return -EINVAL;
+    }
     if (when == nullptr || when[0] == '\0') {
         *error = who + ": no 'when'";
         return -EINVAL;
@@ -177,15 +202,17 @@ int transpile_rule(yaml_document_t* doc, const yaml_node_t* item, size_t index,
     const char* action    = fields[5];
     const char* message   = fields[6];
 
-    // Whole non-negative integers; "5s", "-1" or "abc" is an error, not
-    // a silently dropped field.
+    // Whole non-negative integers, no more than watch() takes; "5s",
+    // "-1" or "abc" is an error, not a silently dropped field.
+    const std::string range = " is not a whole number of ticks from 0 to " +
+                              std::to_string(kMaxRuleTicks);
     long for_ticks_v = 0, cooldown_v = 0;
-    if (for_ticks != nullptr && !parse_int_full(for_ticks, 0, INT_MAX, &for_ticks_v)) {
-        *error = who + ": for_ticks '" + for_ticks + "' is not a whole number of ticks";
+    if (for_ticks != nullptr && !parse_int_full(for_ticks, 0, kMaxRuleTicks, &for_ticks_v)) {
+        *error = who + ": for_ticks '" + for_ticks + "'" + range;
         return -EINVAL;
     }
-    if (cooldown != nullptr && !parse_int_full(cooldown, 0, INT_MAX, &cooldown_v)) {
-        *error = who + ": cooldown '" + cooldown + "' is not a whole number of ticks";
+    if (cooldown != nullptr && !parse_int_full(cooldown, 0, kMaxRuleTicks, &cooldown_v)) {
+        *error = who + ": cooldown '" + cooldown + "'" + range;
         return -EINVAL;
     }
 
@@ -260,10 +287,11 @@ int walk_sequence(yaml_document_t* doc, const yaml_node_t* seq, lua_State* L,
         return -EINVAL;
     }
     size_t index = 0;
+    std::map<std::string, size_t> names;   // each name's rule
     for (auto* it = seq->data.sequence.items.start;
          it     != seq->data.sequence.items.top; ++it) {
         const yaml_node_t* item = yaml_document_get_node(doc, *it);
-        const int r = transpile_rule(doc, item, ++index, L, out, error);
+        const int r = transpile_rule(doc, item, ++index, L, &names, out, error);
         if (r != 0) return r;
     }
     return 0;

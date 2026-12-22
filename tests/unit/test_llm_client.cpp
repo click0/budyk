@@ -258,6 +258,34 @@ int main() {
         ::rmdir(dir.c_str());
     }
 
+    // 10. llm_rules_from_reply(): the rules of a reply, its code fence off,
+    //     or why not on one line of printable text. The body is the API's
+    //     or anyone's between it and budyk: an ESC in an error page or in
+    //     the stop_reason reached the terminal as it was. Found writing
+    //     fuzz_llm_reply.
+    {
+        std::string rules, why;
+        assert(llm_rules_from_reply("{\"content\":[{\"type\":\"text\",\"text\":"
+                                    "\"```lua\\nwatch('a', {})\\n```\"}],\"stop_reason\":\"end_turn\"}",
+                                    &rules, &why) == 0);
+        assert(rules == "watch('a', {})\n" && why.empty());
+
+        assert(llm_rules_from_reply("<html>\x1b]0;owned\x07\r\n502\x7f</html>", &rules, &why) == -5);
+        assert(why == "no text in the API response: <html>?]0;owned?  502?</html>");
+
+        assert(llm_rules_from_reply("{\"content\":[{\"type\":\"text\",\"text\":\"x\"}],"
+                                    "\"stop_reason\":\"max_tokens\\u001b[2J\\n\"}",
+                                    &rules, &why) == -6);
+        assert(why == "the reply did not end normally (stop_reason max_tokens?[2J): "
+                      "it is not a whole rules file");
+
+        // Cut at 200 bytes, not inside a character: 199 bytes and a
+        // two-byte 'é' keep the 199.
+        const std::string body = std::string(199, 'a') + "\xc3\xa9" + "tail";
+        assert(llm_rules_from_reply(body, &rules, &why) == -5);
+        assert(why == "no text in the API response: " + std::string(199, 'a') + "...");
+    }
+
     std::printf("test_llm_client: PASS\n");
     return 0;
 }

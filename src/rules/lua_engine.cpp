@@ -14,6 +14,7 @@ extern "C" {
 #include <lualib.h>
 }
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <strings.h>
@@ -768,8 +769,14 @@ int LuaEngine::load_state(const char* path) {
 
         for (auto& r : rules_) {
             if (r.name == name) {
-                r.cooldown_remaining = static_cast<int>(cd);
-                r.consecutive_hits   = static_cast<int>(ch);
+                // Counts the rule can hold now: the file may be of an
+                // older for_ticks or cooldown, or of another program. Hits
+                // at INT_MAX overflowed on the next one, and a cooldown or
+                // a negative count past the rule's own kept it silent for
+                // as many ticks; as many hits as fire it fire on the next.
+                const long max_hits = r.for_ticks > 1 ? r.for_ticks - 1 : 0;
+                r.cooldown_remaining = static_cast<int>(std::clamp<long>(cd, 0, r.cooldown_ticks));
+                r.consecutive_hits   = static_cast<int>(std::clamp<long>(ch, 0, max_hits));
                 r.fire_count         = fc;
                 break;
             }

@@ -47,4 +47,14 @@ std::string llm_extract_response_text(const std::string& body);
 /// "max_tokens", ...; empty when there is none (or it is null).
 std::string llm_extract_stop_reason(const std::string& body);
 
+/// The rules in a /v1/messages response body, as suggest_rules_llm()
+/// takes them from curl's output: the first text block, a code fence
+/// around it ("```lua" ... "```") taken off. Returns 0, or as
+/// suggest_rules_llm() does, with why in `error` (optional): -5 when the
+/// body has no text (an API error: the body, on one line), -6 when the
+/// reply was cut off (`stop_reason` other than end_turn). The API's
+/// reply is anyone's between it and budyk: tests/fuzz/fuzz_llm_reply.cpp.
+int llm_rules_from_reply(const std::string& body, std::string* rules,
+                         std::string* error = nullptr);
+
 } // namespace budyk

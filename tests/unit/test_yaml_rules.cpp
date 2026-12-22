@@ -158,7 +158,7 @@ int main() {
         assert(yaml_rules_to_lua("- name: a\n  when: \"true\"\n- name: b\n", &lua, &err) != 0);
         assert(err == "rule 'b': no 'when'");
         assert(yaml_rules_to_lua("- name: n\n  when: \"true\"\n  for_ticks: 5s\n", &lua, &err) != 0);
-        assert(err == "rule 'n': for_ticks '5s' is not a whole number of ticks");
+        assert(err == "rule 'n': for_ticks '5s' is not a whole number of ticks from 0 to 1000000");
         assert(yaml_rules_to_lua("- name: n\n  when: |\n    1\n    2\n", &lua, &err) != 0);
         assert(contains(err, "rule 'n': 'when' must be one line"));
         assert(yaml_rules_to_lua("- 7\n", &lua, &err) != 0);
@@ -206,13 +206,14 @@ int main() {
     }
 
     // 8b. for_ticks / cooldown must be whole non-negative numbers: "5s",
-    //     "-1", "abc", "1.5" or past INT_MAX is an error (atoi() used to
-    //     turn them into 5, nothing, 0, 1 or a wrapped value). 0 is
-    //     accepted; for_ticks 0 is the default and is left out.
+    //     "-1", "abc", "1.5" or past watch()'s 1000000 is an error (atoi()
+    //     used to turn them into 5, nothing, 0, 1 or a wrapped value). 0
+    //     is accepted; for_ticks 0 is the default and is left out.
     {
         const char* bad[] = { "for_ticks: 5s", "for_ticks: -1", "for_ticks: abc",
                               "cooldown: 1.5", "cooldown: -1", "cooldown: ''",
-                              "cooldown: 99999999999" };
+                              "cooldown: 99999999999", "for_ticks: 1000001",
+                              "cooldown: 2147483647" };
         for (const char* field : bad) {
             const std::string y = std::string("- name: n\n  when: \"true\"\n  ") + field + "\n";
             std::string lua;
@@ -455,6 +456,42 @@ int main() {
         assert(contains(err, "not a regular file"));
         ::unlink(fifo.c_str());
         ::rmdir(dir);
+    }
+
+    // 23. What the transpiler takes, the engine loads: a rule that
+    //     watch() refuses failed the load with a line of the generated
+    //     chunk (`rules.yaml:13: watch(a): a rule of that name is
+    //     already registered`), not the rule and the line of the YAML.
+    //     Found by fuzz_rules_yaml.
+    {
+        std::string lua, err;
+        // A name twice.
+        assert(yaml_rules_to_lua("- name: a\n  when: 'true'\n- name: b\n  when: 'true'\n"
+                                 "- name: a\n  when: 'false'\n", &lua, &err) != 0);
+        assert(err == "rule 'a' is named twice (rules 1 and 3): each rule needs a name of its own");
+        // Counts past watch()'s range: 1000000 is the most.
+        assert(yaml_rules_to_lua("- name: n\n  when: 'true'\n  for_ticks: 1000001\n", &lua, &err) != 0);
+        assert(err == "rule 'n': for_ticks '1000001' is not a whole number of ticks from 0 to 1000000");
+        assert(yaml_rules_to_lua("- name: n\n  when: 'true'\n  cooldown: 1000001\n", &lua, &err) != 0);
+        assert(err == "rule 'n': cooldown '1000001' is not a whole number of ticks from 0 to 1000000");
+        // `...` is a chunk's varargs: `return ...` parses alone, not in
+        // the function the rule's `when` goes in.
+        assert(yaml_rules_to_lua("- name: v\n  when: '...'\n", &lua, &err) != 0);
+        assert(contains(err, "rule 'v': 'when' (line 2) does not parse: cannot use '...' outside a vararg function"));
+        // What it takes loads, the largest counts included.
+        lua.clear();
+        assert(yaml_rules_to_lua("- name: a\n  when: 'true'\n  for_ticks: 1000000\n  cooldown: 1000000\n"
+                                 "- name: b\n  when: select('#', 1, 2) == 2\n", &lua, &err) == 0);
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_buffer(lua, "=rules.yaml") == 0);
+        assert(e.rule_count() == 2);
+        assert(e.rules()[0].for_ticks == 1000000 && e.rules()[0].cooldown_ticks == 1000000);
+        e.shutdown();
+        // The `when` still cannot end its function, alone or placed.
+        assert(yaml_rules_to_lua("- name: x\n  when: 1 end, for_ticks = 1 }) watch('y', { when = function() return 1\n",
+                                 &lua, &err) != 0);
+        assert(contains(err, "rule 'x': 'when' (line 2) does not parse: "));
     }
 
     std::printf("test_yaml_rules: PASS\n");

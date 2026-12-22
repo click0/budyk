@@ -1,0 +1,4 @@
+- name: low_mem
+  when: mem.available_percent < 10
+- name: low_mem
+  when: mem.available_percent < 5
