@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`rule_state.tsv`, `sessions.tsv`), and the LLM's reply to
   `suggest-rules --ai`, its rules loaded in the rules sandbox. What
   they found is under Fixed.
+- **A fuzz target for the rules sandbox itself** (`fuzz_rules_lua`).
+  It loads a Lua rules file under small limits and runs it for a few
+  ticks, with groups missing, the detail lists and `files`. The heap
+  must stay within its limit, alerts within theirs, and the saved state
+  must load back. Its seeds are the example rules and the bindings'
+  corners. `tests/fuzz/run.sh` now passes a target's words
+  (`tests/fuzz/<target>.dict`) to the fuzzer. It found nothing to fix
+  in 1.5 million inputs.
 
 ### Fixed
 

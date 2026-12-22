@@ -28,18 +28,21 @@ for t in $targets; do
     mkdir -p "$OUT/corpus/$t"
     echo "=== $t, ${SECONDS_EACH} s"
     # The config loader logs a bad value, the hub a dropped client, an
-    # LLM reply's rules their alerts, on stderr: a line an input.
-    # -close_fd_mask=2 sends the target's stderr to /dev/null,
+    # LLM reply's rules and a rules file their alerts, on stderr: a line
+    # an input. -close_fd_mask=2 sends the target's stderr to /dev/null,
     # libFuzzer's own output and a sanitizer's report not.
     case $t in
-        fuzz_config|fuzz_ws_frames|fuzz_llm_reply) quiet=-close_fd_mask=2 ;;
+        fuzz_config|fuzz_ws_frames|fuzz_llm_reply|fuzz_rules_lua) quiet=-close_fd_mask=2 ;;
         *) quiet= ;;
     esac
+    # A target's words, where it has them (tests/fuzz/<target>.dict).
+    dict=
+    [ -f "$HERE/$t.dict" ] && dict=-dict="$HERE/$t.dict"
     # -timeout: an input that runs past 10 s is a hang; -rss_limit_mb:
     # past 2 GiB, a leak or an unbounded allocation.
     if "$BUILD/tests/fuzz/$t" "$OUT/corpus/$t" "$HERE/corpus/$t" \
             -max_total_time="$SECONDS_EACH" -timeout=10 -rss_limit_mb=2048 \
-            -artifact_prefix="$OUT/$t-" -print_final_stats=1 $quiet > "$OUT/$t.log" 2>&1; then
+            -artifact_prefix="$OUT/$t-" -print_final_stats=1 $quiet ${dict:+"$dict"} > "$OUT/$t.log" 2>&1; then
         grep -E '^stat::number_of_executed_units|^#[0-9]+.*DONE' "$OUT/$t.log" | tail -1
     else
         echo "FAIL: $t (log: $OUT/$t.log)"

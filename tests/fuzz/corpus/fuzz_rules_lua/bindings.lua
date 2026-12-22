@@ -1,0 +1,16 @@
+watch("cores", { when = function()
+  local n = 0
+  for _, c in ipairs(cpu.cores) do if c.total_percent > 30 then n = n + 1 end end
+  return n > 0
+end, action = { alert, escalate }, message = "a core busy" })
+watch("disk", { when = function()
+  for _, d in ipairs(disk.devices) do if d.busy_percent > 50 then return true end end
+  return false
+end, severity = "critical" })
+watch("fs", { when = function() return fs.mounts[1] and fs.mounts[1].used_percent > 90 end,
+  action = function() alert("fs_full", "warning", "root at " .. fs.mounts[1].used_percent) end })
+watch("top", { when = function() local p = proc.top[1]; return p ~= nil and p.name == "busy" end,
+  action = "log" })
+watch("files", { when = function() return files["/etc/passwd"].tampered end,
+  action = { alert, function() pcall(freeze, "busy") end } })
+watch("iface", { when = function() return net.interfaces[1].up end, for_ticks = 2, cooldown = 3 })
