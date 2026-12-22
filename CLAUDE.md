@@ -440,8 +440,8 @@ The gates a local build does not show:
   and confirm the test fails — and confirm the broken build actually
   compiled under `-Werror`, or the old binary runs and the check proves
   nothing. A parser of what comes from outside (a request, a frame, a
-  file under `/proc`, the config, a YAML rules file, a ring, a state
-  file in the data_dir, the LLM's reply) has a fuzz target in
+  file under `/proc`, the config, a rules file, Lua or YAML, a ring, a
+  state file in the data_dir, the LLM's reply) has a fuzz target in
   `tests/fuzz/`; an input a fuzzer found goes in the target's `corpus/`
   once fixed, with a unit test of the fix.
 - Squash-merge; after the merge, confirm the tree on `main` is identical to
