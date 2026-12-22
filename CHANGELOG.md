@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.17] — 2026-12-22
+
+`suggest-rules` now suggests a rule for each disk, from the per-disk
+history 0.8.16 began to keep. Four new fuzz targets reach what budyk
+reads from outside and no target reached before: a YAML rules file, the
+state files of the data_dir, the LLM's reply, and a Lua rules file in
+the sandbox. The first three found the faults fixed here. FreeBSD on
+i386 and armv7 now has the ICMP group. The record formats are 0.8.16's
+(codec v10), so its rings are used as they are. The libraries are
+unchanged too (libyaml 0.2.7, Lua 5.4.8, Argon2 20190702, from
+budyk-static-deps 1.0.1).
+
 ### Added
 
 - **`suggest-rules` suggests a rule for each disk.** Spec §3.7.1's
@@ -3055,6 +3067,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.17]: https://github.com/click0/budyk/releases/tag/v0.8.17
 [0.8.16]: https://github.com/click0/budyk/releases/tag/v0.8.16
 [0.8.15]: https://github.com/click0/budyk/releases/tag/v0.8.15
 [0.8.14]: https://github.com/click0/budyk/releases/tag/v0.8.14
