@@ -23,12 +23,78 @@
 #include <netinet/icmp_var.h>
 
 #include <errno.h>
+#include <stddef.h>
 #include <string.h>
 
 /* Per-second rate of a cumulative counter; 0 when it went backwards. */
 static double rate(uint64_t now, uint64_t prev, uint64_t dns) {
     if (now < prev || dns == 0) return 0.0;
     return (double)(now - prev) * 1.0e9 / (double)dns;
+}
+
+/* struct icmpstat's fields by their place among its u_longs. */
+#define ICMP_FIELD(f) (offsetof(struct icmpstat, f) / sizeof(u_long))
+#define ICMP_FIELDS   (sizeof(struct icmpstat) / sizeof(u_long))
+
+/* Whether a 32-bit kernel's pairs of fields are the ones
+ * budyk_freebsd_icmp_totals() reads: each run of fields it sums starts
+ * a pair and ends one, and the three that do not (the suppressed errors
+ * beside the echo replies sent, the replies sent beside the echo replies
+ * received) are where it takes them. A struct icmpstat of another
+ * layout leaves the group out on such a kernel, as before. */
+static int icmp_pairs_known(void) {
+    const size_t out0 = ICMP_FIELD(icps_outhist), in0 = ICMP_FIELD(icps_inhist);
+    return ICMP_FIELDS % 2 == 0 && out0 % 2 == 1 && in0 % 2 == 1 &&
+           (out0 + ICMP_MAXTYPE) % 2 == 1 && (in0 + ICMP_MAXTYPE) % 2 == 1 &&
+           ICMP_FIELD(icps_oldicmp) + 1 == out0 && ICMP_FIELD(icps_reflect) + 1 == in0 &&
+           ICMP_FIELD(icps_badcode) % 2 == 0 &&
+           ICMP_FIELD(icps_tooshort) == ICMP_FIELD(icps_badcode) + 1 &&
+           ICMP_FIELD(icps_checksum) == ICMP_FIELD(icps_badcode) + 2 &&
+           ICMP_FIELD(icps_badlen) == ICMP_FIELD(icps_badcode) + 3 &&
+           (in0 + ICMP_UNREACH) % 2 == 0 && ICMP_ECHOREPLY == 0 &&
+           (out0 + ICMP_TSTAMPREPLY) % 2 == 1 && (out0 + ICMP_MASKREPLY) % 2 == 1;
+}
+
+int budyk_freebsd_icmp_totals(const uint64_t* c, size_t n, budyk_icmp_totals_c* t) {
+    if (c == NULL || t == NULL) return -EINVAL;
+    memset(t, 0, sizeof(*t));
+    const size_t out0 = ICMP_FIELD(icps_outhist), in0 = ICMP_FIELD(icps_inhist);
+    if (n >= ICMP_FIELDS) {
+        /* A 64-bit kernel's: a counter a field. Errors in: what
+         * icmp_input() dropped as malformed; messages in: those it took,
+         * by type, and the errors, as Linux counts InMsgs. */
+        t->in_errors = c[ICMP_FIELD(icps_badcode)] + c[ICMP_FIELD(icps_tooshort)] +
+                       c[ICMP_FIELD(icps_checksum)] + c[ICMP_FIELD(icps_badlen)];
+        t->in = t->in_errors;
+        for (size_t i = 0; i <= ICMP_MAXTYPE; ++i) {
+            t->in  += c[in0 + i];
+            t->out += c[out0 + i];
+        }
+        t->in_unreach = c[in0 + ICMP_UNREACH];
+        return 0;
+    }
+    if (n != (ICMP_FIELDS + 1) / 2 || !icmp_pairs_known()) return -EPROTO;
+    /* A 32-bit kernel's: it keeps a uint64_t counter for each 8 bytes of
+     * struct icmpstat (VNET_PCPUSTAT_ADD: offsetof / 8), where a u_long
+     * is 4, so each counter is two neighbouring fields. The errors in
+     * are two pairs of their own, and destination unreachable is paired
+     * with source quench, which no one sends (RFC 6633). The messages
+     * sent are the pairs of outhist, the first of them with icps_oldicmp
+     * (an error not sent, about an ICMP error: rare). The messages taken
+     * are the pairs of inhist less icps_reflect, the first of them: the
+     * echo, timestamp and mask replies the kernel sent, counted in
+     * outhist with them (icmp_input()), in pairs with the suppressed
+     * errors and the timestamp and mask requests, which it never sends.
+     * Both are off by icps_oldicmp. */
+    t->in_errors  = c[ICMP_FIELD(icps_badcode) / 2] + c[ICMP_FIELD(icps_checksum) / 2];
+    t->in_unreach = c[(in0 + ICMP_UNREACH) / 2];
+    uint64_t in = 0;
+    for (size_t k = out0 / 2; k <= (out0 + ICMP_MAXTYPE) / 2; ++k) t->out += c[k];
+    for (size_t k = in0 / 2; k <= (in0 + ICMP_MAXTYPE) / 2; ++k) in += c[k];
+    const uint64_t replies = c[(out0 + ICMP_ECHOREPLY) / 2] + c[(out0 + ICMP_TSTAMPREPLY) / 2] +
+                             c[(out0 + ICMP_MASKREPLY) / 2];
+    t->in = t->in_errors + (in > replies ? in - replies : 0);
+    return 0;
 }
 
 int budyk_collect_netstat_freebsd(budyk_netstat_ctx_c* ctx, budyk_sample_c* s) {
@@ -52,28 +118,23 @@ int budyk_collect_netstat_freebsd(budyk_netstat_ctx_c* ctx, budyk_sample_c* s) {
     memset(&udps, 0, sizeof(udps));
     const int udp_ok = sysctlbyname("net.inet.udp.stats", &udps, &len, NULL, 0) == 0;
 
-    struct icmpstat icmps;
-    len = sizeof(icmps);
-    memset(&icmps, 0, sizeof(icmps));
-#if defined(__LP64__)
-    const int icmp_ok = sysctlbyname("net.inet.icmp.stats", &icmps, &len, NULL, 0) == 0;
-#else
-    /* struct icmpstat's fields are u_long, 4 bytes here, where the kernel
-     * keeps (and copies out) a uint64_t for each: the sysctl fails on a
-     * 64-bit kernel and folds two fields into one on a 32-bit one (the
-     * echo replies counted as other types). The group is left out. */
-    const int icmp_ok = 0;
-#endif
-    /* Errors in: what icmp_input() dropped as malformed; messages in:
-     * those it took, by type, and the errors, as Linux counts InMsgs. */
-    const uint64_t ierr = (uint64_t)icmps.icps_badcode + (uint64_t)icmps.icps_tooshort +
-                          (uint64_t)icmps.icps_checksum + (uint64_t)icmps.icps_badlen;
-    uint64_t iin = ierr, iout = 0;
-    for (int t = 0; t <= ICMP_MAXTYPE; ++t) {
-        iin  += (uint64_t)icmps.icps_inhist[t];
-        iout += (uint64_t)icmps.icps_outhist[t];
-    }
-    const uint64_t iunr = (uint64_t)icmps.icps_inhist[ICMP_UNREACH];
+    /* The kernel copies out a uint64_t counter for each u_long of a
+     * 64-bit kernel's struct icmpstat, which is room for all of them:
+     * where u_long is 4 bytes (i386, armv7), struct icmpstat itself is
+     * half that, and the sysctl failed on a 64-bit kernel (ENOMEM) and
+     * gave a 32-bit one's pairs of fields as single fields.
+     * budyk_freebsd_icmp_totals() reads either. */
+    uint64_t icmpc[ICMP_FIELDS];
+    len = sizeof(icmpc);
+    memset(icmpc, 0, sizeof(icmpc));
+    budyk_icmp_totals_c icmpt;
+    memset(&icmpt, 0, sizeof(icmpt));
+    const int icmp_ok = sysctlbyname("net.inet.icmp.stats", icmpc, &len, NULL, 0) == 0 &&
+                        budyk_freebsd_icmp_totals(icmpc, len / sizeof(uint64_t), &icmpt) == 0;
+    const uint64_t ierr = icmpt.in_errors;
+    const uint64_t iin  = icmpt.in;
+    const uint64_t iout = icmpt.out;
+    const uint64_t iunr = icmpt.in_unreach;
 
     const uint64_t act   = (uint64_t)tcps.tcps_connattempt;
     const uint64_t pas   = (uint64_t)tcps.tcps_accepts;

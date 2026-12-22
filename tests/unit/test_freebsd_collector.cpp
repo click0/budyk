@@ -9,7 +9,9 @@
 #include "core/sample_c.h"
 
 #include <cassert>
+#include <cerrno>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -27,6 +29,11 @@
 #include <sys/user.h>
 #include <net/if.h>
 #include <net/if_types.h>
+#include <netinet/in.h>
+#include <netinet/in_systm.h>
+#include <netinet/ip.h>
+#include <netinet/ip_icmp.h>
+#include <netinet/icmp_var.h>
 #include <unistd.h>
 
 namespace {
@@ -290,7 +297,7 @@ int main() {
         assert(sysctlbyname("kern.proc.proc", procs.data(), &len, nullptr, 0) == 0);
         const uint64_t n = len / sizeof(struct kinfo_proc);
         uint64_t threads = 0;
-        for (uint64_t i = 0; i < n; ++i) threads += static_cast<uint64_t>(procs[i].ki_numthreads);
+        for (size_t i = 0; i < n; ++i) threads += static_cast<uint64_t>(procs[i].ki_numthreads);
 
         std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
         budyk_sample_c s;
@@ -419,6 +426,98 @@ int main() {
         assert(s.tcp.in_segments_per_sec >= 0.0 && s.udp.in_datagrams_per_sec >= 0.0);
         assert(s.icmp.in_msgs_per_sec >= 0.0 && s.icmp.in_errors_per_sec >= 0.0);
         assert(budyk_collect_netstat_freebsd(nullptr, &s) != 0);
+    }
+
+    // 13b. budyk_freebsd_icmp_totals(): a 64-bit kernel's counters, one a
+    //      field of struct icmpstat, and a 32-bit kernel's (i386, armv7),
+    //      one for each pair of fields, where the group was left out. The
+    //      32-bit kernel's are made here as its VNET_PCPUSTAT_ADD() makes
+    //      them: the counter at offsetof / 8 of a struct of 4-byte fields.
+    {
+        constexpr size_t F = sizeof(struct icmpstat) / sizeof(u_long);
+        auto at = [](size_t off) { return off / sizeof(u_long); };
+        const size_t out0 = at(offsetof(struct icmpstat, icps_outhist));
+        const size_t in0  = at(offsetof(struct icmpstat, icps_inhist));
+        std::vector<uint64_t> f(F, 0);
+        f[at(offsetof(struct icmpstat, icps_error))]    = 9;
+        f[at(offsetof(struct icmpstat, icps_oldshort))] = 1;
+        f[at(offsetof(struct icmpstat, icps_badcode))]  = 2;
+        f[at(offsetof(struct icmpstat, icps_tooshort))] = 3;
+        f[at(offsetof(struct icmpstat, icps_checksum))] = 4;
+        f[at(offsetof(struct icmpstat, icps_badlen))]   = 5;
+        // A ping flood answered (1000 echo requests in, as many replies
+        // reflected: icps_reflect and outhist[ECHOREPLY]), 3 timestamp
+        // requests answered, 20 replies to our own pings, 9 unreachables
+        // sent and 11 received.
+        f[in0 + ICMP_ECHO]        = 1000;
+        f[out0 + ICMP_ECHOREPLY]  = 1000;
+        f[in0 + ICMP_TSTAMP]      = 3;
+        f[out0 + ICMP_TSTAMPREPLY] = 3;
+        f[at(offsetof(struct icmpstat, icps_reflect))] = 1003;
+        f[in0 + ICMP_ECHOREPLY]   = 20;
+        f[out0 + ICMP_UNREACH]    = 9;
+        f[in0 + ICMP_UNREACH]     = 11;
+        f[at(offsetof(struct icmpstat, icps_bmcastecho))] = 6;
+        f[at(offsetof(struct icmpstat, icps_noroute))]    = 8;
+
+        budyk_icmp_totals_c t{};
+        assert(budyk_freebsd_icmp_totals(f.data(), F, &t) == 0);
+        assert(t.in_errors == 14 && t.in == 14 + 1000 + 3 + 20 + 11);
+        assert(t.out == 1000 + 3 + 9 && t.in_unreach == 11);
+
+        auto fold = [&f](std::vector<uint64_t>* c) {
+            c->assign(F / 2, 0);
+            for (size_t i = 0; i < F; ++i) (*c)[i / 2] += f[i];
+        };
+        std::vector<uint64_t> c;
+        fold(&c);
+        budyk_icmp_totals_c h{};
+        assert(budyk_freebsd_icmp_totals(c.data(), c.size(), &h) == 0);
+        assert(h.in_errors == t.in_errors && h.in == t.in && h.out == t.out &&
+               h.in_unreach == t.in_unreach);
+        // icps_oldicmp shares a counter with the echo replies sent: in
+        // and out are off by it, and in no lower than the errors.
+        f[at(offsetof(struct icmpstat, icps_oldicmp))] = 2;
+        fold(&c);
+        assert(budyk_freebsd_icmp_totals(c.data(), c.size(), &h) == 0);
+        assert(h.out == t.out + 2 && h.in == t.in - 2 && h.in_errors == t.in_errors);
+        f[at(offsetof(struct icmpstat, icps_oldicmp))] = 5000;
+        fold(&c);
+        assert(budyk_freebsd_icmp_totals(c.data(), c.size(), &h) == 0);
+        assert(h.in == t.in_errors);
+        // A count of counters of neither kernel.
+        assert(budyk_freebsd_icmp_totals(c.data(), c.size() - 1, &h) == -EPROTO);
+        assert(budyk_freebsd_icmp_totals(nullptr, F, &h) == -EINVAL);
+
+#if defined(__LP64__)
+        // This kernel's counters as the collector reads them: its own
+        // struct icmpstat, read as one before and after.
+        auto direct = [](budyk_icmp_totals_c* d) {
+            struct icmpstat st{};
+            size_t len = sizeof(st);
+            assert(sysctlbyname("net.inet.icmp.stats", &st, &len, nullptr, 0) == 0);
+            d->in_errors = st.icps_badcode + st.icps_tooshort + st.icps_checksum + st.icps_badlen;
+            d->in = d->in_errors;
+            d->out = 0;
+            for (int i = 0; i <= ICMP_MAXTYPE; ++i) {
+                d->in  += st.icps_inhist[i];
+                d->out += st.icps_outhist[i];
+            }
+            d->in_unreach = st.icps_inhist[ICMP_UNREACH];
+        };
+        budyk_icmp_totals_c before{}, after{}, live{};
+        direct(&before);
+        std::vector<uint64_t> k(F, 0);
+        size_t len = F * sizeof(uint64_t);
+        assert(sysctlbyname("net.inet.icmp.stats", k.data(), &len, nullptr, 0) == 0);
+        assert(len == F * sizeof(uint64_t));
+        direct(&after);
+        assert(budyk_freebsd_icmp_totals(k.data(), len / sizeof(uint64_t), &live) == 0);
+        assert(before.in <= live.in && live.in <= after.in);
+        assert(before.out <= live.out && live.out <= after.out);
+        assert(before.in_errors <= live.in_errors && live.in_errors <= after.in_errors);
+        assert(before.in_unreach <= live.in_unreach && live.in_unreach <= after.in_unreach);
+#endif
     }
 
     // 14. Filesystems: the root filesystem at least (CI VMs mount it

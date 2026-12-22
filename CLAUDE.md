@@ -560,8 +560,10 @@ The gates a local build does not show:
   L1 that read its lists.
 - FreeBSD 13, among the spec's targets, is neither built nor tested: its
   last release, 13.5, reached its end of life on 30 April 2026.
-- FreeBSD on ILP32 (i386, armv7) leaves the ICMP group out: its
-  `struct icmpstat` fields are `u_long`, the kernel's `uint64_t`.
+- A 32-bit FreeBSD kernel (i386, armv7) counts `struct icmpstat`'s
+  `u_long` fields in pairs, a `uint64_t` for each 8 bytes: the ICMP
+  messages in and out are off by `icps_oldicmp`, the errors not sent
+  about an ICMP error (`budyk_freebsd_icmp_totals()`).
 
 ### Kept on purpose for later milestones (do not remove as dead code)
 
