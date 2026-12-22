@@ -77,16 +77,24 @@ std::string read_file(const char* path) {
     return s;
 }
 
-// `s` on one line for an error message: line breaks become spaces,
-// surrounding blanks are trimmed and the result is cut at 200 bytes.
+// `s` on one line for an error message: line breaks become spaces and
+// the other control bytes '?' (the body is the API's, or anyone's between
+// it and budyk, and an ESC in it reached the terminal), surrounding
+// blanks are trimmed and the result is cut at 200 bytes, not inside a
+// UTF-8 sequence.
 std::string one_line(const std::string& s) {
     std::string out;
-    for (const char c : s) out += (c == '\n' || c == '\r') ? ' ' : c;
+    for (const char c : s) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        out += (c == '\n' || c == '\r') ? ' ' : (u < 0x20 || u == 0x7f) ? '?' : c;
+    }
     const size_t b = out.find_first_not_of(' ');
     if (b == std::string::npos) return {};
     out = out.substr(b, out.find_last_not_of(' ') - b + 1);
     if (out.size() > 200) {
-        out.resize(200);
+        size_t cut = 200;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;
+        out.resize(cut);
         out += "...";
     }
     return out;
@@ -150,6 +158,24 @@ std::string llm_extract_response_text(const std::string& body) {
 
 std::string llm_extract_stop_reason(const std::string& body) {
     return string_value(body, "stop_reason");
+}
+
+int llm_rules_from_reply(const std::string& body, std::string* rules, std::string* error) {
+    const std::string text = llm_extract_response_text(body);
+    if (text.empty()) {
+        describe(error, "no text in the API response: " + one_line(body));
+        return -5;
+    }
+    // A reply cut off at max_tokens ends mid-rule (`mem.available_percent < `)
+    // and was written out as it was.
+    const std::string stop = llm_extract_stop_reason(body);
+    if (!stop.empty() && stop != "end_turn") {
+        describe(error, "the reply did not end normally (stop_reason " + one_line(stop) +
+                        "): it is not a whole rules file");
+        return -6;
+    }
+    if (rules != nullptr) *rules = strip_fences(text);
+    return 0;
 }
 
 int suggest_rules_llm(const std::string& api_key,
@@ -246,22 +272,7 @@ int suggest_rules_llm(const std::string& api_key,
         return -4;
     }
 
-    const std::string resp = read_file(resp_f.path);
-    std::string text = llm_extract_response_text(resp);
-    if (text.empty()) {
-        describe(error, "no text in the API response: " + one_line(resp));
-        return -5;
-    }
-    // A reply cut off at max_tokens ends mid-rule (`mem.available_percent < `)
-    // and was written out as it was.
-    const std::string stop = llm_extract_stop_reason(resp);
-    if (!stop.empty() && stop != "end_turn") {
-        describe(error, "the reply did not end normally (stop_reason " + stop +
-                        "): it is not a whole rules file");
-        return -6;
-    }
-    *out = strip_fences(text);
-    return 0;
+    return llm_rules_from_reply(read_file(resp_f.path), out, error);
 }
 
 } // namespace budyk

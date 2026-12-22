@@ -193,14 +193,15 @@ int l_watch(lua_State* L) {
     // for_ticks = 0 has always meant 1; it still does, cooldown default
     // included.
     lua_Integer for_ticks = 1, cooldown_ticks = 0;
-    if (!opt_count_field(L, 2, "for_ticks", 0, 1000000, 1, &for_ticks)) {
-        return luaL_error(L, "watch(%s): 'for_ticks' must be a whole number from 1 to 1000000",
-                          name);
+    constexpr lua_Integer kMax = budyk::kMaxRuleTicks;
+    if (!opt_count_field(L, 2, "for_ticks", 0, kMax, 1, &for_ticks)) {
+        return luaL_error(L, "watch(%s): 'for_ticks' must be a whole number from 1 to %I",
+                          name, kMax);
     }
     if (for_ticks == 0) for_ticks = 1;
-    if (!opt_count_field(L, 2, "cooldown", 0, 1000000, for_ticks, &cooldown_ticks)) {
-        return luaL_error(L, "watch(%s): 'cooldown' must be a whole number from 0 to 1000000",
-                          name);
+    if (!opt_count_field(L, 2, "cooldown", 0, kMax, for_ticks, &cooldown_ticks)) {
+        return luaL_error(L, "watch(%s): 'cooldown' must be a whole number from 0 to %I",
+                          name, kMax);
     }
 
     // The refs and the action list allocate, and so may raise: they come

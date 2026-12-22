@@ -1,0 +1,7 @@
+- name: load
+  when: load.avg_1m > cpu.count * 2
+  for_ticks: 0
+  cooldown: 0
+- name: "üñî\u0001code"
+  when: (function() return true end)()
+  severity: info

@@ -1,0 +1,4 @@
+- name: slow
+  when: cpu.total_percent > 50
+  for_ticks: 1000001
+  cooldown: 2000000

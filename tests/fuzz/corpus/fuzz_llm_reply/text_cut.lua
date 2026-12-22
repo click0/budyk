@@ -1,0 +1,1 @@
+watch("cut", { when = function() return mem.available_percent <

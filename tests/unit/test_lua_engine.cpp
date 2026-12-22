@@ -671,6 +671,43 @@ int main() {
         e.shutdown();
     }
 
+    // 23b. load_state() keeps each count within what its rule holds now:
+    //      hits at INT_MAX overflowed on the next hit, and a cooldown or a
+    //      negative count past the rule's own (a file of an older for_ticks
+    //      or cooldown, or another program's) kept it silent for as many
+    //      ticks. Found by fuzz_state.
+    {
+        char tmpl[] = "/tmp/budyk_state_XXXXXX";
+        const int fd = ::mkstemp(tmpl);
+        assert(fd >= 0);
+        const char text[] =
+            "# budyk rule state v1\n"
+            "99999999999\t2147483647\t4\thot\n"
+            "-5\t-2147483648\t1\tcool\n"
+            "7\t9\t2\tone\n";
+        assert(::write(fd, text, sizeof(text) - 1) == static_cast<ssize_t>(sizeof(text) - 1));
+        ::close(fd);
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('hot',  { when = function() return cpu.total_percent > 90 end,\n"
+            "                for_ticks = 3, cooldown = 5, action = function() end })\n"
+            "watch('cool', { when = function() return cpu.total_percent > 90 end,\n"
+            "                for_ticks = 2, action = function() end })\n"
+            "watch('one',  { when = function() return cpu.total_percent > 90 end,\n"
+            "                cooldown = 0, action = function() end })\n") == 0);
+        assert(e.load_state(tmpl) == 0);
+        const auto& r = e.rules();
+        assert(r[0].cooldown_remaining == 5 && r[0].consecutive_hits == 2 && r[0].fire_count == 4);
+        assert(r[1].cooldown_remaining == 0 && r[1].consecutive_hits == 0 && r[1].fire_count == 1);
+        assert(r[2].cooldown_remaining == 0 && r[2].consecutive_hits == 0 && r[2].fire_count == 2);
+        // 'cool' fires on its second hot tick, 'one' on its first.
+        assert(e.eval_tick(mk(95, 0, 0, 0)) == 1);
+        assert(e.eval_tick(mk(95, 0, 0, 0)) == 2);
+        e.shutdown();
+        ::unlink(tmpl);
+    }
+
     // 24. Alert channels survive shutdown()/init() — the dispatcher is a
     //     LuaEngine member, not tied to the Lua state. This is the exact
     //     invariant the SIGHUP reload path relies on: it must NOT
