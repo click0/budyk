@@ -112,7 +112,15 @@ void drop_covered(std::vector<Sample>* recs, uint64_t window_ns,
         // not, stands for the interval before it). A ring that has
         // wrapped inside a window covers only the end of it, and the
         // folded record was dropped for the rest too: a gap of up to a
-        // window in level=all where that ring's history begins.
+        // window in level=all where that ring's history begins. One
+        // that has not wrapped lost nothing and stands from the start:
+        // `lo`, the window's end less its length, is before the window's
+        // first sample, by more than one spacing when the ticks came
+        // unevenly (a slow one), which kept the folded record of a
+        // ring's first window beside its samples. A ring converted on
+        // start (convert_ring()) has not wrapped either, though the ring
+        // it came from may have: there, a gap of up to a window where it
+        // begins, until it wraps.
         uint64_t              from = UINT64_MAX;
         std::vector<uint64_t> seen_ts;
         explicit Cover(const RingFile* r) : reader(r) {}
@@ -123,7 +131,9 @@ void drop_covered(std::vector<Sample>* recs, uint64_t window_ns,
         covers.emplace_back(f.ring);
         Cover& c = covers.back();
         uint64_t t0 = 0, t1 = 0;
-        if (!c.reader.empty() && c.reader.ts_from(c.reader.oldest(), &t0)) {
+        if (!c.reader.empty() && c.reader.oldest() == 0) {
+            c.from = 0;
+        } else if (!c.reader.empty() && c.reader.ts_from(c.reader.oldest(), &t0)) {
             const uint64_t gap = c.reader.ts_from(c.reader.oldest() + 1, &t1) && t1 > t0 ? t1 - t0 : 0;
             c.from = t0 > gap ? t0 - gap : 0;
         }
