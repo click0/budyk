@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -55,6 +56,7 @@ struct World {
     MetricsSnapshot        metrics;
     bool                   with_metrics = true;         // RouterDeps::metrics set
     std::string            metrics_token;
+    RuleSuggester*         suggester = nullptr;     // RouterDeps::suggester
 
     World() : sched(cfg.scheduler) {}
     explicit World(const SchedulerConfig& sc) : sched(sc) {}
@@ -82,6 +84,7 @@ struct World {
         if (with_metrics) d.metrics = &metrics;
         d.metrics_token = metrics_token;
         d.metrics_max_age_ns = 600ULL * 1000000000ULL;
+        d.suggester = suggester;
         handler = make_router(d);
     }
     ~World() {
@@ -974,6 +977,89 @@ int main() {
             assert(w.handler(bearer("/metrics", tok)).status == 200);
             assert(w.handler(get("/api/samples")).status == 200);
         }
+    }
+
+    // 12. /api/suggest: the dashboard's rule suggestions. Not there
+    //     without a RuleSuggester (no program to run); behind the login;
+    //     POST starts a run from the page's own origin only (202, 409
+    //     while one runs, 400 for a window that does not read), GET says
+    //     where it is and gives the child's JSON as it is.
+    {
+        {
+            World w; w.init();
+            HttpResponse r = w.handler(get("/api/suggest"));
+            assert(r.status == 404 && has(r.body, "no rule suggestions here"));
+            assert(w.handler(post("/api/suggest?window=7d", "")).status == 404);
+        }
+        char tmpl[] = "/tmp/budyk_router_sugg_XXXXXX";
+        assert(::mkdtemp(tmpl) != nullptr);
+        const std::string exe = std::string(tmpl) + "/budyk";
+        {
+            FILE* f = std::fopen(exe.c_str(), "we");
+            assert(f != nullptr);
+            std::fprintf(f, "#!/bin/sh\nsleep 0.3\n"
+                            "printf '{\"window\":\"%%s\",\"samples\":2,\"header\":\"\","
+                            "\"items\":[]}\\n' \"$5\"\n");
+            assert(std::fclose(f) == 0);
+            assert(::chmod(exe.c_str(), 0700) == 0);
+        }
+        RuleSuggester sugg(exe, "/etc/budyk/budyk.yaml");
+        {
+            World w;
+            w.suggester = &sugg;
+            w.init();
+            HttpResponse r = w.handler(get("/api/suggest"));
+            assert(r.status == 200 && r.body == "{\"state\":\"none\"}\n");
+            assert(r.content_type == "application/json");
+            HttpRequest cross = post("/api/suggest?window=7d", "");
+            cross.headers.push_back({"Host", "127.0.0.1:8080"});
+            cross.headers.push_back({"Origin", "http://evil.example"});
+            assert(w.handler(cross).status == 403);
+            assert(sugg.status().state == RuleSuggester::State::kNone);
+            r = w.handler(post("/api/suggest?window=7w", ""));
+            assert(r.status == 400 && has(r.body, "window"));
+            HttpRequest own = post("/api/suggest?window=1h", "");
+            own.headers.push_back({"Host", "127.0.0.1:8080"});
+            own.headers.push_back({"Origin", "http://127.0.0.1:8080"});
+            r = w.handler(own);
+            assert(r.status == 202 && has(r.body, "\"state\":\"running\",\"window\":\"1h\""));
+            assert(w.handler(post("/api/suggest", "")).status == 409);   // 7d asked: busy
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            for (;;) {
+                r = w.handler(get("/api/suggest"));
+                assert(r.status == 200);
+                if (!has(r.body, "\"running\"")) break;
+                assert(std::chrono::steady_clock::now() < end);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            assert(has(r.body, "{\"state\":\"done\",\"window\":\"1h\""));
+            assert(has(r.body, ",\"result\":{\"window\":\"1h\",\"samples\":2,\"header\":\"\","
+                               "\"items\":[]}}\n"));
+            // Without ?window=: 7d.
+            assert(w.handler(post("/api/suggest", "")).status == 202);
+            assert(sugg.status().window == "7d");
+            assert(w.handler(get("/api/suggest?window=1h")).status == 200);   // GET starts nothing
+            assert(sugg.status().window == "7d");
+        }
+        {
+            World w;
+            w.suggester = &sugg;
+            w.cfg.auth_enabled = true;
+            std::string hash;
+            assert(argon2_hash("hunter2", Argon2Params{}, &hash) == 0);
+            std::snprintf(w.cfg.password_hash, sizeof(w.cfg.password_hash), "%s", hash.c_str());
+            w.init();
+            assert(w.handler(get("/api/suggest")).status == 401);
+            assert(w.handler(post("/api/suggest?window=1h", "")).status == 401);
+            HttpResponse r = w.handler(post("/api/auth/login", "{\"password\":\"hunter2\"}"));
+            assert(r.status == 200);
+            const std::string set = header(r, "Set-Cookie");
+            const std::string cookie = set.substr(0, set.find(';'));
+            assert(w.handler(get("/api/suggest", cookie)).status == 200);
+        }
+        sugg.stop();
+        ::unlink(exe.c_str());
+        assert(::rmdir(tmpl) == 0);
     }
 
     std::printf("test_router: PASS\n");

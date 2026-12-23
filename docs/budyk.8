@@ -52,7 +52,7 @@ a helper process it starts makes the connections.
 Read a password (twice on a terminal) and print its Argon2id hash, for
 .IR web.auth.password_hash .
 .TP
-\fBsuggest\-rules\fR [\fB\-\-config\fR \fIfile\fR] [\fB\-\-window\fR \fIN\fR{\fBs\fR,\fBm\fR,\fBh\fR,\fBd\fR}] [\fB\-\-output\fR \fIfile\fR] [\fB\-\-ai\fR [\fB\-\-api\-key\fR \fIkey\fR]]
+\fBsuggest\-rules\fR [\fB\-\-config\fR \fIfile\fR] [\fB\-\-window\fR \fIN\fR{\fBs\fR,\fBm\fR,\fBh\fR,\fBd\fR}] [\fB\-\-output\fR \fIfile\fR] [\fB\-\-json\fR | \fB\-\-ai\fR [\fB\-\-api\-key\fR \fIkey\fR]]
 Suggest monitoring rules from the history collected over the last
 .I N
 seconds, minutes, hours or days (7d, at most a year), as Lua for the
@@ -60,6 +60,24 @@ rules file, to the standard output or
 .IR file .
 Each disk that did any I/O gets a rule from the per-disk history:
 busy above 90% for longer than the longest such stretch in the window.
+With
+.BR \-\-json ,
+the same suggestions one by one, as the dashboard takes them: a JSON
+object with the
+.BR window ,
+the number of
+.BR samples ,
+the file's
+.BR header ,
+and the
+.B items
+in order, each with what it is
+.B about
+(a metric, a disk), whether it is a
+.B rule
+(or a comment saying why there is none) and its Lua
+.BR text ;
+the header and the texts, one after the other, are the Lua file.
 With
 .BR \-\-ai ,
 an LLM writes them from a summary of that history, with the API key
@@ -202,6 +220,27 @@ set, a scraper sends the token in that file
 .RB ( "Authorization: Bearer" );
 the file is read at start, and a token under 16 bytes stops
 .BR serve .
+.PP
+The dashboard's rule suggestions run
+.B "budyk suggest\-rules \-\-json"
+over the window chosen, as a child of
+.B budyk serve
+(this program, with its config, as budyk's user; in capability mode on
+FreeBSD):
+.B POST /api/suggest?window=7d
+starts a run, from the dashboard's own page only, and
+.B GET /api/suggest
+says how it went
+.RB ( state :
+none, running, done or failed, and the
+.B result
+or the
+.BR error ).
+One run at a time, at nice 10, for up to 2 minutes; it is killed when
+budyk stops.
+Each rule can be edited, accepted or rejected, and the accepted ones
+are put together to copy or download. Nothing is written to the rules
+file: add them to it and send SIGHUP.
 .PP
 Each level reads its own set of metrics,
 \fBcollection.\fIlevel\fB.metrics\fR:

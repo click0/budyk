@@ -71,6 +71,7 @@ target_include_directories(budyk_collector PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 add_library(budyk_util STATIC
     util/dir_lock.cpp
     util/sandbox.cpp
+    util/self_exe.cpp
     util/text_file.cpp
     util/tmpfile.cpp
     util/yaml_dom.cpp
@@ -224,6 +225,7 @@ add_library(budyk_app STATIC
     daemon/collect.cpp
     daemon/router.cpp
     daemon/serve.cpp
+    daemon/suggester.cpp
     cli/commands.cpp
     cli/fsck.cpp
 )

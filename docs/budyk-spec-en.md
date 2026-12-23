@@ -539,9 +539,11 @@ How it works:
 
 **The user always reviews and approves.** The tool never writes directly to `config.yaml`. The workflow is always: `suggest → review → copy to config → restart/reload`.
 
-#### 3.7.2. AI in the Dashboard (future, v1.2+)
+#### 3.7.2. AI in the Dashboard
 
 A future version may integrate AI suggestions directly into the SPA dashboard: a "Suggest Rules" button that runs Tier A locally (via API call to the daemon) or Tier B (via browser → LLM API, with user-provided key). Results appear as a diff-style preview: "Add this rule? [Accept] [Modify] [Reject]." This is explicitly out of scope for v1.0 but the architecture should not prevent it.
+
+As implemented (Tier A only): the dashboard's *Rule suggestions* section asks for a window and `POST /api/suggest?window=7d` starts a run; `GET /api/suggest` says how it went (`state`: none, running, done or failed, and the `result` or the `error`). The daemon runs `budyk suggest-rules --json` itself, as a child (its own binary, its config by its full path; one run at a time, at nice 10, 2 minutes at most, killed when the daemon stops), so the rings are read as the command reads them (in capability mode on FreeBSD) and the memory goes with the child; the daemon passes the child's JSON on. `--json` gives the suggestions one by one: what each is about (a metric, a disk), whether it is a rule or a comment saying why there is none, and its Lua. Each rule can be edited, accepted or rejected; the accepted ones, under the file's header, are offered to copy or to download as `suggested-rules.lua`. Nothing is written to the rules file: the workflow stays `suggest → review → copy → reload`. Tier B stays with the command line: the dashboard sends nothing to an LLM.
 
 #### 3.7.3. Architecture Constraints
 

@@ -94,6 +94,22 @@ h1 button:hover { border-color: var(--muted); }
 .hist .at th { color: var(--muted); font-weight: 400; text-align: right; padding:.2rem .5rem; }
 .hist .at td { text-align: right; padding:.2rem .5rem; border-top: 1px solid var(--bar); }
 .hist .at th:first-child, .hist .at td:first-child { text-align: left; }
+.sugg { max-width: 64rem; margin-top: 1.6rem; }
+.sugg h2 { font-size: .95rem; font-weight: 600; margin: 0 0 .6rem 0; }
+.sugg .ctl { display:flex; flex-wrap:wrap; gap:.35rem; align-items:center; margin:.4rem 0; }
+.sugg button, .sugg select { background: var(--bar); color: var(--fg); border: 1px solid transparent;
+  border-radius:.25rem; padding:.3rem .6rem; font: inherit; font-size:.82rem; cursor: pointer; }
+.sugg button:hover { border-color: var(--muted); }
+.sugg button:disabled { opacity: .5; cursor: default; }
+.sugg button.on { background: var(--accent); color: #0d1117; }
+.sugg .card { border-left: 3px solid var(--bar); padding: .3rem .6rem; margin: .6rem 0; }
+.sugg .card.accepted { border-left-color: var(--bar-fill); }
+.sugg .card.rejected { opacity: .45; }
+.sugg .about { color: var(--accent); font-size: .85rem; margin-bottom: .25rem; }
+.sugg textarea, .sugg pre { width: 100%; background: var(--bar); color: var(--fg); border: 1px solid transparent;
+  border-radius: .25rem; padding: .4rem .5rem; font: inherit; font-size: .8rem; margin: 0; white-space: pre-wrap; }
+.sugg pre { color: var(--muted); background: none; padding: 0; }
+.sugg textarea:focus { border-color: var(--muted); outline: none; }
 </style>
 </head>
 <body>
@@ -184,6 +200,29 @@ h1 button:hover { border-color: var(--muted); }
       <h2 id="atTitle"></h2>
       <table><thead><tr><th>process</th><th>pid</th><th>state</th><th>CPU</th><th>RSS</th><th>threads</th></tr></thead>
         <tbody id="atProcs"></tbody></table>
+    </div>
+  </div>
+
+  <div class="sugg">
+    <h2>Rule suggestions</h2>
+    <div class="ctl">
+      <span class="muted">from the history of the last</span>
+      <select id="suggWin" aria-label="the history the suggestions are made from">
+        <option>1h</option><option>1d</option><option selected>7d</option><option>30d</option><option>90d</option>
+      </select>
+      <button id="suggBtn">Suggest rules</button>
+      <span class="muted" id="suggInfo" style="font-size:.8rem"></span>
+    </div>
+    <div id="suggList"></div>
+    <div class="hidden" id="suggOut">
+      <h2>Accepted rules</h2>
+      <div class="muted" style="font-size:.8rem">Nothing is written here: add them to the rules file, then reload budyk (SIGHUP).</div>
+      <textarea id="suggText" rows="12" readonly spellcheck="false" aria-label="the accepted rules"></textarea>
+      <div class="ctl">
+        <button id="suggCopy">Copy</button>
+        <button id="suggSave">Download suggested-rules.lua</button>
+        <span class="muted" id="suggCopied" style="font-size:.8rem"></span>
+      </div>
     </div>
   </div>
 </div>
@@ -1155,6 +1194,162 @@ function openWs() {
   sock.onerror   = () => { try { sock.close(); } catch (_) {} };
 }
 
+// --- Rule suggestions (spec §3.7.2) ------------------------------------
+// The daemon runs `budyk suggest-rules --json` over the window asked
+// (POST api/suggest) and the page asks how it went until it is done.
+// Each rule can be edited, accepted or rejected; the accepted ones make
+// a rules file to copy or download. Nothing is written to the daemon's
+// rules: the operator adds them and reloads.
+let suggItems = [], suggHeader = "", suggTimer = null, suggT0 = 0;
+
+function wireSuggestions() {
+  $("suggBtn").onclick = suggStart;
+  $("suggCopy").onclick = suggCopy;
+  $("suggSave").onclick = suggSave;
+}
+
+async function suggStart() {
+  const win = $("suggWin").value;
+  $("suggBtn").disabled = true;
+  $("suggInfo").textContent = "reading the history…";
+  suggT0 = Date.now();
+  try {
+    const r = await fetch(`api/suggest?window=${encodeURIComponent(win)}`,
+                          { method: "POST", credentials: "same-origin" });
+    if (r.status === 401) { $("suggBtn").disabled = false; return showLogin(); }
+    // 409: a run is under way already (another page started it): its
+    // result is the one shown.
+    if (r.status !== 202 && r.status !== 409) {
+      $("suggInfo").textContent = "cannot start: " + r.status + (await replySays(r));
+      $("suggBtn").disabled = false;
+      return;
+    }
+  } catch (e) {
+    $("suggInfo").textContent = "cannot start: " + e;
+    $("suggBtn").disabled = false;
+    return;
+  }
+  suggPoll();
+}
+
+async function suggPoll() {
+  clearTimeout(suggTimer);
+  let s;
+  try {
+    const r = await fetch("api/suggest", { credentials: "same-origin" });
+    if (r.status === 401) { $("suggBtn").disabled = false; return showLogin(); }
+    s = await r.json();
+  } catch (_) {
+    suggTimer = setTimeout(suggPoll, 2000);
+    return;
+  }
+  if (s.state === "running") {
+    const secs = Math.round((Date.now() - suggT0) / 1000);
+    $("suggInfo").textContent = `reading the history of the last ${s.window}… ${secs} s`;
+    suggTimer = setTimeout(suggPoll, 700);
+    return;
+  }
+  $("suggBtn").disabled = false;
+  if (s.state === "failed") {
+    $("suggInfo").textContent = "no suggestions: " + s.error;
+  } else if (s.state === "done") {
+    suggShow(s.result);
+  }
+}
+
+function suggButton(label) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  return b;
+}
+
+function suggShow(res) {
+  suggHeader = res.header || "";
+  suggItems = (res.items || []).map((it) => ({ about: it.about, rule: it.rule === true,
+                                               text: it.text, state: "" }));
+  const n = suggItems.filter((it) => it.rule).length;
+  $("suggInfo").textContent =
+    `${n} rule${n === 1 ? "" : "s"} from ${res.samples} samples of the last ${res.window}`;
+  const list = $("suggList");
+  list.replaceChildren();
+  for (const it of suggItems) {
+    const card = document.createElement("div");
+    card.className = "card";
+    if (it.about) {
+      const h = document.createElement("div");
+      h.className = "about";
+      h.textContent = it.about;
+      card.append(h);
+    }
+    const body = it.text.replace(/\n+$/, "");
+    if (!it.rule) {                       // comments alone: why there is no rule
+      const pre = document.createElement("pre");
+      pre.textContent = body;
+      card.append(pre);
+      list.append(card);
+      continue;
+    }
+    const ta = document.createElement("textarea");
+    ta.spellcheck = false;
+    ta.value = body;
+    ta.rows = Math.min(14, body.split("\n").length);
+    ta.setAttribute("aria-label", "suggested rule for " + it.about);
+    ta.oninput = () => { it.text = ta.value + "\n\n"; suggRebuild(); };
+    const ctl = document.createElement("div");
+    ctl.className = "ctl";
+    const acc = suggButton("Accept"), rej = suggButton("Reject");
+    const mark = () => {
+      card.classList.toggle("accepted", it.state === "accepted");
+      card.classList.toggle("rejected", it.state === "rejected");
+      acc.classList.toggle("on", it.state === "accepted");
+      rej.classList.toggle("on", it.state === "rejected");
+      suggRebuild();
+    };
+    acc.onclick = () => { it.state = it.state === "accepted" ? "" : "accepted"; mark(); };
+    rej.onclick = () => { it.state = it.state === "rejected" ? "" : "rejected"; mark(); };
+    ctl.append(acc, rej);
+    card.append(ta, ctl);
+    list.append(card);
+  }
+  suggRebuild();
+}
+
+function suggRebuild() {
+  const acc = suggItems.filter((it) => it.rule && it.state === "accepted");
+  $("suggOut").classList.toggle("hidden", acc.length === 0);
+  $("suggText").value = acc.length ? suggHeader + acc.map((it) => it.text).join("") : "";
+  $("suggCopied").textContent = "";
+}
+
+async function suggCopy() {
+  const t = $("suggText");
+  try {
+    // The clipboard API is a secure context's (https, localhost); a
+    // dashboard on a LAN address over http has the older way.
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(t.value);
+    } else {
+      t.select();
+      if (!document.execCommand("copy")) throw new Error("refused");
+    }
+    $("suggCopied").textContent = "copied";
+  } catch (_) {
+    t.select();
+    $("suggCopied").textContent = "selected: copy it with Ctrl-C";
+  }
+}
+
+function suggSave() {
+  const url = URL.createObjectURL(new Blob([$("suggText").value], { type: "text/plain" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "suggested-rules.lua";
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function start() {
   $("host").textContent = location.host;
   // The host's own name, from /api/health (no login needed).
@@ -1180,6 +1375,7 @@ async function start() {
   // Wire the history chart (independent of the live WS feed); it loads
   // once the catch-up sample has given the server's clock.
   wireHistoryControls();
+  wireSuggestions();
   // Render the newest sample first, then go live: the WebSocket's
   // catch-up frame backfills the file-watch sparkline (onmessage).
   try {

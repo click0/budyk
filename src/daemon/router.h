@@ -2,6 +2,7 @@
 #pragma once
 #include "config/config.h"
 #include "core/alert_event.h"
+#include "daemon/suggester.h"
 #include "hot_buffer/hot_buffer.h"
 #include "scheduler/scheduler.h"
 #include "storage/detail_store.h"
@@ -68,13 +69,16 @@ struct RouterDeps {
     /// A reading older than this is left out of /metrics
     /// (metrics_max_age_ns()); 0: none is.
     uint64_t               metrics_max_age_ns = 0;
+    /// The dashboard's rule suggestions, for /api/suggest (404 without).
+    RuleSuggester*         suggester    = nullptr;
 };
 
 /// How many alerts the daemon keeps for /api/alerts (RAM only).
 constexpr size_t kRecentAlerts = 100;
 
 /// The daemon's HTTP routes: the SPA, /api/health, /metrics, auth,
-/// samples, range, detail, levels, alerts and the WebSocket upgrade.
+/// samples, range, detail, levels, alerts, suggest and the WebSocket
+/// upgrade.
 HttpHandler make_router(const RouterDeps& deps);
 
 /// The session cookie's name, one per budyk: `budyk_session_` and a

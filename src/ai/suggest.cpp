@@ -2,12 +2,15 @@
 #include "ai/suggest.h"
 
 #include "ai/baseline.h"
+#include "core/json_text.h"
+#include "core/parse_int.h"
 #include "core/sample.h"
 #include "rules/lua_engine.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <sstream>
 #include <string>
 
@@ -52,6 +55,12 @@ std::string fmt_num(double v, int prec = 1) {
 // got `swap.used_percent > 90`, a CPU at 99 % most of the day `> 95`).
 std::string fmt_no_rule(const char* name, const std::string& why) {
     return std::string("-- ") + name + ": no rule: " + why + "\n\n";
+}
+
+// A generator's text holds a rule: a line that starts with `watch(`
+// (fmt_rule(), suggest_rule_disk_busy()); comments alone hold none.
+bool holds_watch(const std::string& text) {
+    return text.rfind("watch(", 0) == 0 || text.find("\nwatch(") != std::string::npos;
 }
 
 } // namespace
@@ -328,7 +337,13 @@ std::string suggest_rule_disk_busy(const DiskBusy& d, double l2_s) {
 
 std::string suggest_rules_for_disks(const std::vector<DiskBusy>& disks, size_t ticks,
                                     double l2_s) {
-    if (disks.empty()) return {};
+    return suggestions_text(suggestions_for_disks(disks, ticks, l2_s));
+}
+
+std::vector<Suggestion> suggestions_for_disks(const std::vector<DiskBusy>& disks, size_t ticks,
+                                              double l2_s) {
+    std::vector<Suggestion> items;
+    if (disks.empty()) return items;
     // The busiest first, then in the order given (by name). Indices, not
     // pointers: a sort of pointers reads as one by address.
     std::vector<size_t> order(disks.size());
@@ -342,6 +357,7 @@ std::string suggest_rules_for_disks(const std::vector<DiskBusy>& disks, size_t t
     std::ostringstream os;
     os << "-- Per disk: " << disks.size() << (disks.size() == 1 ? " disk" : " disks")
        << " in " << ticks << " ticks of the per-disk history.\n\n";
+    items.push_back({std::string(), os.str(), false});
     size_t written = 0, left = 0;
     for (const size_t i : order) {
         const DiskBusy& d = disks[i];
@@ -349,35 +365,101 @@ std::string suggest_rules_for_disks(const std::vector<DiskBusy>& disks, size_t t
             if (d.busy.n > 0 && d.busy.max >= kDiskActivePercent) ++left;
             continue;
         }
-        const std::string r = suggest_rule_disk_busy(d, l2_s);
-        if (!r.empty()) ++written;
-        os << r;
+        std::string r = suggest_rule_disk_busy(d, l2_s);
+        if (r.empty()) continue;
+        ++written;
+        const bool rule = holds_watch(r);
+        items.push_back({"disk " + d.name, std::move(r), rule});
     }
     if (left > 0) {
-        os << "-- " << left << " more " << (left == 1 ? "disk" : "disks")
-           << " left out: the " << kMaxDiskRules << " busiest have a rule.\n\n";
+        std::ostringstream more;
+        more << "-- " << left << " more " << (left == 1 ? "disk" : "disks")
+             << " left out: the " << kMaxDiskRules << " busiest have a rule.\n\n";
+        items.push_back({std::string(), more.str(), false});
     }
+    return items;
+}
+
+std::string suggestions_header(size_t n) {
+    std::ostringstream os;
+    os << "-- AI-suggested rules (Tier A, local heuristics). Review before using.\n"
+       << "-- Generated from " << n << " samples.\n\n";
     return os.str();
 }
 
 std::string suggest_rules_for_samples(const Sample* s, size_t n, const double* w) {
-    std::ostringstream os;
-    os << "-- AI-suggested rules (Tier A, local heuristics). Review before using.\n"
-       << "-- Generated from " << n << " samples.\n\n";
+    return suggestions_header(n) + suggestions_text(suggestions_for_samples(s, n, w));
+}
 
-    if (s == nullptr || n == 0) return os.str();
+std::vector<Suggestion> suggestions_for_samples(const Sample* s, size_t n, const double* w) {
+    std::vector<Suggestion> items;
+    if (s == nullptr || n == 0) return items;
 
     const double cpu_count_est = static_cast<double>(newest_cpu_count(s, n));
+    auto add = [&items](const char* about, std::string text) {
+        if (text.empty()) return;
+        const bool rule = holds_watch(text);
+        items.push_back({about, std::move(text), rule});
+    };
+    add("cpu.total_percent",
+        suggest_rule_cpu_total_percent(compute_cpu_total_percent_stats(s, n, w)));
+    add("mem.available_percent",
+        suggest_rule_mem_available_percent(compute_mem_available_percent_stats(s, n, w)));
+    add("swap.used_percent",
+        suggest_rule_swap_used_percent(compute_swap_used_percent_stats(s, n, w)));
+    add("load.avg_1m",
+        suggest_rule_load_1m(compute_load_1m_stats(s, n, w), cpu_count_est));
+    add("disk.read_bytes_per_sec",
+        suggest_rule_disk_read_bytes_per_sec(compute_disk_read_bytes_per_sec_stats(s, n, w)));
+    add("disk.write_bytes_per_sec",
+        suggest_rule_disk_write_bytes_per_sec(compute_disk_write_bytes_per_sec_stats(s, n, w)));
+    add("net.rx_bytes_per_sec",
+        suggest_rule_net_rx_bytes_per_sec(compute_net_rx_bytes_per_sec_stats(s, n, w)));
+    add("net.tx_bytes_per_sec",
+        suggest_rule_net_tx_bytes_per_sec(compute_net_tx_bytes_per_sec_stats(s, n, w)));
+    return items;
+}
 
-    os << suggest_rule_cpu_total_percent       (compute_cpu_total_percent_stats       (s, n, w));
-    os << suggest_rule_mem_available_percent   (compute_mem_available_percent_stats   (s, n, w));
-    os << suggest_rule_swap_used_percent       (compute_swap_used_percent_stats       (s, n, w));
-    os << suggest_rule_load_1m                 (compute_load_1m_stats                 (s, n, w), cpu_count_est);
-    os << suggest_rule_disk_read_bytes_per_sec (compute_disk_read_bytes_per_sec_stats (s, n, w));
-    os << suggest_rule_disk_write_bytes_per_sec(compute_disk_write_bytes_per_sec_stats(s, n, w));
-    os << suggest_rule_net_rx_bytes_per_sec    (compute_net_rx_bytes_per_sec_stats    (s, n, w));
-    os << suggest_rule_net_tx_bytes_per_sec    (compute_net_tx_bytes_per_sec_stats    (s, n, w));
-    return os.str();
+std::string suggestions_text(const std::vector<Suggestion>& items) {
+    std::string out;
+    for (const Suggestion& it : items) out += it.text;
+    return out;
+}
+
+std::string suggestions_json(const std::string& window, size_t samples,
+                             const std::string& header,
+                             const std::vector<Suggestion>& items) {
+    std::string out = "{\"window\":\"" + json_escape(window) + "\",\"samples\":" +
+                      std::to_string(samples) + ",\"header\":\"" + json_escape(header) +
+                      "\",\"items\":[";
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) out += ',';
+        out += "{\"about\":\"" + json_escape(items[i].about) + "\",\"rule\":" +
+               (items[i].rule ? "true" : "false") + ",\"text\":\"" + json_escape(items[i].text) +
+               "\"}";
+    }
+    out += "]}\n";
+    return out;
+}
+
+// The number is read whole and in range (parse_int_full): strtol() and
+// a multiplication that wrapped took 213503982334602d for about 17 hours.
+uint64_t suggest_window_ns(const char* s) {
+    if (s == nullptr || *s == '\0') return 0;
+    const size_t len = std::strlen(s);
+    uint64_t unit_s = 0;
+    switch (s[len - 1]) {
+        case 's': unit_s = 1;     break;
+        case 'm': unit_s = 60;    break;
+        case 'h': unit_s = 3600;  break;
+        case 'd': unit_s = 86400; break;
+        default: return 0;
+    }
+    constexpr uint64_t kMaxSec = 366ULL * 86400ULL;
+    const std::string digits(s, len - 1);
+    long n = 0;
+    if (!parse_int_full(digits.c_str(), 1, static_cast<long>(kMaxSec / unit_s), &n)) return 0;
+    return static_cast<uint64_t>(n) * unit_s * 1000000000ULL;
 }
 
 int check_suggested_rules(const std::string& lua, std::string* error, const CheckOptions* opt) {

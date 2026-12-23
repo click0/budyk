@@ -9,6 +9,7 @@
 #include "web/json.h"
 #include "web/spa.h"
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -636,6 +637,44 @@ HttpHandler make_router(const RouterDeps& d) {
                 r.body         = budyk::samples_to_json(out.data(), out.size());
                 return r;
             }
+        }
+
+        // The dashboard's rule suggestions (spec §3.7.2, RuleSuggester):
+        // POST starts a run over ?window= (7d by default), GET says where
+        // it is and, once done, what it gave. Nothing is written to the
+        // rules file: the page offers each rule, and the accepted ones
+        // to copy. The run is a child of the daemon, one at a time.
+        if (req.path == "/api/suggest" && (req.method == "GET" || req.method == "POST")) {
+            if (d.suggester == nullptr) {
+                return budyk::HttpResponse{
+                    404, "application/json",
+                    "{\"error\":\"no rule suggestions here: budyk cannot find its own "
+                    "program to run them\"}\n"};
+            }
+            if (!authed(req)) {
+                return budyk::HttpResponse{
+                    401, "application/json", "{\"error\":\"unauthenticated\"}\n"};
+            }
+            if (req.method == "GET") {
+                return budyk::HttpResponse{200, "application/json", d.suggester->status_json()};
+            }
+            // A run reads every ring: started from the dashboard's own
+            // page only (a form on another site posts with no cookie,
+            // and a budyk without a password needs none).
+            if (!same_origin(req)) {
+                return budyk::HttpResponse{
+                    403, "application/json", "{\"error\":\"cross-origin request refused\"}\n"};
+            }
+            std::string window = budyk::query_str(req.query, "window");
+            if (window.empty()) window = "7d";
+            const int rc = d.suggester->start(window);
+            if (rc == -EINVAL) {
+                return budyk::HttpResponse{
+                    400, "application/json",
+                    "{\"error\":\"window wants <N>s, m, h or d, up to a year: 7d\"}\n"};
+            }
+            const int status = rc == 0 ? 202 : rc == -EBUSY ? 409 : 503;
+            return budyk::HttpResponse{status, "application/json", d.suggester->status_json()};
         }
 
         // The per-entity history: see detail_response().

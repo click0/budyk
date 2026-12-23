@@ -39,28 +39,6 @@ namespace budyk {
 
 namespace {
 
-// Parse "<num><unit>" duration strings (s / m / h / d) → ns. Returns 0
-// on bad input or more than a year. The number is read whole and in
-// range (parse_int_full): strtol() and a multiplication that wrapped took
-// 213503982334602d for about 17 hours.
-uint64_t parse_window_ns(const char* s) {
-    if (s == nullptr || *s == '\0') return 0;
-    const size_t len = std::strlen(s);
-    uint64_t unit_s = 0;
-    switch (s[len - 1]) {
-        case 's': unit_s = 1;     break;
-        case 'm': unit_s = 60;    break;
-        case 'h': unit_s = 3600;  break;
-        case 'd': unit_s = 86400; break;
-        default: return 0;
-    }
-    constexpr uint64_t kMaxSec = 366ULL * 86400ULL;
-    const std::string digits(s, len - 1);
-    long n = 0;
-    if (!parse_int_full(digits.c_str(), 1, static_cast<long>(kMaxSec / unit_s), &n)) return 0;
-    return static_cast<uint64_t>(n) * unit_s * 1000000000ULL;
-}
-
 // Read up to `cap` most-recent samples from the ring `ring_name` in the
 // directory `dirfd` whose timestamp_nanos is within [now - window_ns,
 // now]. Records that fail to decode (CRC mismatch / version skew) are
@@ -437,7 +415,8 @@ int cmd_suggest_rules(int argc, char* argv[]) {
     const char* window_arg  = "7d";
     const char* output_path = nullptr;       // nullptr → stdout
     const char* api_key     = nullptr;
-    bool ai = false;
+    bool ai   = false;
+    bool json = false;   // the dashboard's form (suggestions_json()), Tier A's
 
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
@@ -448,6 +427,8 @@ int cmd_suggest_rules(int argc, char* argv[]) {
             output_path = argv[++i];
         } else if (std::strcmp(argv[i], "--ai") == 0) {
             ai = true;
+        } else if (std::strcmp(argv[i], "--json") == 0) {
+            json = true;
         } else if (std::strcmp(argv[i], "--api-key") == 0 && i + 1 < argc) {
             api_key = argv[++i];
         } else if (std::strcmp(argv[i], "--config") == 0 || std::strcmp(argv[i], "--window") == 0 ||
@@ -462,6 +443,11 @@ int cmd_suggest_rules(int argc, char* argv[]) {
     // A key given for a request that is not made was taken in silence.
     if (api_key != nullptr && !ai) {
         std::fprintf(stderr, "budyk suggest-rules: --api-key goes with --ai\n");
+        return 1;
+    }
+    if (json && ai) {
+        std::fprintf(stderr, "budyk suggest-rules: --json is the local suggestions' form, "
+                             "not --ai's\n");
         return 1;
     }
 
@@ -486,7 +472,7 @@ int cmd_suggest_rules(int argc, char* argv[]) {
         }
     }
 
-    const uint64_t window_ns = parse_window_ns(window_arg);
+    const uint64_t window_ns = budyk::suggest_window_ns(window_arg);
     if (window_ns == 0) {
         std::fprintf(stderr,
             "budyk suggest-rules: invalid --window '%s' "
@@ -655,13 +641,17 @@ int cmd_suggest_rules(int argc, char* argv[]) {
               " samples in window " + window_arg + ".\n\n" + doc;
 #endif // BUDYK_LLM_ENABLED: --ai was refused above
     } else {
-        doc = budyk::suggest_rules_for_samples(samples.data(), samples.size(), weights.data());
+        const std::string header = budyk::suggestions_header(samples.size());
+        std::vector<budyk::Suggestion> items =
+            budyk::suggestions_for_samples(samples.data(), samples.size(), weights.data());
         if (disks.empty()) {
-            doc += "-- No per-disk rules: " + disk_note + ".\n";
+            items.push_back({std::string(), "-- No per-disk rules: " + disk_note + ".\n", false});
         } else {
-            doc += budyk::suggest_rules_for_disks(disks, disk_ticks,
-                                                  static_cast<double>(cfg.scheduler.l2_interval_sec));
+            std::vector<budyk::Suggestion> per_disk = budyk::suggestions_for_disks(
+                disks, disk_ticks, static_cast<double>(cfg.scheduler.l2_interval_sec));
+            for (auto& it : per_disk) items.push_back(std::move(it));
         }
+        doc = header + budyk::suggestions_text(items);
         // The templates' own output, checked as the daemon would load it:
         // a comment in a condition once made every such file fail to load.
         std::string why;
@@ -671,6 +661,8 @@ int cmd_suggest_rules(int argc, char* argv[]) {
                 why.c_str());
             return 1;
         }
+        // The dashboard's form: the same pieces, one each, checked as one.
+        if (json) doc = budyk::suggestions_json(window_arg, samples.size(), header, items);
     }
 
     if (output_path != nullptr) {
