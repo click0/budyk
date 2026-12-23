@@ -604,6 +604,45 @@ int main() {
         assert(me);
     }
 
+    // 18. ZFS: with zfs.ko loaded, the ARC's limits are the sysctls',
+    //     the second read has rates, and each pool listed has a state
+    //     (the state kstat found by walking the OIDs: sysctl -a does not
+    //     list it); without it, present = 0 and no error. The pools
+    //     against zpool(8) are tests/smoke/zfs.sh's.
+    {
+        uint64_t c_max = 0;
+        size_t sz = sizeof(c_max);
+        const bool loaded =
+            sysctlbyname("kstat.zfs.misc.arcstats.c_max", &c_max, &sz, nullptr, 0) == 0;
+        budyk_zfs_ctx_c ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        budyk_sample_c s;
+        std::memset(&s, 0, sizeof(s));
+        s.timestamp_nanos = now_ns();
+        assert(budyk_collect_zfs_freebsd(&ctx, &s, d.get()) == 0);
+        assert((s.zfs.present != 0) == loaded);
+        if (loaded) {
+            assert(ctx.baseline == 1 && s.zfs.arc_max == c_max && s.zfs.arc_size > 0);
+            s.timestamp_nanos += 1000000000ULL;
+            assert(budyk_collect_zfs_freebsd(&ctx, &s, d.get()) == 0);
+            assert(ctx.baseline == 0);
+            assert(s.zfs.arc_hit_percent >= 0.0 && s.zfs.arc_hit_percent <= 100.0);
+            assert(d->npools == s.zfs.pools && s.zfs.pools_unhealthy <= s.zfs.pools);
+            for (uint32_t i = 0; i < d->npools; ++i) {
+                assert(d->pools[i].name[0] != '\0');
+                assert(std::strcmp(d->pools[i].state, "UNKNOWN") != 0);
+                if (i > 0) assert(std::strcmp(d->pools[i - 1].name, d->pools[i].name) < 0);
+            }
+            std::printf("zfs: %u pool(s), ARC %llu of %llu\n", s.zfs.pools,
+                        static_cast<unsigned long long>(s.zfs.arc_size),
+                        static_cast<unsigned long long>(s.zfs.arc_max));
+        } else {
+            assert(s.zfs.pools == 0 && d->npools == 0 && ctx.baseline == 0);
+            std::printf("zfs: not loaded\n");
+        }
+    }
+
     std::printf("test_freebsd_collector: PASS\n");
     return 0;
 }

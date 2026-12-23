@@ -14,3 +14,5 @@ watch("top", { when = function() local p = proc.top[1]; return p ~= nil and p.na
 watch("files", { when = function() return files["/etc/passwd"].tampered end,
   action = { alert, function() pcall(freeze, "busy") end } })
 watch("iface", { when = function() return net.interfaces[1].up end, for_ticks = 2, cooldown = 3 })
+watch("pool", { when = function() return zfs.pools.tank ~= nil and not zfs.pools.tank.online end,
+  action = "log" })

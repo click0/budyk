@@ -1716,6 +1716,49 @@ int main() {
         e.shutdown();
     }
 
+    // N+7c. zfs: the ARC and the pools' health, each pool by name in
+    //       zfs.pools (state, online) where the level lists them; a
+    //       rule's assignment to it is its error and set back; not
+    //       collected without the group, nor the pools without the list.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('pool', { cooldown = 0, action = 'log', when = function()\n"
+            "  return zfs.present and zfs.pools_unhealthy == 1 and zfs.arc_hit_percent < 80\n"
+            "     and zfs.arc_size == 4096 and zfs.pools['back.up'].state == 'DEGRADED'\n"
+            "     and not zfs.pools['back.up'].online and zfs.pools.tank.online\n"
+            "     and zfs.pools.gone == nil\n"
+            "end })\n"
+            "watch('write', { cooldown = 0, action = 'log', when = function()\n"
+            "  zfs = nil\n"
+            "  return false\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.zfs.present = true;
+        x.zfs.pools = 2;
+        x.zfs.pools_unhealthy = 1;
+        x.zfs.arc_hit_percent = 60.0;
+        x.zfs.arc_size = 4096;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailPools;
+        d->npools = 2;
+        d->pools[0] = budyk_pool_c{ "back.up", "DEGRADED" };
+        d->pools[1] = budyk_pool_c{ "tank", "ONLINE" };
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[1].last_error.find("zfs") != std::string::npos);
+        assert(e.eval_tick(x, d.get()) == 1);        // set back: the first rule still reads it
+        d->collected = 0;
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[0].last_skip.find("zfs.pools is not collected at this level") !=
+               std::string::npos);
+        d->collected = kDetailPools;
+        clear_groups(&x, kGroupZfs);
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[0].last_skip.find("zfs is not collected at this level") != std::string::npos);
+        e.shutdown();
+    }
+
     // N+8. A "strict globals" guard on _G (a __newindex that raises for
     //      an undeclared global) does not trip the bind: the sample
     //      globals and `files` are raw-set. The bind used to call it

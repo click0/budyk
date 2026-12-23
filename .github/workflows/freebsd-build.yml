@@ -163,6 +163,7 @@ jobs:
           tests/smoke/swap_devices.sh build-static/src/budyk
           tests/smoke/net_totals.sh build-static/src/budyk
           tests/smoke/cgroup.sh build-static/src/budyk
+          tests/smoke/zfs.sh build-static/src/budyk
           tests/smoke/cli.sh build-static/src/budyk
           echo "::endgroup::"
 
@@ -180,6 +181,7 @@ jobs:
             tests/smoke/exec.sh ./budyk-cross
             tests/smoke/host_root.sh ./budyk-cross
             tests/smoke/detail.sh ./budyk-cross
+            tests/smoke/zfs.sh ./budyk-cross
             echo "::endgroup::"
           fi
 

@@ -117,6 +117,7 @@
 | Threads total | `/proc/*/status` | `kinfo_proc.ki_numthreads` | ditto |
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` з `libutil` | `<libutil.h>` + `-lutil` |
 | Ліміти й використання cgroup (як реалізовано: група `cgroup`) | `/proc/self/cgroup` + `/proc/self/mountinfo`, далі у v2 `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, або ієрархії memory, cpu, cpuacct і cpuset у v1 | немає (cgroup немає; ліміти rctl(8) не читаються) | читання файлів |
+| ZFS: ARC, L2ARC, стан пулів (як реалізовано: група `zfs`, список `zfs.pools`) | `/proc/spl/kstat/zfs/arcstats`; `/proc/spl/kstat/zfs/<pool>/state` кожного пулу | `sysctl kstat.zfs.misc.arcstats.*`; `kstat.zfs.<pool>.misc.state` кожного пулу, знайдений обходом OID (`CTL_SYSCTL_NEXTNOSKIP`: стан прихований від `sysctl -a`; крапка в імені пулу записана у вузлі як `%25`) | читання файлів / `sysctl(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA | nvidia-smi/NVML | NVML на FreeBSD через драйвер — FreeBSD реалізація — заглушка або через `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
 
@@ -613,7 +614,7 @@ Milestones (кожний = окрема PR-серія, окремий реліз
 - AI-пропозиції правил Tier B (LLM-асистований) — архітектура підготовлена, реалізація відкладена на v1.1; Tier A (локальні евристики) входить у scope
 - AI у дашборді (інтерактивний конструктор правил) — v1.2+
 - Підтримка Jails/VNET-aware метрик (відкладено на v1.1 — FreeBSD-специфіка, окрема тема)
-- Підтримка ZFS-specific метрик (`kstat.zfs.*` — багата окрема тема, v1.2)
+- Підтримка ZFS-specific метрик (`kstat.zfs.*` — багата окрема тема, v1.2). Як реалізовано: ARC, L2ARC і стан кожного пулу (група `zfs`, список `zfs.pools`); I/O датасетів і vdev не читається
 - Windows/macOS
 
 ---

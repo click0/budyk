@@ -130,6 +130,26 @@ struct CgroupStats {
     bool     present;
 };
 
+/// ZFS (OpenZFS: Linux's module, FreeBSD's): the ARC, the L2ARC and the
+/// pools' health, from the module's kstats (Linux
+/// `/proc/spl/kstat/zfs`, FreeBSD `kstat.zfs`). present is false where
+/// ZFS is not loaded; the rest is then 0.
+struct ZfsStats {
+    uint64_t arc_size;            ///< bytes the ARC holds
+    uint64_t arc_target;          ///< bytes it is aiming at (arcstats' c)
+    uint64_t arc_min;             ///< bytes it is not shrunk below (c_min)
+    uint64_t arc_max;             ///< bytes it may grow to (c_max)
+    double   arc_hits_per_sec;    ///< lookups the ARC answered
+    double   arc_misses_per_sec;  ///< lookups that went to the disks
+    double   arc_hit_percent;     ///< of the lookups since the last tick; 100 with none
+    uint64_t l2_size;             ///< bytes the L2ARC holds; 0 with none
+    double   l2_hits_per_sec;
+    double   l2_misses_per_sec;
+    uint32_t pools;               ///< imported pools
+    uint32_t pools_unhealthy;     ///< of them, those whose state is not ONLINE
+    bool     present;
+};
+
 /// Which metric groups a sample carries (Sample::groups). Every group is
 /// collected today; a record from before codec v8 has the v7 groups.
 enum MetricGroup : uint32_t {
@@ -151,9 +171,10 @@ enum MetricGroup : uint32_t {
     kGroupClock     = 1u << 15,
     kGroupIcmp      = 1u << 16,
     kGroupCgroup    = 1u << 17,
+    kGroupZfs       = 1u << 18,
 };
 constexpr uint32_t kGroupsV7  = (1u << 12) - 1;    ///< cpu .. uptime
-constexpr uint32_t kGroupsAll = (1u << 18) - 1;
+constexpr uint32_t kGroupsAll = (1u << 19) - 1;
 
 /// Entropy pool state — L3 / active tier (spec §3.3.3).
 /// On platforms without an entropy_avail surface (currently FreeBSD),
@@ -218,6 +239,7 @@ struct Sample {
     FsStats    fs;
     ClockStats clock;
     CgroupStats cgroup;
+    ZfsStats   zfs;
     uint32_t   groups;        ///< MetricGroup bits
     /// Groups this tick read for the first time in a row: a rate's
     /// baseline, so not in `groups` yet. This tick's only: not stored.

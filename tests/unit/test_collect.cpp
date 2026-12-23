@@ -21,7 +21,7 @@ using namespace budyk;
 namespace {
 
 constexpr uint32_t kRates = kGroupCpu | kGroupDisk | kGroupNet | kGroupTcp | kGroupUdp |
-                           kGroupIcmp | kGroupCgroup;
+                           kGroupIcmp | kGroupCgroup | kGroupZfs;
 
 Sample tick(CollectContext* ctx, const MetricSet& set) {
     Sample s{};
@@ -34,9 +34,9 @@ Sample tick(CollectContext* ctx, const MetricSet& set) {
 
 int main() {
     // 1. The first tick reads everything but has no rate yet: cpu, disk,
-    //    net, tcp, udp and the cores, disks and interfaces lists are
-    //    missing (and zero); the mounts are there. file_watch is the
-    //    serve loop's to add.
+    //    net, tcp, udp, zfs and the cores, disks and interfaces lists are
+    //    missing (and zero), and the pools with zfs; the mounts are
+    //    there. file_watch is the serve loop's to add.
     CollectContext ctx;
     Sample s = tick(&ctx, metric_set_full());
     assert(s.groups == (kGroupsSelectable & ~kRates));
@@ -46,8 +46,8 @@ int main() {
     assert(s.mem.total > 0 && s.uptime_seconds > 0.0);
     assert(ctx.detail->collected == kDetailMounts);
     assert(ctx.detail->baseline ==
-           (kDetailCores | kDetailDisks | kDetailInterfaces | kDetailProcesses));
-    assert(ctx.detail->nprocs == 0);
+           (kDetailCores | kDetailDisks | kDetailInterfaces | kDetailProcesses | kDetailPools));
+    assert(ctx.detail->nprocs == 0 && ctx.detail->npools == 0);
     assert(ctx.detail->ncores == 0 && ctx.detail->ndisks == 0 && ctx.detail->nifaces == 0);
     assert(ctx.detail->nmounts == s.fs.count);
 
@@ -74,9 +74,9 @@ int main() {
     //    (cpu did read, so it stays); the gauges are back at once.
     s = tick(&ctx, metric_set_full());
     assert(s.groups == (kGroupsSelectable & ~(kGroupDisk | kGroupNet | kGroupTcp | kGroupUdp |
-                                              kGroupIcmp | kGroupCgroup)));
+                                              kGroupIcmp | kGroupCgroup | kGroupZfs)));
     assert(s.baseline == (kGroupDisk | kGroupNet | kGroupTcp | kGroupUdp | kGroupIcmp |
-                          kGroupCgroup));
+                          kGroupCgroup | kGroupZfs));
     assert(s.disk.read_bytes_per_sec == 0 && s.disk.device_count == 0);
     assert(s.proc.total > 0);
     assert(ctx.detail->collected == kDetailMounts);
@@ -84,11 +84,12 @@ int main() {
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == kDetailAll);
 
     // 5. standard: every group, no list. A list then needs a tick of its
-    //    own (its rates), the mounts excepted.
+    //    own (its rates), the mounts and the pools excepted.
     s = tick(&ctx, metric_set_standard());
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == 0);
     s = tick(&ctx, metric_set_full());
-    assert(s.groups == kGroupsSelectable && ctx.detail->collected == kDetailMounts);
+    assert(s.groups == kGroupsSelectable &&
+           ctx.detail->collected == (kDetailMounts | kDetailPools));
 
     // 6. A list brings its group; tcp brings udp and icmp (one read).
     CollectContext c2;

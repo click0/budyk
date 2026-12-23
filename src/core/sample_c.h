@@ -140,6 +140,23 @@ typedef struct {
     uint8_t  present;                   /**< 0 = no cgroup to read */
 } budyk_cgroup_c;
 
+/** ZFS: the ARC, the L2ARC and the pools' health (budyk::ZfsStats). */
+typedef struct {
+    uint64_t arc_size;
+    uint64_t arc_target;                /**< arcstats' c */
+    uint64_t arc_min;
+    uint64_t arc_max;
+    double   arc_hits_per_sec;
+    double   arc_misses_per_sec;
+    double   arc_hit_percent;           /**< of the lookups since the last read; 100 with none */
+    uint64_t l2_size;
+    double   l2_hits_per_sec;
+    double   l2_misses_per_sec;
+    uint32_t pools;
+    uint32_t pools_unhealthy;           /**< state not ONLINE */
+    uint8_t  present;                   /**< 0 = ZFS not loaded */
+} budyk_zfs_c;
+
 typedef struct {
     uint64_t rss_bytes;
     uint64_t peak_rss_bytes;
@@ -172,6 +189,7 @@ typedef struct {
     budyk_fs_c      fs;
     budyk_clock_c   clock;
     budyk_cgroup_c  cgroup;
+    budyk_zfs_c     zfs;
     double          uptime_seconds;
 } budyk_sample_c;
 
@@ -292,6 +310,13 @@ typedef struct {
     uint64_t cpu;
 } budyk_proc_prev_c;
 
+/** A ZFS pool and its state: ONLINE, DEGRADED, FAULTED, OFFLINE,
+ * REMOVED, UNAVAIL, SUSPENDED, as the module names it. */
+typedef struct {
+    char     name[256];            /**< a pool's name is at most 255 bytes */
+    char     state[16];
+} budyk_pool_c;
+
 /** An entity's cumulative counters at the previous tick, by name. */
 typedef struct {
     char     name[32];
@@ -316,7 +341,7 @@ typedef struct {
     uint32_t         baseline;
     /** How many of each list this tick has; the 32-bit fields go
      * together, so the struct is not padded between them. */
-    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs;
+    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools;
     /** For the rates: entries in disk_prev / iface_prev, in each
      * proc_track, and in the candidates. */
     uint32_t         ndisk_prev, niface_prev;
@@ -330,6 +355,8 @@ typedef struct {
     /** The union of the top BUDYK_TOP_EACH by CPU and by RSS, by CPU
      * then RSS, largest first. */
     budyk_process_c  procs[2 * BUDYK_TOP_EACH];
+    /** The ZFS pools, by name. */
+    budyk_pool_c     pools[BUDYK_MAX_ENTITIES];
 
     /** Across ticks, for the rates. */
     uint64_t            core_prev[BUDYK_MAX_CORES][7];   /**< 6 parts, total */
@@ -531,6 +558,66 @@ int budyk_collect_cgroup_linux(budyk_cgroup_ctx_c* ctx, budyk_sample_c* s);
 uint32_t budyk_cgroup_cpuset_count(const char* list);
 int      budyk_cgroup_parse_limit(const char* text, uint64_t* out);
 double   budyk_cgroup_parse_cpu_max(const char* text);
+
+/** The ZFS collector's previous ARC counters, for the rates. Zero it once
+ * and pass the same one every time. */
+typedef struct {
+    uint64_t hits, misses, l2_hits, l2_misses;   /**< at the previous read */
+    uint64_t prev_ns;
+    int      has_prev;
+    /** This read is a baseline, not a reading: the first with ZFS
+     * loaded, or a counter went back (the module was loaded anew). */
+    int      baseline;
+} budyk_zfs_ctx_c;
+
+/** The arcstats fields the zfs group reads, and which of them were. */
+typedef struct {
+    uint64_t size, c, c_min, c_max, hits, misses, l2_size, l2_hits, l2_misses;
+    uint32_t found;                /**< BUDYK_ARC_* bits */
+} budyk_arcstats_c;
+#define BUDYK_ARC_SIZE      (1u << 0)
+#define BUDYK_ARC_C         (1u << 1)
+#define BUDYK_ARC_C_MIN     (1u << 2)
+#define BUDYK_ARC_C_MAX     (1u << 3)
+#define BUDYK_ARC_HITS      (1u << 4)
+#define BUDYK_ARC_MISSES    (1u << 5)
+#define BUDYK_ARC_L2_SIZE   (1u << 6)
+#define BUDYK_ARC_L2_HITS   (1u << 7)
+#define BUDYK_ARC_L2_MISSES (1u << 8)
+/** The fields without which there is no reading. */
+#define BUDYK_ARC_NEEDED    (BUDYK_ARC_SIZE | BUDYK_ARC_HITS | BUDYK_ARC_MISSES)
+
+/** The ARC, the L2ARC and the pools into s->zfs, and each pool into d
+ * when d is not NULL (by name, at most BUDYK_MAX_ENTITIES; s->zfs.pools
+ * counts them all). Reads s->timestamp_nanos for the rates. ZFS not
+ * loaded is present = 0 and 0, not an error.
+ * src/collector/linux/zfs.c, src/collector/freebsd/zfs.c. */
+int budyk_collect_zfs_linux  (budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d);
+int budyk_collect_zfs_freebsd(budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d);
+/** What both platforms share (src/collector/zfs_common.c), exported for
+ * the fixture tests and the fuzz target:
+ * - one line of Linux's arcstats ("name type value") into a: 1 if it
+ *   was one of the fields, 0 if not or malformed;
+ * - a pool's state kstat (`ONLINE\n`) into out: its first word, at
+ *   most 15 bytes of A-Z, a-z, 0-9 and _, "UNKNOWN" if there is none;
+ * - the ARC's totals from this read's counters and the previous read's
+ *   (ctx), which it then holds: rates over the interval, the hit
+ *   percentage, ctx->baseline when there was no previous read or a
+ *   counter went back;
+ * - one pool counted into z (pools, and pools_unhealthy when its state
+ *   is not ONLINE) and listed in d when d is not NULL and has room;
+ * - d's pools sorted by name;
+ * - a sysctl node's name as the pool's (FreeBSD): the kernel writes each
+ *   '.' of a node's name as "%25" (kern_sysctl.c, sysctl_escape_name()),
+ *   turned back here into out (cap bytes, cut to fit); a pool's name has
+ *   no '%' of its own. */
+int  budyk_zfs_arcstats_line(const char* line, budyk_arcstats_c* a);
+void budyk_zfs_pool_state(const char* text, char out[16]);
+void budyk_zfs_arc_totals(budyk_zfs_ctx_c* ctx, const budyk_arcstats_c* a,
+                          uint64_t now_ns, budyk_zfs_c* z);
+void budyk_zfs_add_pool(budyk_zfs_c* z, budyk_detail_c* d, const char* name, const char* state);
+void budyk_zfs_sort_pools(budyk_detail_c* d);
+void budyk_zfs_sysctl_unescape(const char* in, char* out, size_t cap);
 
 /// FreeBSD collectors. Same shape as Linux ones; built only when
 /// BUDYK_PLATFORM=freebsd. Returns 0 on success, negative errno on failure.

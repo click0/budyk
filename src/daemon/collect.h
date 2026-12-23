@@ -22,6 +22,7 @@ struct CollectContext {
     budyk_net_ctx_c     net{};
     budyk_netstat_ctx_c netstat{};
     budyk_cgroup_ctx_c  cgroup{};
+    budyk_zfs_ctx_c     zfs{};
     /// Each core, disk, interface and filesystem, and their previous
     /// counters (~710 KB, hence the heap).
     std::unique_ptr<budyk_detail_c> detail{new budyk_detail_c()};

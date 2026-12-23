@@ -123,6 +123,7 @@ h1 button:hover { border-color: var(--muted); }
     <div class="row" id="icmpRow" data-group="icmp"><span class="label">ICMP</span><span class="muted" id="icmp">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="fsRow" data-group="fs"><span class="label">Filesystems</span><div class="bar"><i id="fsBar"></i></div> <span class="value" id="fs">--</span></div>
     <div class="row" id="clockRow" data-group="clock"><span class="label">Clock</span><span class="muted" id="clock">--</span> <span class="value">&nbsp;</span></div>
+    <div class="row hidden" id="zfsRow"><span class="label">ZFS</span><span class="muted" id="zfs">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="entropyRow" data-group="entropy"><span class="label">Entropy</span><span class="muted" id="entropy">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="thermalRow" data-group="thermal"><span class="label">Thermal</span><span class="muted" id="thermal">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="fileWatchRow"><span class="label">Files</span><span class="muted" id="fileWatch">--</span> <span class="value">&nbsp;</span></div>
@@ -151,6 +152,11 @@ h1 button:hover { border-color: var(--muted); }
     <h2>Processes</h2>
     <table><thead><tr><th>process</th><th>pid</th><th>state</th><th>CPU</th><th>RSS</th><th>threads</th></tr></thead>
       <tbody id="procs"></tbody></table>
+    <div class="hidden" id="poolsBox">
+      <h2>ZFS pools</h2>
+      <table><thead><tr><th>pool</th><th>state</th></tr></thead>
+        <tbody id="pools"></tbody></table>
+    </div>
   </div>
 
   <div class="hist">
@@ -333,6 +339,25 @@ function render(s) {
       `throttled ${pc(cg.cpu_throttled_percent)}   OOM kills ${cg.oom_kills ?? 0}`;
     setBar("cgroupBar", used, 80, 90);
   }
+  // ZFS, where it is loaded: the ARC, the L2ARC where there is one, and
+  // the pools, red while one is not ONLINE.
+  const z = s.zfs;
+  const zOn = collected(s, "zfs") && z?.present;
+  show("zfsRow", zOn);
+  if (zOn) {
+    const bad = z.pools_unhealthy ?? 0;
+    $("zfs").textContent =
+      `ARC ${fmtBytes(z.arc_size ?? 0)} of ${fmtBytes(z.arc_target ?? 0)} · hit ${pc(z.arc_hit_percent)} · ` +
+      `${z.pools ?? 0} pool(s)` + (bad > 0 ? `, ${bad} not ONLINE` : "");
+    $("zfs").classList.toggle("down", bad > 0);
+    $("zfs").title =
+      `ARC ${fmtBytes(z.arc_min ?? 0)} to ${fmtBytes(z.arc_max ?? 0)}   ` +
+      `${(z.arc_hits_per_sec ?? 0).toFixed(0)} hits/s, ${(z.arc_misses_per_sec ?? 0).toFixed(0)} misses/s` +
+      ((z.l2_size ?? 0) > 0
+        ? `   L2ARC ${fmtBytes(z.l2_size)}: ${(z.l2_hits_per_sec ?? 0).toFixed(0)} hits/s, ` +
+          `${(z.l2_misses_per_sec ?? 0).toFixed(0)} misses/s`
+        : "");
+  }
   show("clockRow", s.clock?.present);
   if (s.clock?.present) {
     $("clock").textContent = (s.clock.synced ? "synchronised" : "NOT synchronised") +
@@ -443,6 +468,9 @@ const METRICS = {
            fmt: v => v.toFixed(0) + "%" },
   cgcpu: { label: "cgroup CPU %", group: "cgroup", pick: s => s.cgroup?.cpu_percent ?? 0,
            fmt: v => v.toFixed(0) + "%" },
+  arc:   { label: "ARC hit %", group: "zfs",
+           pick: s => s.zfs?.present ? s.zfs.arc_hit_percent ?? 0 : 0,
+           fmt: v => v.toFixed(1) + "%" },
 };
 // Range presets → window in ms. loadHistory reads every level's ring for
 // the window (level=all), thinned server-side to fit the chart.
@@ -983,6 +1011,13 @@ function renderDetail(d) {
     cell(tr, fmtBytes(x.rss_bytes ?? 0));
     cell(tr, String(x.threads ?? 0));
   }, notCollected(d, "proc.top"));
+  // The ZFS pools, where there are any; the names are the pools' own.
+  const pools = Array.isArray(d.pools) ? d.pools : [];
+  $("poolsBox").classList.toggle("hidden", pools.length === 0);
+  fillRows("pools", pools, (tr, x) => {
+    cell(tr, x.name);
+    cell(tr, x.state, x.state === "ONLINE" ? "" : "down");
+  });
 }
 
 // Alerts the rules raised: the latest from /api/alerts when the page

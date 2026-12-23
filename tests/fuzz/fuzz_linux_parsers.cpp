@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // The Linux collectors' parsers on anything the kernel (or a container's
 // /proc) could hand them. The first byte picks one; the rest is its
-// input: a /proc/<pid>/stat line, a mountinfo field, a cgroup file, or a
-// whole /proc file (stat, meminfo, diskstats, net/dev, net/snmp) the
+// input: a /proc/<pid>/stat line, a mountinfo field, a cgroup file, a
+// ZFS arcstats line or pool state, or a whole /proc file (stat, meminfo,
+// diskstats, net/dev, net/snmp, ZFS's arcstats and a pool's state) the
 // collector then reads twice from a fixture tree, for its rates.
 
 #include "core/sample_c.h"
@@ -26,7 +27,10 @@ namespace {
 const std::string& root() {
     static const std::string r = [] {
         const std::string dir = budyk_fuzz::tmpdir("proc");
-        for (const char* sub : {"/proc", "/proc/net", "/sys"}) ::mkdir((dir + sub).c_str(), 0700);
+        for (const char* sub : {"/proc", "/proc/net", "/proc/spl", "/proc/spl/kstat",
+                                "/proc/spl/kstat/zfs", "/proc/spl/kstat/zfs/p", "/sys"}) {
+            ::mkdir((dir + sub).c_str(), 0700);
+        }
         budyk_linux_set_proc_root((dir + "/proc").c_str());
         budyk_linux_set_sys_root((dir + "/sys").c_str());
         return dir;
@@ -55,7 +59,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     budyk_sample_c s;
     std::memset(&s, 0, sizeof(s));
 
-    switch (which % 9) {
+    switch (which % 11) {
         case 0: {
             char state = 0;
             uint32_t threads = 0;
@@ -85,9 +89,42 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             assert(q >= 0.0);
             break;
         }
+        case 9: {
+            // Each line as one of arcstats', and the whole as a state.
+            budyk_arcstats_c a;
+            std::memset(&a, 0, sizeof(a));
+            size_t at = 0;
+            while (at <= text.size()) {
+                size_t nl = text.find('\n', at);
+                if (nl == std::string::npos) nl = text.size();
+                (void)budyk_zfs_arcstats_line(text.substr(at, nl - at).c_str(), &a);
+                at = nl + 1;
+            }
+            char state[16];
+            budyk_zfs_pool_state(text.c_str(), state);
+            assert(std::memchr(state, '\0', sizeof(state)) != nullptr && state[0] != '\0');
+            break;
+        }
+        case 10: {
+            // The input as arcstats and as pool p's state, read twice.
+            put("spl/kstat/zfs/arcstats", data, size);
+            put("spl/kstat/zfs/p/state", data, size);
+            budyk_zfs_ctx_c zc;
+            std::memset(&zc, 0, sizeof(zc));
+            std::memset(d.get(), 0, sizeof(*d));
+            for (uint64_t t = 1; t <= 2; ++t) {
+                s.timestamp_nanos = t * 1000000000ULL;
+                if (budyk_collect_zfs_linux(&zc, &s, d.get()) == 0 && s.zfs.present) {
+                    assert(s.zfs.arc_hit_percent >= 0.0 && s.zfs.arc_hit_percent <= 100.0);
+                    assert(s.zfs.pools == 1 && d->npools == 1);
+                    assert(s.zfs.pools_unhealthy <= s.zfs.pools);
+                }
+            }
+            break;
+        }
         default: {
             static const char* const kFile[] = {"stat", "meminfo", "diskstats", "net/dev", "net/snmp"};
-            const unsigned f = (which % 9) - 4u;
+            const unsigned f = (which % 11) - 4u;
             put(kFile[f], data, size);
             budyk_cpu_ctx_c     cpu;  std::memset(&cpu, 0, sizeof(cpu));
             static budyk_disk_ctx_c    disk;  std::memset(&disk, 0, sizeof(disk));

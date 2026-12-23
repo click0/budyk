@@ -82,6 +82,18 @@ the code still differ, the code wins and this file says how.
   them. `mem` and `cpu` stay the host's: the compose file runs budyk as
   the host's monitor (`pid: host`), where a limit on its own container
   is not the host's. FreeBSD has none (present = false).
+  The `zfs` group is the ARC, the L2ARC and the pools' health
+  (`src/collector/zfs_common.c`, `linux/zfs.c`, `freebsd/zfs.c`): Linux
+  reads `/proc/spl/kstat/zfs` (arcstats; a pool is a directory with a
+  `state`), FreeBSD `kstat.zfs.misc.arcstats.*` and each pool's
+  `kstat.zfs.<pool>.misc.state`, a raw kstat hidden from `sysctl -a`
+  (CTLFLAG_SKIP) and found by walking the OIDs with
+  `CTL_SYSCTL_NEXTNOSKIP`; the kernel writes each dot of a node's name
+  as `%25` (`sysctl_escape_name()`), turned back into the pool's name
+  (`budyk_zfs_sysctl_unescape()`). No ZFS loaded is present = false; the
+  ARC's first read and a read after its counters went back (the
+  module loaded anew) are a baseline, and the `zfs.pools` list (each
+  pool and its state, by name) goes with its group.
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -350,6 +362,9 @@ tests/smoke/net_totals.sh build/src/budyk    # root or sudo: a ping flood over a
 tests/smoke/cgroup.sh build/src/budyk    # root or sudo: budyk in a cgroup of 256 MiB and
                                          # 1.5 CPUs (v2 or v1), two busy loops, an OOM
                                          # kill; FreeBSD: present false
+tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two files
+                                         # named budyk.t<pid> against zpool(8), DEGRADED
+                                         # with a file offline, a rule's alert, exported
 tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, its write
                                          # errors and --window; the TUI against a silent
                                          # daemon, behind an idle client, a slow reply
@@ -499,9 +514,9 @@ The gates a local build does not show:
    folded); `write_idx` is advanced only after the `pwrite`. A codec
    version only appends fields; a ring of smaller (older) records is
    converted on start (`convert_ring()`, tests/smoke/upgrade.sh against
-   v0.6.4, v0.7.0 and v0.8.12, and against the build itself: rings of the same
-   record format are used as they are; codec v10, 606-byte records,
-   since the cgroup group). On start
+   v0.6.4, v0.7.0, v0.8.12 and v0.8.17, and against the build itself: rings
+   of the same record format are used as they are; codec v11, 702-byte
+   records, since the zfs group). On start
    `TierManager::init()` also counts in a record that reached its slot but
    not the index (`count_unindexed()`), so a daemon crash loses no stored
    record (`tests/smoke/crash.sh`, `fsck.sh`). `budyk serve` holds an

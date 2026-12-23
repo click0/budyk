@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The `zfs` group: the ARC, the L2ARC and the pools' health.** A ZFS
+  host's biggest user of memory and its pools' state were not read; a
+  pool that lost a disk said nothing until it was too late. The new
+  group (Linux and FreeBSD) has the ARC's `arc_size`, `arc_target`,
+  `arc_min`, `arc_max`, its hits and misses per second and
+  `arc_hit_percent` of the lookups since the last tick; the L2ARC's
+  `l2_size`, hits and misses per second; `pools` and `pools_unhealthy`
+  (those whose state is not `ONLINE`), and `present`, false where ZFS
+  is not loaded. The new list `zfs.pools` has each pool by name and its
+  state as ZFS names it (`ONLINE`, `DEGRADED`, `FAULTED`, `UNAVAIL`,
+  `SUSPENDED`, ...), so a rule can watch one:
+  `zfs.pools.tank.state ~= "ONLINE"`. It is in the `standard` set (the
+  list in `full`), the rules, the API, the history (folded as the other
+  groups are: the sizes and rates averaged, the hit percentage of the
+  window's lookups, the unhealthy pools the most at once), the TUI and
+  the dashboard: a row and a pools table where ZFS is loaded, and an
+  ARC hit % chart. Linux reads `/proc/spl/kstat/zfs`; FreeBSD the
+  `kstat.zfs` sysctls, each pool's state found by walking them, as
+  `sysctl -a` does not list it (a dot in a pool's name is `%25` there,
+  read back as the dot).
+  `tests/smoke/zfs.sh` checks it against `zpool(8)`: a mirror of two
+  files, DEGRADED with one offline, a rule's alert, ONLINE again.
+
+### Changed
+
+- **Records grow to 702 bytes (codec v11)** for the zfs group. A ring
+  of 0.8.13 to 0.8.17 (606-byte records) or older is converted when the
+  daemon starts, as on the earlier upgrades (`tests/smoke/upgrade.sh`
+  against 0.8.17). A 0.8.17 daemon does not open the converted rings.
+
 ### Fixed
 
 - **`/api/range?level=all` could show a ring's first fold window
