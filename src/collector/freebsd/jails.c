@@ -32,7 +32,12 @@ static char p_lastjid[] = "lastjid", p_jid[] = "jid", p_name[] = "name",
             p_host[] = "host.hostname", p_path[] = "path", p_vnet[] = "vnet",
             p_errmsg[] = "errmsg";
 
+/* The most parameters a read asks for: lastjid, jid, name,
+ * host.hostname, path, vnet, errmsg; a name and a value each. */
+#define JAIL_PARAMS 7
+
 static void param(struct iovec* iov, unsigned* n, char* name, void* value, size_t len) {
+    if (*n + 2 > 2 * JAIL_PARAMS) return;   /* never: a parameter added without its room */
     iov[*n].iov_base = name;
     iov[*n].iov_len  = strlen(name) + 1;
     iov[*n + 1].iov_base = value;
@@ -51,7 +56,7 @@ static int read_jails(budyk_jails_c* j, budyk_detail_c* d) {
          * EINVAL, not cut. */
         char name[MAXHOSTNAMELEN], host[MAXHOSTNAMELEN], path[MAXPATHLEN], errmsg[256];
         name[0] = host[0] = path[0] = errmsg[0] = '\0';
-        struct iovec iov[12];
+        struct iovec iov[2 * JAIL_PARAMS];
         unsigned n = 0;
         param(iov, &n, p_lastjid, &lastjid, sizeof(lastjid));
         param(iov, &n, p_jid, &jid, sizeof(jid));
