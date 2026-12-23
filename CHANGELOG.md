@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.18] — 2026-12-23
+
+ZFS: the new `zfs` group reads the ARC, the L2ARC and each pool's
+health on Linux and FreeBSD, for the rules, the API, the TUI and the
+dashboard, and each pool's state is kept in the per-entity history.
+`tests/smoke/zfs.sh` holds it to `zpool(8)` on a pool of two files on
+both platforms; its first run on FreeBSD found the kernel writing a dot
+in a pool's name as `%25`. The records grow to 702 bytes (codec v11):
+rings of 0.8.13 to 0.8.17 are converted when the daemon starts, and a
+0.8.17 daemon does not open them after that. `/api/range?level=all` no
+longer shows a ring's first fold window twice. The libraries are
+unchanged (libyaml 0.2.7, Lua 5.4.8, Argon2 20190702, from
+budyk-static-deps 1.0.1).
+
 ### Added
 
 - **The `zfs` group: the ARC, the L2ARC and the pools' health.** A ZFS
@@ -3114,6 +3128,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.18]: https://github.com/click0/budyk/releases/tag/v0.8.18
 [0.8.17]: https://github.com/click0/budyk/releases/tag/v0.8.17
 [0.8.16]: https://github.com/click0/budyk/releases/tag/v0.8.16
 [0.8.15]: https://github.com/click0/budyk/releases/tag/v0.8.15
