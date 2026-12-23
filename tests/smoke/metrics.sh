@@ -21,7 +21,8 @@ BIN=${1:?usage: metrics.sh path/to/budyk [port]}
 PORT=${2:-18792}
 DIR=$(mktemp -d)
 PID=
-trap 'kill "$PID" 2>/dev/null || true; rm -rf "$DIR"' EXIT
+# stop() first: the daemon's SIGTERM flush writes into $DIR.
+trap 'stop; rm -rf "$DIR"' EXIT
 URL=http://127.0.0.1:$PORT
 
 start() {   # $1: the config

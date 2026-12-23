@@ -49,7 +49,9 @@ POOL=budyk.t$$
 PID=
 MADE=
 cleanup() {
-    kill "$PID" 2> /dev/null || true
+    # The daemon's end first: its SIGTERM flush writes into $DIR, and an
+    # rm -rf beside it found the directory not empty (exit 1 after OK).
+    if [ -n "$PID" ]; then kill "$PID" 2> /dev/null || true; wait "$PID" 2> /dev/null || true; fi
     if [ -n "$MADE" ]; then $SUDO zpool destroy -f "$POOL" 2> /dev/null || true; fi
     rm -rf "$DIR"
 }
