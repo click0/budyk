@@ -33,6 +33,19 @@ int suggest_rules_llm(const std::string& api_key,
                       std::string*       error = nullptr,
                       const std::atomic<bool>* cancel = nullptr);
 
+/// The request suggest_rules_llm() makes, and the API's reply as it came:
+/// `body` is the response body, not yet read for its rules
+/// (llm_rules_from_reply() does that). For a caller that reads the reply
+/// elsewhere than it makes the request: `budyk suggest-rules` enters
+/// capability mode (FreeBSD) between the two. Returns 0, or -1 to -4
+/// and -7 as suggest_rules_llm() does (-1: an empty key or a null
+/// `body`), with why in `error` (optional).
+int llm_request(const std::string& api_key,
+                const std::string& summary,
+                std::string*       body,
+                std::string*       error = nullptr,
+                const std::atomic<bool>* cancel = nullptr);
+
 /// Helpers reused by the test surface — exported so we can verify the
 /// JSON escape / unescape round-trip without touching the network.
 std::string llm_escape_json (const std::string& s);

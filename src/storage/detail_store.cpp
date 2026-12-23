@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 
 namespace budyk {
 
@@ -115,18 +116,22 @@ uint64_t DetailStore::capacity_for_mb(int mb) {
     return cap == 0 ? 1 : cap;
 }
 
-bool DetailStore::open_ring(const char* data_dir, const char* leaf, uint8_t tier, int mb,
-                            RingFile* ring, bool read_only) {
+bool DetailStore::open_ring(int dirfd, const char* data_dir, const char* leaf, uint8_t tier,
+                            int mb, RingFile* ring, bool read_only) {
     char path[1024];
-    const int n = std::snprintf(path, sizeof(path), "%s/%s", data_dir, leaf);
-    if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) {
-        const std::string why = std::string(leaf) + ": data_dir path too long";
-        last_error_ += last_error_.empty() ? why : "; " + why;
-        return false;
+    const char* at = leaf;   // in `dirfd`, without a data_dir
+    if (data_dir != nullptr) {
+        const int n = std::snprintf(path, sizeof(path), "%s/%s", data_dir, leaf);
+        if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) {
+            const std::string why = std::string(leaf) + ": data_dir path too long";
+            last_error_ += last_error_.empty() ? why : "; " + why;
+            return false;
+        }
+        at = path;
     }
     const int rc = read_only
-        ? ring->open_read_only(path, tier, kDetailRecordSize, capacity_for_mb(mb))
-        : ring->open(path, tier, kDetailRecordSize, capacity_for_mb(mb));
+        ? ring->open_read_only_at(dirfd, at, tier, kDetailRecordSize, capacity_for_mb(mb))
+        : ring->open(at, tier, kDetailRecordSize, capacity_for_mb(mb));
     if (rc != 0) {
         std::string why = std::string(leaf) + ": " + RingFile::describe(rc);
         if (ring->last_errno() != 0) why += std::string(": ") + std::strerror(ring->last_errno());
@@ -149,11 +154,13 @@ int DetailStore::init(const char* data_dir, int l2_mb, int l1_mb) {
     if (data_dir == nullptr) { last_error_ = "data_dir is null"; return -1; }
     if (ready_)              { last_error_ = "already initialised"; return -2; }
     if (l2_mb > 0) {
-        if (!open_ring(data_dir, kL2Ring, kDetailRingTier | 2, l2_mb, &ring2_, false)) return -3;
+        if (!open_ring(AT_FDCWD, data_dir, kL2Ring, kDetailRingTier | 2, l2_mb, &ring2_, false)) {
+            return -3;
+        }
         on2_ = true;
     }
     if (l1_mb > 0) {
-        if (!open_ring(data_dir, kL1Ring, kDetailRingTier | 3, l1_mb, &ring1_, false)) {
+        if (!open_ring(AT_FDCWD, data_dir, kL1Ring, kDetailRingTier | 3, l1_mb, &ring1_, false)) {
             if (on2_) ring2_.close();
             on2_ = false;
             return -4;
@@ -165,17 +172,29 @@ int DetailStore::init(const char* data_dir, int l2_mb, int l1_mb) {
 }
 
 int DetailStore::open_read_only(const char* data_dir, int l2_mb, int l1_mb) {
+    if (data_dir == nullptr) {
+        last_error_ = "data_dir is null";
+        recovered_.clear();
+        return -1;
+    }
+    return open_read_only_impl(AT_FDCWD, data_dir, l2_mb, l1_mb);
+}
+
+int DetailStore::open_read_only_at(int dirfd, int l2_mb, int l1_mb) {
+    return open_read_only_impl(dirfd, nullptr, l2_mb, l1_mb);
+}
+
+int DetailStore::open_read_only_impl(int dirfd, const char* data_dir, int l2_mb, int l1_mb) {
     last_error_.clear();
     recovered_.clear();
-    if (data_dir == nullptr) { last_error_ = "data_dir is null"; return -1; }
     if (ready_)              { last_error_ = "already initialised"; return -2; }
     int rc = 0;
     if (l2_mb > 0) {
-        on2_ = open_ring(data_dir, kL2Ring, kDetailRingTier | 2, l2_mb, &ring2_, true);
+        on2_ = open_ring(dirfd, data_dir, kL2Ring, kDetailRingTier | 2, l2_mb, &ring2_, true);
         if (!on2_) rc = -3;
     }
     if (l1_mb > 0) {
-        on1_ = open_ring(data_dir, kL1Ring, kDetailRingTier | 3, l1_mb, &ring1_, true);
+        on1_ = open_ring(dirfd, data_dir, kL1Ring, kDetailRingTier | 3, l1_mb, &ring1_, true);
         if (!on1_ && rc == 0) rc = -4;
     }
     ready_ = read_only_ = true;

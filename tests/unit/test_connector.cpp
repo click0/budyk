@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// tui/connector: the helper that makes the TUI's connections in
+// capability mode. A connection it makes is the caller's to use; a port
+// nobody listens on is refused; a helper gone or stopped is an error, not
+// a hang; and on FreeBSD the connections still come in capability mode,
+// where the caller's own connect() is refused.
+#include "tui/connector.h"
+#include "util/sandbox.h"
+
+#include <cassert>
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+using namespace budyk;
+
+namespace {
+
+// A listener on 127.0.0.1 at a port of the kernel's choosing.
+int listener(sockaddr_in* addr) {
+    const int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    assert(s >= 0);
+    sockaddr_in sa{};
+    sa.sin_family      = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(::bind(s, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0);
+    assert(::listen(s, 4) == 0);
+    socklen_t len = sizeof(sa);
+    assert(::getsockname(s, reinterpret_cast<sockaddr*>(&sa), &len) == 0);
+    *addr = sa;
+    return s;
+}
+
+// Waits out a connect under way: 0, or the connection's error.
+int finish(int fd, int err) {
+    if (err != EINPROGRESS) return err;
+    struct pollfd p{fd, POLLOUT, 0};
+    assert(::poll(&p, 1, 5000) == 1);
+    int e = 0;
+    socklen_t len = sizeof(e);
+    assert(::getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &len) == 0);
+    return e;
+}
+
+// A connection through `c` to the listener `l`, one byte each way.
+void round_trip(Connector* c, int l) {
+    int err = -1;
+    const int fd = c->connect(&err);
+    assert(fd >= 0);
+    assert(finish(fd, err) == 0);
+    assert((::fcntl(fd, F_GETFL) & O_NONBLOCK) != 0);
+    assert((::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+    const int a = ::accept(l, nullptr, nullptr);
+    assert(a >= 0);
+    assert(::send(fd, "q", 1, 0) == 1);
+    char b = 0;
+    assert(::recv(a, &b, 1, 0) == 1 && b == 'q');
+    assert(::send(a, "r", 1, 0) == 1);
+    struct pollfd p{fd, POLLIN, 0};
+    assert(::poll(&p, 1, 5000) == 1);
+    assert(::recv(fd, &b, 1, 0) == 1 && b == 'r');
+    ::close(a);
+    ::close(fd);
+}
+
+} // namespace
+
+int main() {
+    ::signal(SIGPIPE, SIG_IGN);
+
+    // 1. Connections through the helper, one after another.
+    sockaddr_in addr{};
+    const int l = listener(&addr);
+    {
+        Connector c;
+        assert(c.pid() == -1);
+        int err = 0;
+        assert(c.connect(&err) == -EBADF && err == EBADF);   // not started
+        assert(c.start(addr) == 0);
+        assert(c.pid() > 0);
+        assert(c.start(addr) == -EBUSY);
+        for (int i = 0; i < 5; ++i) round_trip(&c, l);
+        // 2. stop(): the helper is reaped, and a connect after it is an
+        //    error, not a hang.
+        const pid_t pid = c.pid();
+        c.stop();
+        assert(c.pid() == -1);
+        assert(::waitpid(pid, nullptr, WNOHANG) < 0 && errno == ECHILD);
+        assert(c.connect(&err) == -EBADF);
+    }
+
+    // 3. A port nobody listens on: refused, at once or once under way.
+    {
+        sockaddr_in closed{};
+        const int s = listener(&closed);
+        ::close(s);
+        Connector c;
+        assert(c.start(closed) == 0);
+        int err = 0;
+        const int fd = c.connect(&err);
+        if (fd >= 0) {
+            assert(finish(fd, err) == ECONNREFUSED);
+            ::close(fd);
+        } else {
+            assert(fd == -ECONNREFUSED && err == ECONNREFUSED);
+        }
+    }
+
+    // 4. A helper that is gone (killed): EPIPE or a reset, not a hang.
+    {
+        Connector c;
+        assert(c.start(addr) == 0);
+        const pid_t pid = c.pid();
+        assert(::kill(pid, SIGKILL) == 0);
+        int st = 0;
+        assert(::waitpid(pid, &st, 0) == pid);
+        int err = 0;
+        const int fd = c.connect(&err);
+        assert(fd < 0 && (err == EPIPE || err == ECONNRESET));
+        c.stop();   // reaped already: no wait for ever
+    }
+
+#ifdef BUDYK_FREEBSD
+    // 5. In capability mode: the caller's own connect() is refused, the
+    //    helper's connection still comes.
+    std::fflush(nullptr);
+    const pid_t child = ::fork();
+    assert(child >= 0);
+    if (child == 0) {
+        Connector c;
+        assert(c.start(addr) == 0);
+        bool entered = false;
+        assert(sandbox_enter(&entered) == 0 && entered);
+        const int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        assert(s >= 0);
+        errno = 0;
+        assert(::connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 &&
+               errno == ECAPMODE);
+        ::close(s);
+        round_trip(&c, l);
+        c.stop();
+        ::_exit(0);
+    }
+    int st = 0;
+    assert(::waitpid(child, &st, 0) == child);
+    assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+#endif
+
+    ::close(l);
+    std::printf("test_connector: PASS\n");
+    return 0;
+}

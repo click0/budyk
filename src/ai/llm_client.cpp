@@ -178,11 +178,11 @@ int llm_rules_from_reply(const std::string& body, std::string* rules, std::strin
     return 0;
 }
 
-int suggest_rules_llm(const std::string& api_key,
-                      const std::string& summary,
-                      std::string*       out,
-                      std::string*       error,
-                      const std::atomic<bool>* cancel) {
+int llm_request(const std::string& api_key,
+                const std::string& summary,
+                std::string*       out,
+                std::string*       error,
+                const std::atomic<bool>* cancel) {
     if (api_key.empty() || out == nullptr) {
         describe(error, api_key.empty() ? "no API key" : "no output buffer");
         return -1;
@@ -272,7 +272,22 @@ int suggest_rules_llm(const std::string& api_key,
         return -4;
     }
 
-    return llm_rules_from_reply(read_file(resp_f.path), out, error);
+    *out = read_file(resp_f.path);
+    return 0;
+}
+
+int suggest_rules_llm(const std::string& api_key,
+                      const std::string& summary,
+                      std::string*       out,
+                      std::string*       error,
+                      const std::atomic<bool>* cancel) {
+    if (api_key.empty() || out == nullptr) {
+        describe(error, api_key.empty() ? "no API key" : "no output buffer");
+        return -1;
+    }
+    std::string body;
+    if (const int rc = llm_request(api_key, summary, &body, error, cancel); rc != 0) return rc;
+    return llm_rules_from_reply(body, out, error);
 }
 
 } // namespace budyk

@@ -15,6 +15,7 @@
 #include "storage/detail_store.h"
 #include "storage/ring_file.h"
 #include "tui/tui.h"
+#include "util/sandbox.h"
 #include "web/auth.h"
 
 #include <algorithm>
@@ -29,6 +30,8 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -58,13 +61,14 @@ uint64_t parse_window_ns(const char* s) {
     return static_cast<uint64_t>(n) * unit_s * 1000000000ULL;
 }
 
-// Read up to `cap` most-recent samples from `ring_path` whose
-// timestamp_nanos is within [now - window_ns, now]. Records that fail
-// to decode (CRC mismatch / version skew) are silently skipped. A ring
-// that cannot be opened is -1, with why in `why` ("open failed:
-// Permission denied": the rings are the service user's, 0600). The
-// ring's record count, in the window or not, is added to *in_ring.
-int load_samples_for_suggest(const char* ring_path,
+// Read up to `cap` most-recent samples from the ring `ring_name` in the
+// directory `dirfd` whose timestamp_nanos is within [now - window_ns,
+// now]. Records that fail to decode (CRC mismatch / version skew) are
+// silently skipped. A ring that cannot be opened is -1, with why in
+// `why` ("open failed: Permission denied": the rings are the service
+// user's, 0600). The ring's record count, in the window or not, is
+// added to *in_ring.
+int load_samples_for_suggest(int dirfd, const char* ring_name,
                              uint8_t tier,
                              uint32_t record_size,
                              uint64_t cap,
@@ -74,7 +78,7 @@ int load_samples_for_suggest(const char* ring_path,
     // Read only: the daemon owns the rings (and running this as root must
     // not leave a root-owned ring behind for it).
     budyk::RingFile ring;
-    if (const int rc = ring.open_read_only(ring_path, tier, record_size, cap); rc != 0) {
+    if (const int rc = ring.open_read_only_at(dirfd, ring_name, tier, record_size, cap); rc != 0) {
         *why = budyk::RingFile::describe(rc);
         if (ring.last_errno() != 0) *why += std::string(": ") + std::strerror(ring.last_errno());
         return -1;
@@ -114,7 +118,7 @@ int load_samples_for_suggest(const char* ring_path,
 // each disk's statistics into `disks`, the ticks read into `ticks`. With
 // none, `note` says why, for the file's comment. A ring that cannot be
 // read is said on stderr, with why; the other one is still read.
-void load_disk_history(const budyk::Config& cfg, uint64_t window_ns, uint64_t l2_ns,
+void load_disk_history(const budyk::Config& cfg, int dirfd, uint64_t window_ns, uint64_t l2_ns,
                        uint64_t l1_ns, std::vector<budyk::DiskBusy>* disks, size_t* ticks,
                        std::string* note) {
     if (cfg.tier2_detail_max_mb <= 0 && cfg.tier3_detail_max_mb <= 0) {
@@ -123,7 +127,7 @@ void load_disk_history(const budyk::Config& cfg, uint64_t window_ns, uint64_t l2
         return;
     }
     budyk::DetailStore ds;
-    if (ds.open_read_only(cfg.data_dir, cfg.tier2_detail_max_mb, cfg.tier3_detail_max_mb) != 0) {
+    if (ds.open_read_only_at(dirfd, cfg.tier2_detail_max_mb, cfg.tier3_detail_max_mb) != 0) {
         std::fprintf(stderr, "budyk suggest-rules: cannot read the per-disk history in '%s': %s\n",
                      cfg.data_dir, ds.last_error().c_str());
     }
@@ -148,6 +152,75 @@ void load_disk_history(const budyk::Config& cfg, uint64_t window_ns, uint64_t l2
         return;
     }
     *disks = budyk::compute_disk_busy(got, budyk::kDiskBusyThreshold, l2_ns, l1_ns);
+}
+
+// --output, opened before capability mode (which reaches no path): a
+// file that is there is opened as it is, truncated when the rules are
+// written; one that is not, through its directory's descriptor, made
+// when they are. A run that writes nothing leaves it as it was: no
+// file made, none emptied.
+struct OutputTarget {
+    int         fd    = -1;   // the file that is there
+    int         dirfd = -1;   // else the directory it goes in
+    std::string name;         // and its name there
+    OutputTarget() = default;
+    OutputTarget(const OutputTarget&) = delete;
+    OutputTarget& operator=(const OutputTarget&) = delete;
+    ~OutputTarget() {
+        if (fd >= 0) ::close(fd);
+        if (dirfd >= 0) ::close(dirfd);
+    }
+};
+
+// 0 or -errno.
+int open_output(const char* path, OutputTarget* out) {
+    out->fd = ::open(path, O_WRONLY | O_CLOEXEC);
+    if (out->fd >= 0) return budyk::sandbox_limit_write(out->fd);
+    if (errno != ENOENT) return -errno;
+    const std::string p(path);
+    const size_t slash = p.find_last_of('/');
+    const std::string dir = slash == std::string::npos ? "." : slash == 0 ? "/" : p.substr(0, slash);
+    out->name = slash == std::string::npos ? p : p.substr(slash + 1);
+    if (out->name.empty()) return -EISDIR;
+    out->dirfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (out->dirfd < 0) return -errno;
+    // A link to nothing: what it names is made now, as fopen() made it,
+    // out of reach of capability mode (a link out of the directory).
+    struct stat lst{};
+    if (::fstatat(out->dirfd, out->name.c_str(), &lst, AT_SYMLINK_NOFOLLOW) == 0) {
+        out->fd = ::open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        if (out->fd < 0) return -errno;
+        return budyk::sandbox_limit_write(out->fd);
+    }
+    return budyk::sandbox_limit_dir_create(out->dirfd);
+}
+
+// The rules into the target: 0, or -errno (-ENOSPC: a short write). `opened`
+// says whether the file was opened, for the message.
+int write_output(OutputTarget* out, const std::string& doc, bool* opened) {
+    *opened = true;
+    if (out->fd >= 0) {
+        struct stat st{};
+        if (::fstat(out->fd, &st) == 0 && S_ISREG(st.st_mode) && ::ftruncate(out->fd, 0) != 0) {
+            return -errno;
+        }
+    } else {
+        out->fd = ::openat(out->dirfd, out->name.c_str(),
+                           O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+        if (out->fd < 0) {
+            *opened = false;
+            return -errno;
+        }
+    }
+    size_t done = 0;
+    while (done < doc.size()) {
+        const ssize_t n = ::write(out->fd, doc.data() + done, doc.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -errno;
+        if (n == 0) return -ENOSPC;
+        done += static_cast<size_t>(n);
+    }
+    return 0;
 }
 
 #ifdef BUDYK_LLM_ENABLED
@@ -242,7 +315,7 @@ void restore_tty_and_reraise(int sig) {
 
 #ifdef BUDYK_LLM_ENABLED
 // Ctrl-C (or a TERM, a HUP) while curl talks to the LLM API: the handler
-// raises the flag suggest_rules_llm() polls, curl is killed, its temp
+// raises the flag llm_request() polls, curl is killed, its temp
 // files (one holds the API key) are removed, and then the signal ends
 // budyk as it would have. It used to leave the files in $TMPDIR, and
 // curl, in a process group of its own, finished the request on its own.
@@ -255,8 +328,8 @@ void cancel_llm(int sig) {
     g_llm_cancel.store(true);
 }
 
-int suggest_rules_llm_cancellable(const char* api_key, const std::string& summary,
-                                  std::string* out, std::string* why) {
+int llm_request_cancellable(const char* api_key, const std::string& summary,
+                            std::string* body, std::string* why) {
     constexpr size_t kN = sizeof(kTtySignals) / sizeof(kTtySignals[0]);
     struct sigaction old_actions[kN];
     struct sigaction sa{};
@@ -266,7 +339,7 @@ int suggest_rules_llm_cancellable(const char* api_key, const std::string& summar
         ::sigaction(kTtySignals[i], nullptr, &old_actions[i]);
         if (old_actions[i].sa_handler != SIG_IGN) ::sigaction(kTtySignals[i], &sa, nullptr);
     }
-    const int rc = budyk::suggest_rules_llm(api_key, summary, out, why, &g_llm_cancel);
+    const int rc = budyk::llm_request(api_key, summary, body, why, &g_llm_cancel);
     for (size_t i = 0; i < kN; ++i) ::sigaction(kTtySignals[i], &old_actions[i], nullptr);
     // sig_atomic_t is a long on FreeBSD; it holds a signal number.
     if (const int sig = static_cast<int>(g_llm_signal); sig != 0) {
@@ -430,6 +503,43 @@ int cmd_suggest_rules(int argc, char* argv[]) {
         return 1;
     }
 
+    // What capability mode (FreeBSD) leaves this command: the output,
+    // and the data_dir's descriptor, which reads the rings in it and
+    // writes nothing. Without --ai it enters now, before the rings are
+    // read; with --ai once the LLM's reply is in, before it is checked
+    // (curl is a program, and a request a connection: neither is made
+    // in capability mode).
+    OutputTarget out;
+    if (output_path != nullptr) {
+        if (const int rc = open_output(output_path, &out); rc != 0) {
+            std::fprintf(stderr, "budyk suggest-rules: open '%s': %s\n", output_path,
+                         std::strerror(-rc));
+            return 1;
+        }
+    }
+    const int dfd = ::open(cfg.data_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) {
+        std::fprintf(stderr,
+            "budyk suggest-rules: cannot read '%s': %s (the rings are made by `budyk serve`, "
+            "in the data_dir of '%s')\n", cfg.data_dir, std::strerror(errno), config_path);
+        return 1;
+    }
+    struct DirClose {
+        int fd;
+        ~DirClose() { ::close(fd); }
+    } dfd_close{dfd};
+    const auto sandbox = [] (int rc) {
+        if (rc != 0) {
+            std::fprintf(stderr, "budyk suggest-rules: cannot enter capability mode: %s\n",
+                         std::strerror(-rc));
+        }
+        return rc == 0;
+    };
+    if (!sandbox(budyk::sandbox_limit_dir(dfd, false)) || !sandbox(budyk::sandbox_limit_stdio())) {
+        return 1;
+    }
+    if (!ai && !sandbox(budyk::sandbox_enter())) return 1;
+
     // The L2 and L1 rings (spec §3.7.1: Tier 2 / Tier 3): the L1 ring has
     // a record each L1 interval whatever ran (raw, or folded from a finer
     // level), the L2 ring one each L2 interval while L2 or finer ran. The
@@ -441,13 +551,13 @@ int cmd_suggest_rules(int argc, char* argv[]) {
     // alone, and "run `budyk serve` first", was all an admin got for
     // rings the service user owns, while the daemon had collected for weeks.
     uint64_t in_rings = 0;                 // records in the rings, in the window or not
-    auto load = [&](const char* file, uint8_t tier, int max_mb, std::vector<budyk::Sample>* out) {
+    auto load = [&](const char* file, uint8_t tier, int max_mb, std::vector<budyk::Sample>* got) {
         const std::string path = std::string(cfg.data_dir) + "/" + file;
         uint64_t cap = (static_cast<uint64_t>(max_mb) * kMiB) / record_size;
         if (cap == 0) cap = 1;
         std::string why;
-        const int rc = load_samples_for_suggest(path.c_str(), tier, record_size, cap,
-                                                window_ns, out, &why, &in_rings);
+        const int rc = load_samples_for_suggest(dfd, file, tier, record_size, cap,
+                                                window_ns, got, &why, &in_rings);
         if (rc != 0) {
             std::fprintf(stderr, "budyk suggest-rules: cannot read '%s': %s\n",
                          path.c_str(), why.c_str());
@@ -487,7 +597,7 @@ int cmd_suggest_rules(int argc, char* argv[]) {
     std::vector<budyk::DiskBusy> disks;
     size_t      disk_ticks = 0;
     std::string disk_note;
-    load_disk_history(cfg, window_ns, l2_ns, l1_ns, &disks, &disk_ticks, &disk_note);
+    load_disk_history(cfg, dfd, window_ns, l2_ns, l1_ns, &disks, &disk_ticks, &disk_note);
 
     // The check engine as `budyk serve` sets its own up from this config:
     // exec on or off, its allowlist, the limits, the level names. A reply
@@ -505,8 +615,14 @@ int cmd_suggest_rules(int argc, char* argv[]) {
 #ifdef BUDYK_LLM_ENABLED
         const std::string summary = build_llm_summary(samples.data(), samples.size(),
                                                       weights.data(), disks);
-        std::string why;
-        if (suggest_rules_llm_cancellable(api_key, summary, &doc, &why) != 0) {
+        std::string why, body;
+        if (llm_request_cancellable(api_key, summary, &body, &why) != 0) {
+            std::fprintf(stderr, "budyk suggest-rules: LLM call failed: %s\n", why.c_str());
+            return 1;
+        }
+        // The reply is in: what reads it, from here on, in capability mode.
+        if (!sandbox(budyk::sandbox_enter())) return 1;
+        if (budyk::llm_rules_from_reply(body, &doc, &why) != 0) {
             std::fprintf(stderr, "budyk suggest-rules: LLM call failed: %s\n", why.c_str());
             return 1;
         }
@@ -558,20 +674,12 @@ int cmd_suggest_rules(int argc, char* argv[]) {
     }
 
     if (output_path != nullptr) {
-        std::FILE* f = std::fopen(output_path, "we");
-        if (f == nullptr) {
-            std::fprintf(stderr,
-                "budyk suggest-rules: open '%s': %s\n",
-                output_path, std::strerror(errno));
-            return 1;
-        }
         // A write that fails (a full disk) is said so: it reported the
         // bytes written and exit 0.
-        const bool wrote = std::fwrite(doc.data(), 1, doc.size(), f) == doc.size();
-        const int  werr  = wrote ? 0 : errno;
-        if (std::fclose(f) != 0 || !wrote) {
-            std::fprintf(stderr, "budyk suggest-rules: writing '%s': %s\n",
-                         output_path, std::strerror(werr != 0 ? werr : errno));
+        bool opened = false;
+        if (const int rc = write_output(&out, doc, &opened); rc != 0) {
+            std::fprintf(stderr, "budyk suggest-rules: %s '%s': %s\n",
+                         opened ? "writing" : "open", output_path, std::strerror(-rc));
             return 1;
         }
         std::fprintf(stderr,

@@ -23,7 +23,10 @@
 #     ever, `q` unread);
 #   - the TUI started while an idle client holds the daemon's HTTP
 #     thread (up to its 5 s I/O bound) waits its turn and draws (it gave
-#     up after 3 s: "can't reach").
+#     up after 3 s: "can't reach");
+#   - FreeBSD: the TUI, suggest-rules (with and without --ai) read in
+#     capability mode, capsicum(4): under ktrace(1), cap_enter returned
+#     0 and nothing after it was refused.
 #
 # The thresholds are out of reach: on a busy host (load over 4) the
 # daemon went to L2, 30 s a sample, and the rings held one.
@@ -37,6 +40,25 @@ DIR=$(mktemp -d)
 PID=
 trap 'kill "$PID" 2>/dev/null || true; rm -rf "$DIR"' EXIT
 fail=0
+
+# FreeBSD: a command run under ktrace(1) read in capability mode: its
+# cap_enter returned 0, and nothing after it was refused (a CAP record:
+# a path, a connection, a right its descriptor lacks).
+KTRACE=
+if [ "$(uname -s)" = FreeBSD ] && command -v ktrace > /dev/null 2>&1; then
+    KTRACE="ktrace -f $DIR/kt -t cp"
+fi
+cap_check() {   # cap_check <what> <trace file>
+    why=$(kdump -f "$2" | awk '
+        $3 == "RET" && $4 == "cap_enter" && $5 == "0" { on[$1] = 1; any = 1; next }
+        ($1 in on) && $3 == "CAP" { print; bad = 1; exit }
+        END { if (!any && !bad) print "no cap_enter that returned 0" }')
+    if [ -n "$why" ]; then
+        echo "FAIL: $1: not in capability mode, or refused there: $why"; fail=1
+    else
+        echo "ok   $1 in capability mode, nothing refused there"
+    fi
+}
 
 # A sanitizer's report from any process this script starts goes to
 # $DIR/san.<pid>, checked at the end: the one-shot commands' expected
@@ -106,6 +128,50 @@ if drew < 3:
 print("ok   the TUI behind an idle client waits its turn: drew in %.1f s" % drew)
 EOF
 
+# FreeBSD: the TUI under ktrace draws a few seconds' samples and quits.
+if [ -n "$KTRACE" ]; then
+    python3 - "$BIN" "$PORT" "$DIR/kt.tui" <<'EOF' || fail=1
+import os, pty, select, signal, sys, time
+binary, port, kt = sys.argv[1], sys.argv[2], sys.argv[3]
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm"
+    os.execvp("ktrace", ["ktrace", "-f", kt, "-t", "cp", binary, "tui", "--port", port])
+out, t = b"", time.time()
+while time.time() < t + 15 and out.count(b"CPU") < 3:
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            out += os.read(fd, 65536)
+        except OSError:
+            break
+try:
+    os.write(fd, b"q")
+except OSError:
+    pass
+status, end = None, time.time() + 10
+while status is None:
+    done, st = os.waitpid(pid, os.WNOHANG)
+    if done:
+        status = st
+        break
+    if time.time() > end:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        break
+    try:
+        if select.select([fd], [], [], 0.1)[0]:
+            out += os.read(fd, 65536)
+    except OSError:
+        time.sleep(0.1)
+text = out.decode("utf-8", "replace")
+if status is None or not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+    sys.exit("FAIL: the TUI under ktrace: status %r: %r" % (status, text[-300:]))
+if text.count("CPU") < 2:
+    sys.exit("FAIL: the TUI under ktrace drew %d time(s): %r" % (text.count("CPU"), text[-300:]))
+EOF
+    cap_check "the TUI" "$DIR/kt.tui"
+fi
+
 kill -TERM "$PID"
 wait "$PID" || { echo "FAIL: daemon exited non-zero"; fail=1; }
 PID=
@@ -119,6 +185,14 @@ if "$BIN" suggest-rules --config "$DIR/config.yaml" --window 1h > "$DIR/rules.lu
     fi
 else
     echo "FAIL: suggest-rules: $(cat "$DIR/err")"; fail=1
+fi
+if [ -n "$KTRACE" ]; then
+    if $KTRACE "$BIN" suggest-rules --config "$DIR/config.yaml" --window 1h \
+            --output "$DIR/kt.lua" 2> "$DIR/err" && grep -q "watch(" "$DIR/kt.lua"; then
+        cap_check "suggest-rules --output" "$DIR/kt"
+    else
+        echo "FAIL: suggest-rules under ktrace: $(cat "$DIR/err")"; fail=1
+    fi
 fi
 
 # A window with no sample in it is said so, exit 1, and nothing is
@@ -256,19 +330,24 @@ EOF
 # (the check passed it with exec on, the daemon loaded nothing); a good
 # reply is written, and `exec` named in it is noted.
 python3 - "$BIN" "$DIR" <<'EOF' || fail=1
-import json, os, subprocess, sys
+import json, os, shutil, subprocess, sys
 binary, d = sys.argv[1], sys.argv[2]
 with open(d + "/bin/curl", "w") as f:
     f.write("#!/bin/sh\nwhile [ $# -gt 1 ]; do if [ \"$1\" = -o ]; then cp '%s/reply.json' \"$2\"; fi; shift; done\n" % d)
 os.chmod(d + "/bin/curl", 0o755)
 env = dict(os.environ, PATH=d + "/bin:" + os.environ["PATH"], TMPDIR=d + "/tmp",
            ANTHROPIC_API_KEY="sk-smoke-not-a-key")
-def run(text, out):
+# FreeBSD: the good reply's run under ktrace(1), for cap_check below.
+trace = []
+if os.uname().sysname == "FreeBSD" and shutil.which("ktrace"):
+    trace = ["ktrace", "-f", d + "/kt.ai", "-t", "cp"]
+def run(text, out, traced=False):
     with open(d + "/reply.json", "w") as f:
         json.dump({"content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}, f)
     if os.path.exists(out):
         os.unlink(out)
-    p = subprocess.run([binary, "suggest-rules", "--config", d + "/config.yaml", "--window", "1h",
+    p = subprocess.run((trace if traced else []) +
+                       [binary, "suggest-rules", "--config", d + "/config.yaml", "--window", "1h",
                         "--ai", "--output", out], env=env, stderr=subprocess.PIPE, text=True)
     return p.returncode, p.stderr
 good = "watch(\"a\", { when = function() return cpu.total_percent > 95 end })\n"
@@ -278,13 +357,14 @@ if rc != 1 or "control byte (0x00 at offset" not in err or os.path.exists(d + "/
 rc, err = run("```lua\n" + good + "watch(\"e\", { when = function() return true end, action = exec{\"/bin/true\"} })\n```", d + "/ai2.lua")
 if rc != 1 or "exec is disabled" not in err or os.path.exists(d + "/ai2.lua"):
     sys.exit("FAIL: a reply calling exec() with exec off in the config: exit %d, %s" % (rc, err.strip()))
-rc, err = run("```lua\n" + good + "-- no exec here, exec is off\n```", d + "/ai3.lua")
+rc, err = run("```lua\n" + good + "-- no exec here, exec is off\n```", d + "/ai3.lua", True)
 if rc != 0 or "note: the suggestion calls exec()" not in err or not os.path.exists(d + "/ai3.lua"):
     sys.exit("FAIL: a good reply: exit %d, %s" % (rc, err.strip()))
 if good not in open(d + "/ai3.lua").read():
     sys.exit("FAIL: the good reply was not written as it was")
 print("ok   suggest-rules --ai refuses a reply with a NUL, and one calling exec() while exec is off")
 EOF
+if [ -n "$KTRACE" ]; then cap_check "suggest-rules --ai (the reply checked)" "$DIR/kt.ai"; fi
 took=
 for w in 367d 213503982334602d 99999999999999999999d 0d -1d 7 d; do
     if "$BIN" suggest-rules --config "$DIR/config.yaml" --window "$w" > /dev/null 2>&1; then

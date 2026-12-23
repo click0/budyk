@@ -104,6 +104,8 @@ budyk_add_test(test_util            LIBS budyk_util budyk_core)
 budyk_add_test(test_router          LIBS budyk_app)
 budyk_add_test(test_collect         LIBS budyk_app)
 budyk_add_test(test_tui             LIBS budyk_tui budyk_core)
+budyk_add_test(test_connector       LIBS budyk_tui budyk_util)
+budyk_add_test(test_sandbox         LIBS budyk_util)
 
 # Fuzz targets (tests/fuzz/CMakeLists.txt): their seeds in ctest.
 add_subdirectory(fuzz)

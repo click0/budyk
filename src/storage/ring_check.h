@@ -96,4 +96,9 @@ struct RingCheck {
 /// if the file cannot be opened for the repair.
 int check_ring(const char* path, bool repair, uint64_t now_ns, RingCheck* out);
 
+/// check_ring() of `name` in the directory `dirfd`: fsck in capability
+/// mode reaches the rings through the data_dir's descriptor. A repair
+/// opens the ring as it is (RingFile::open_existing_at()), making none.
+int check_ring_at(int dirfd, const char* name, bool repair, uint64_t now_ns, RingCheck* out);
+
 } // namespace budyk

@@ -197,8 +197,12 @@ bool RingCheck::errors_but_unindexed() const {
 }
 
 int check_ring(const char* path, bool repair, uint64_t now_ns, RingCheck* out) {
+    return check_ring_at(AT_FDCWD, path, repair, now_ns, out);
+}
+
+int check_ring_at(int dirfd, const char* path, bool repair, uint64_t now_ns, RingCheck* out) {
     *out = RingCheck{};
-    out->header_rc = RingFile::read_header(path, &out->header, &out->header_errno);
+    out->header_rc = RingFile::read_header_at(dirfd, path, &out->header, &out->header_errno);
     if (out->header_rc != 0) return 0;
     const RingFile::Header& h = out->header;
     if (h.tier != 1 && h.tier != 2 && h.tier != 3 && h.tier != kCustomRingTier && !is_detail_ring(h.tier)) {
@@ -213,8 +217,8 @@ int check_ring(const char* path, bool repair, uint64_t now_ns, RingCheck* out) {
     const bool detail = is_detail_ring(h.tier);
 
     RingFile ring;
-    out->open_rc = repair ? ring.open(path, h.tier, h.record_size, h.capacity)
-                          : ring.open_read_only(path, h.tier, h.record_size, h.capacity);
+    out->open_rc = repair ? ring.open_existing_at(dirfd, path, h.tier, h.record_size, h.capacity)
+                          : ring.open_read_only_at(dirfd, path, h.tier, h.record_size, h.capacity);
     if (out->open_rc != 0) {
         const int err = ring.last_errno();
         return repair && err != 0 ? -err : 0;

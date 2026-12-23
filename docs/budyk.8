@@ -44,6 +44,9 @@ tried again in a few seconds, a throttled one after its Retry-After;
 a refused password ends the attempts).
 .B q
 , Escape or Ctrl-C ends it, while a request waits too.
+On FreeBSD it reads the daemon's replies in capability mode (see
+.BR SECURITY );
+a helper process it starts makes the connections.
 .TP
 .B hash\-password
 Read a password (twice on a terminal) and print its Argon2id hash, for
@@ -83,6 +86,12 @@ is 1; a window with no samples the same.
 runs
 .BR curl (1),
 which must be on the PATH.
+On FreeBSD the rings are read, and an LLM's reply checked, in
+capability mode (see
+.BR SECURITY );
+with
+.B \-\-ai
+the rings are read before the request, outside it.
 .TP
 \fBwatch\-files\fR [\fB\-\-timeout\fR \fIms\fR] \fIpath\fR ...
 Print the changes to the files named, as
@@ -111,6 +120,8 @@ the daemon stopped. A check without it can run while the daemon does.
 Exit status: 0 clean, 1 problems found and repaired, 4 problems left,
 8 the check could not run (usage, config, a data directory or a ring
 out of reach, lock held).
+On FreeBSD the rings are read in capability mode (see
+.BR SECURITY ).
 .TP
 .B version
 Print version and exit; also
@@ -240,6 +251,31 @@ for_ticks, cooldown, severity, action, message), converted to Lua when
 it is loaded; a key not among those, a Lua expression that does not
 parse, or a second YAML document is an error naming the rule, and the
 file is not loaded.
+.SH SECURITY
+On FreeBSD,
+.BR fsck ,
+.B suggest\-rules
+and
+.B tui
+read what they take from outside (a ring budyk's user wrote, which
+.B fsck
+reads as root as often as not; an LLM's reply; the daemon's replies)
+in capability mode,
+.BR capsicum (4).
+Each first opens what it needs: the data directory, the
+.B \-\-output
+file or its directory, the terminal, a helper process for the TUI's
+connections. Then it limits each of those to what it does with it (the
+data directory to reading its files, and to writing them for
+.BR "fsck \-\-repair" ;
+the standard streams to reading and writing, without the terminal
+ioctl that pushes characters into its input), and enters capability
+mode, after which no file is opened by a path, no connection made and
+no program run. A command that cannot enter it says so and exits with
+an error. On Linux, and in
+.BR "budyk serve" ,
+whose collectors read by name and path (sysctls, jails, mount points),
+there is no such mode.
 .SH FILES
 .TP
 .I /usr/local/etc/budyk/config.yaml
@@ -322,4 +358,5 @@ BSD-3-Clause
 .SH SEE ALSO
 .BR top (1),
 .BR sysctl (8),
+.BR capsicum (4),
 .BR monit (1)

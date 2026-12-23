@@ -605,7 +605,7 @@ Milestones (each = a separate PR series, a separate `0.x` release):
 | Memory safety (buffer overflow, use-after-free) in C/C++ | High | Critical | `-fsanitize=address,undefined` in CI, Valgrind on every PR, `-D_FORTIFY_SOURCE=2`, `-fstack-protector-strong`. Collectors (C) — maximally simple, no dynamic allocations |
 | NVML on FreeBSD — limited support | High | Low | `#ifdef HAVE_NVML`, disabled by default |
 | mongoose/libyaml dependency disappears or becomes unmaintained | Low | Medium | Both libraries vendored in `third_party/`, can be forked |
-| capsicum sandboxing issues on FreeBSD with mmap+sysctl | Low | Low | Defer sandbox to v1.1 |
+| capsicum sandboxing issues on FreeBSD with mmap+sysctl | Low | Low | Defer sandbox to v1.1. As implemented: the one-shot commands (`fsck`, `suggest-rules`, `tui`) read rings, the LLM's reply and the daemon's replies in capability mode, through descriptors opened and limited before it (the TUI's connections made by a helper process); the daemon does not, its collectors reading sysctls, jails and mount points by name |
 | C++ ABI incompatibility between clang/gcc across FreeBSD versions | Low | Medium | Static linking by default, `-static-libstdc++` |
 | Rule `exec` action runs arbitrary commands as daemon user | Medium | High | Document security implications; recommend running daemon as unprivileged user; `exec` disabled by default, enabled via `--enable-exec` flag; commands run with timeout + resource limits (setrlimit) |
 | LLM API sends metric data externally (Tier B) | Low | Medium | Only anonymized statistical summaries sent (no raw samples, no hostnames); Tier B is opt-in, off by default, requires explicit `--ai` flag + API key |

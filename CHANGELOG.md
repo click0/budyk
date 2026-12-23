@@ -44,6 +44,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none, `/metrics` is open where the API is. `tests/smoke/metrics.sh`
   holds the text to the format and to the API, and checks that scrapes
   leave an idle budyk at L1, and the token.
+- **Capability mode for `fsck`, `suggest-rules` and `tui` on FreeBSD.**
+  The one-shot commands parse what comes from outside: a ring file
+  budyk's user wrote, which `fsck` reads as root as often as not; an
+  LLM's reply; the daemon's replies, which the TUI takes from any
+  address it is given. Each now opens what it needs, limits those
+  descriptors (the data_dir to reading its files, and writing them for
+  `fsck --repair`; the standard streams without the ioctl that pushes
+  characters into the terminal's input), and enters capsicum's
+  capability mode before it reads any of that: a parser taken over
+  opens no file by a path, makes no connection and runs no program.
+  The rings are opened through the data_dir's descriptor, `fsck
+  --repair` without O_CREAT; `suggest-rules --output` is still made or
+  emptied only when the rules are written; `--ai` enters once the
+  reply is in (curl is a program). The TUI makes its screen first and
+  gets its connections from a helper process forked before, which
+  connects to the one address and hands each socket over. On Linux
+  nothing changes. `test_sandbox` and `test_connector` check, in a
+  child in capability mode, what still works and what is refused; the
+  FreeBSD VMs run the commands under ktrace(1) and fail on any
+  capability violation after `cap_enter`.
 
 ### Changed
 

@@ -20,6 +20,7 @@
 #include "storage/ring_check.h"
 #include "storage/tier_manager.h"
 #include "util/dir_lock.h"
+#include "util/sandbox.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -281,10 +283,33 @@ int cmd_fsck(int argc, char* argv[]) {
         if (lock_fd >= 0) ::close(lock_fd);
         return kExitFailed;
     }
+    // The rings are files budyk's user writes, read here as root as often
+    // as not: in capability mode (FreeBSD), from here on fsck reaches them
+    // through the data_dir's descriptor alone, which reads them (and for
+    // --repair writes them) but makes, removes or renames nothing, and
+    // no other file, connection or program.
+    const int dfd = ::open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) {
+        std::fprintf(stderr, "budyk fsck: cannot open '%s': %s\n", dir, std::strerror(errno));
+        if (lock_fd >= 0) ::close(lock_fd);
+        return kExitFailed;
+    }
+    int src = sandbox_limit_dir(dfd, repair);
+    if (src == 0) src = sandbox_limit_stdio();
+    if (src == 0) src = sandbox_enter();
+    if (src != 0) {
+        std::fprintf(stderr, "budyk fsck: cannot enter capability mode: %s\n", std::strerror(-src));
+        ::close(dfd);
+        if (lock_fd >= 0) ::close(lock_fd);
+        return kExitFailed;
+    }
+
     int checked = 0, left = 0, repaired = 0, unchecked = 0;
     for (const auto& name : names) {
-        const std::string path = std::string(dir) + "/" + name;
-        if (::access(path.c_str(), F_OK) != 0) {
+        // The name's own entry: a link is the check's to refuse (a
+        // dangling one was "missing", which budyk serve does not make).
+        struct stat lst{};
+        if (::fstatat(dfd, name.c_str(), &lst, AT_SYMLINK_NOFOLLOW) != 0) {
             // Only a ring that is not there is "missing": one that cannot
             // be reached (a data directory budyk's user alone may search)
             // was "missing" too, and the check clean, exit 0.
@@ -297,7 +322,7 @@ int cmd_fsck(int argc, char* argv[]) {
             continue;
         }
         RingCheck c;
-        const int rc = check_ring(path.c_str(), repair, now, &c);
+        const int rc = check_ring_at(dfd, name.c_str(), repair, now, &c);
         ++checked;
         if (rc != 0) {
             std::printf("%s: cannot open it for the repair: %s\n", name.c_str(), std::strerror(-rc));
@@ -352,6 +377,7 @@ int cmd_fsck(int argc, char* argv[]) {
             }
         }
     }
+    ::close(dfd);
     if (lock_fd >= 0) ::close(lock_fd);
 
     std::printf("budyk fsck: %s: %d ring%s checked, %d repaired, %d with problems left\n",

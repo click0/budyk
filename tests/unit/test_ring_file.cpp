@@ -414,6 +414,75 @@ int main() {
         ::rmdir(dir);
     }
 
+    // 13b. Through a directory's descriptor (fsck and suggest-rules in
+    //      capability mode): open_read_only_at() and read_header_at() read
+    //      what open() wrote; open_existing_at() writes it and makes
+    //      nothing: no file that is not there, no ring of an empty file or
+    //      a blank header; a link is refused as by the path.
+    {
+        char tmpl[] = "/tmp/budyk_rat_XXXXXX";
+        const char* dir = ::mkdtemp(tmpl);
+        assert(dir != nullptr);
+        const std::string d(dir);
+        const auto rs = static_cast<uint32_t>(rsize);
+        {
+            RingFile w;
+            assert(w.open((d + "/r.ring").c_str(), 2, rs, 4) == 0);
+            std::vector<uint8_t> rec(rsize, 0x11);
+            assert(w.append(rec.data(), rec.size()) == 0);
+            w.close();
+        }
+        const int dfd = ::open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        assert(dfd >= 0);
+        RingFile::Header h{};
+        int err = 0;
+        assert(RingFile::read_header_at(dfd, "r.ring", &h, &err) == 0);
+        assert(h.tier == 2 && h.capacity == 4 && h.write_idx == 1);
+        RingFile ro;
+        assert(ro.open_read_only_at(dfd, "r.ring", 2, rs, 4) == 0 && ro.write_index() == 1);
+        std::vector<uint8_t> got(rsize, 0);
+        assert(ro.read_at(0, got.data(), got.size()) == 0 && got[0] == 0x11);
+        std::vector<uint8_t> rec(rsize, 0x22);
+        assert(ro.append(rec.data(), rec.size()) == -1);
+        ro.close();
+        RingFile rw;
+        assert(rw.open_existing_at(dfd, "r.ring", 2, rs, 4) == 0);
+        assert(rw.append(rec.data(), rec.size()) == 0 && rw.write_index() == 2);
+        rw.close();
+
+        RingFile none;
+        assert(none.open_existing_at(dfd, "none.ring", 2, rs, 4) == -3);
+        assert(none.last_errno() == ENOENT);
+        assert(::access((d + "/none.ring").c_str(), F_OK) != 0);
+        assert(none.open_read_only_at(dfd, "none.ring", 2, rs, 4) == -3);
+
+        const int e = ::open((d + "/empty.ring").c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        assert(e >= 0);
+        ::close(e);
+        RingFile empty;
+        assert(empty.open_existing_at(dfd, "empty.ring", 2, rs, 4) == -6);
+        struct stat st{};
+        assert(::stat((d + "/empty.ring").c_str(), &st) == 0 && st.st_size == 0);   // not sized
+        const int b = ::open((d + "/blank.ring").c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        assert(b >= 0);
+        assert(::ftruncate(b, 64 + static_cast<off_t>(rsize) * 4) == 0);
+        ::close(b);
+        RingFile blank;
+        assert(blank.open_existing_at(dfd, "blank.ring", 2, rs, 4) == -8);   // not made anew
+        assert(RingFile::read_header_at(dfd, "blank.ring", &h, &err) == -16);
+
+        assert(::symlink((d + "/r.ring").c_str(), (d + "/l.ring").c_str()) == 0);
+        RingFile link;
+        assert(link.open_read_only_at(dfd, "l.ring", 2, rs, 4) == -17);
+        assert(link.open_existing_at(dfd, "l.ring", 2, rs, 4) == -17);
+        assert(RingFile::read_header_at(dfd, "l.ring", &h, &err) == -17);
+        ::close(dfd);
+        for (const char* n : {"r.ring", "empty.ring", "blank.ring", "l.ring"}) {
+            ::unlink((d + "/" + n).c_str());
+        }
+        ::rmdir(dir);
+    }
+
     // 14. step_back_index(): the newest record stamped before the one
     //     written ahead of it (a clock step back), kept in the header,
     //     seen by a read-only open and by the next start; an open also
