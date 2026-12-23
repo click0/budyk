@@ -108,6 +108,12 @@ static Sample make_sample() {
     s.zfs.pools              = 3;
     s.zfs.pools_unhealthy    = 1;
     s.zfs.present            = true;
+    s.jails.count            = 5;
+    s.jails.vnet             = 2;
+    s.jails.processes        = 321;
+    s.jails.cpu_percent      = 37.125;
+    s.jails.rss_bytes        = 3ULL << 30;
+    s.jails.present          = true;
     s.groups                    = kGroupsAll & ~kGroupThermal;
     s.uptime_seconds         = 123456.789;
     return s;
@@ -199,6 +205,10 @@ static void assert_samples_equal(const Sample& a, const Sample& b) {
     assert(bitwise_eq(a.zfs.l2_misses_per_sec, b.zfs.l2_misses_per_sec));
     assert(a.zfs.pools == b.zfs.pools && a.zfs.pools_unhealthy == b.zfs.pools_unhealthy);
     assert(a.zfs.present == b.zfs.present);
+    assert(a.jails.count == b.jails.count && a.jails.vnet == b.jails.vnet);
+    assert(a.jails.processes == b.jails.processes && a.jails.rss_bytes == b.jails.rss_bytes);
+    assert(bitwise_eq(a.jails.cpu_percent, b.jails.cpu_percent));
+    assert(a.jails.present == b.jails.present);
     assert(a.fs.count == b.fs.count && a.fs.present == b.fs.present);
     assert(bitwise_eq(a.fs.max_used_percent,        b.fs.max_used_percent));
     assert(bitwise_eq(a.fs.max_inodes_used_percent, b.fs.max_inodes_used_percent));
@@ -486,16 +496,16 @@ int main() {
     // 11g. v7 backward compat (budyk 0.6) — version=7, length 256. The
     //      v7 fields parsed; what v8 adds is zero, with no present flag,
     //      and groups says what a v7 record carried. One byte short of
-    //      v11 is rejected.
+    //      v12 is rejected.
     {
         Sample in = make_sample();
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        assert(full == 688 && buf[8] == 11);
+        assert(full == 720 && buf[8] == 12);
         Sample out{};
         assert(sample_decode(buf, full - 1, &out) != 0);
-        buf[8] = 7;                            // version 11 → 7
+        buf[8] = 7;                            // version 12 → 7
         constexpr size_t kV7Size = 256;
         out.tcp.present = true;
         out.proc.zombie = 99;
@@ -507,7 +517,7 @@ int main() {
         assert(out.tcp.established == 0 && out.fs.max_used_percent == 0.0);
         assert(out.groups == kGroupsV7);
         assert(!out.icmp.present && out.icmp.in_msgs_per_sec == 0.0);
-        buf[8] = 12;                           // a version from the future
+        buf[8] = 13;                           // a version from the future
         assert(sample_decode(buf, full, &out) != 0);
     }
 
@@ -565,7 +575,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 10;                           // version 11 → 10
+        buf[8] = 10;                           // version 12 → 10
         constexpr size_t kV10Size = 592;
         Sample out{};
         out.zfs.present  = true;
@@ -578,6 +588,30 @@ int main() {
         assert(bitwise_eq(out.cgroup.cpu_throttled_percent, in.cgroup.cpu_throttled_percent));
         assert(!out.zfs.present && out.zfs.arc_size == 0 && out.zfs.pools == 0);
         assert(out.zfs.arc_hit_percent == 0.0);
+    }
+
+    // 11k. v11 backward compat (budyk 0.8.18) — version=11, length 688:
+    //      all of v11 parsed, the zfs group included, the groups as
+    //      stored; the jails, which v12 adds, zero (and not in groups:
+    //      v11 never set that bit). One byte short of v11 is rejected.
+    {
+        Sample in = make_sample();
+        in.groups = kGroupsAll & ~uint32_t(kGroupJails);
+        uint8_t buf[1024] = {0};
+        size_t  full = 0;
+        assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
+        buf[8] = 11;                           // version 12 → 11
+        constexpr size_t kV11Size = 688;
+        Sample out{};
+        out.jails.present     = true;
+        out.jails.count       = 7;
+        out.jails.cpu_percent = 7.0;
+        assert(sample_decode(buf, kV11Size - 1, &out) != 0);
+        assert(sample_decode(buf, kV11Size, &out) == 0);
+        assert(out.groups == in.groups && out.zfs.present);
+        assert(out.zfs.arc_size == in.zfs.arc_size && out.zfs.pools == in.zfs.pools);
+        assert(!out.jails.present && out.jails.count == 0 && out.jails.processes == 0);
+        assert(out.jails.cpu_percent == 0.0 && out.jails.rss_bytes == 0);
     }
 
     // 12. v3 with length that truncates the proc tail — rejected.

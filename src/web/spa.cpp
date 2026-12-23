@@ -124,6 +124,7 @@ h1 button:hover { border-color: var(--muted); }
     <div class="row" id="fsRow" data-group="fs"><span class="label">Filesystems</span><div class="bar"><i id="fsBar"></i></div> <span class="value" id="fs">--</span></div>
     <div class="row" id="clockRow" data-group="clock"><span class="label">Clock</span><span class="muted" id="clock">--</span> <span class="value">&nbsp;</span></div>
     <div class="row hidden" id="zfsRow"><span class="label">ZFS</span><span class="muted" id="zfs">--</span> <span class="value">&nbsp;</span></div>
+    <div class="row hidden" id="jailsRow"><span class="label">Jails</span><span class="muted" id="jails">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="entropyRow" data-group="entropy"><span class="label">Entropy</span><span class="muted" id="entropy">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="thermalRow" data-group="thermal"><span class="label">Thermal</span><span class="muted" id="thermal">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="fileWatchRow"><span class="label">Files</span><span class="muted" id="fileWatch">--</span> <span class="value">&nbsp;</span></div>
@@ -156,6 +157,11 @@ h1 button:hover { border-color: var(--muted); }
       <h2>ZFS pools</h2>
       <table><thead><tr><th>pool</th><th>state</th></tr></thead>
         <tbody id="pools"></tbody></table>
+    </div>
+    <div class="hidden" id="jailsBox">
+      <h2>Jails</h2>
+      <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>path</th></tr></thead>
+        <tbody id="jailList"></tbody></table>
     </div>
   </div>
 
@@ -358,6 +364,16 @@ function render(s) {
           `${(z.l2_misses_per_sec ?? 0).toFixed(0)} misses/s`
         : "");
   }
+  // FreeBSD's jails, where there are any: their count and what the
+  // processes in them use (CPU of the host's CPUs).
+  const j = s.jails;
+  const jOn = collected(s, "jails") && j?.present && (j.count ?? 0) > 0;
+  show("jailsRow", jOn);
+  if (jOn) {
+    $("jails").textContent =
+      `${j.count} jail(s)` + ((j.vnet ?? 0) > 0 ? ` (${j.vnet} VNET)` : "") +
+      ` · ${j.processes ?? 0} procs · CPU ${pc(j.cpu_percent)} · RSS ${fmtBytes(j.rss_bytes ?? 0)}`;
+  }
   show("clockRow", s.clock?.present);
   if (s.clock?.present) {
     $("clock").textContent = (s.clock.synced ? "synchronised" : "NOT synchronised") +
@@ -471,6 +487,8 @@ const METRICS = {
   arc:   { label: "ARC hit %", group: "zfs",
            pick: s => s.zfs?.present ? s.zfs.arc_hit_percent ?? 0 : 0,
            fmt: v => v.toFixed(1) + "%" },
+  jails: { label: "Jails CPU %", group: "jails", pick: s => s.jails?.cpu_percent ?? 0,
+           fmt: v => v.toFixed(1) + "%" },
 };
 // Range presets → window in ms. loadHistory reads every level's ring for
 // the window (level=all), thinned server-side to fit the chart.
@@ -484,7 +502,7 @@ let histMetric = "cpu";
 let histRange  = "6h";
 
 // One device's history (/api/detail): a core, a disk, an interface, a
-// filesystem or a ZFS pool, each with metrics of its own. The keys are the lists'
+// filesystem, a ZFS pool or a jail, each with metrics of its own. The keys are the lists'
 // names in the detail JSON; `id` is an entry's name in its list, `live`
 // the list's name in "collected".
 const pct  = v => v.toFixed(0) + "%";
@@ -507,6 +525,9 @@ const ENTITIES = {
   pools:       { label: "pool", live: "zfs.pools", id: e => e.name,
                  metrics: { health: { label: "not ONLINE", pick: e => e.state === "ONLINE" ? 0 : 1,
                                       fmt: v => v >= 0.5 ? "not ONLINE" : "ONLINE" } } },
+  jails:       { label: "jail", live: "jails.list", id: e => e.name,
+                 metrics: { cpu: { label: "CPU %", pick: e => e.cpu_percent, fmt: v => v.toFixed(1) + "%" },
+                            rss: { label: "RSS",   pick: e => e.rss_bytes, fmt: v => fmtBytes(v) } } },
 };
 // "" the totals, else "<list>:<name>" (a list's name has no colon).
 let histEntity = "";
@@ -1021,6 +1042,19 @@ function renderDetail(d) {
   fillRows("pools", pools, (tr, x) => {
     cell(tr, x.name);
     cell(tr, x.state, x.state === "ONLINE" ? "" : "down");
+  });
+  // The jails, where there are any; names, hostnames and paths are the
+  // jails' own.
+  const jails = Array.isArray(d.jails) ? d.jails : [];
+  $("jailsBox").classList.toggle("hidden", jails.length === 0);
+  fillRows("jailList", jails, (tr, x) => {
+    cell(tr, x.name + (x.vnet ? " (VNET)" : ""));
+    cell(tr, String(x.jid), "muted");
+    cell(tr, x.hostname || "", "muted");
+    cell(tr, (x.cpu_percent ?? 0).toFixed(1) + "%");
+    cell(tr, fmtBytes(x.rss_bytes ?? 0));
+    cell(tr, String(x.processes ?? 0));
+    cell(tr, x.path || "", "muted");
   });
 }
 

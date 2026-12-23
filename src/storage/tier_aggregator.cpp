@@ -56,6 +56,9 @@ void TierAggregator::reset() {
     for (double& v : zfs_sum_) v = 0.0;
     zfs_unhealthy_max_ = 0;
     zfs_present_ = false;
+    for (double& v : jails_sum_) v = 0.0;
+    jails_processes_max_ = 0;
+    jails_present_ = false;
     proc_max_    = ProcessStats{};
     tcp_         = TcpStats{};
     udp_present_ = false;
@@ -181,6 +184,13 @@ void TierAggregator::add(const Sample& s) {
         zfs_present_       = zfs_present_ || s.zfs.present;
         last_.zfs          = s.zfs;
     }
+    if ((g & kGroupJails) != 0) {
+        jails_sum_[0] += s.jails.cpu_percent;
+        jails_sum_[1] += static_cast<double>(s.jails.rss_bytes);
+        jails_processes_max_ = std::max(jails_processes_max_, s.jails.processes);
+        jails_present_       = jails_present_ || s.jails.present;
+        last_.jails          = s.jails;
+    }
     if ((g & kGroupFs) != 0) {
         fs_max_.max_used_percent        = std::max(fs_max_.max_used_percent, s.fs.max_used_percent);
         fs_max_.max_inodes_used_percent = std::max(fs_max_.max_inodes_used_percent,
@@ -300,6 +310,10 @@ bool TierAggregator::fold(Sample* out) {
     }
     r.zfs.pools_unhealthy    = zfs_unhealthy_max_;
     r.zfs.present            = zfs_present_;
+    r.jails.cpu_percent      = jails_sum_[0] * inv_n(kGroupJails);
+    r.jails.rss_bytes        = mean_u64(jails_sum_[1], inv_n(kGroupJails));
+    r.jails.processes        = jails_processes_max_;
+    r.jails.present          = jails_present_;
     r.fs.max_used_percent        = fs_max_.max_used_percent;
     r.fs.max_inodes_used_percent = fs_max_.max_inodes_used_percent;
     r.fs.present                 = fs_max_.present;

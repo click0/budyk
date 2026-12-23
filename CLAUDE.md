@@ -94,6 +94,17 @@ the code still differ, the code wins and this file says how.
   ARC's first read and a read after its counters went back (the
   module loaded anew) are a baseline, and the `zfs.pools` list (each
   pool and its state, by name) goes with its group.
+  The `jails` group is FreeBSD's jails and what their processes use
+  (`src/collector/jails_common.c`, `freebsd/jails.c`; Linux:
+  present = false): `jail_get(2)` walked by `lastjid` (a dying jail left
+  out, `vnet` asked only where `kern.features.vimage` says the kernel
+  has it), `kern.proc.proc`'s processes by `ki_jid`. A jail's CPU % is
+  the change in each of its processes' `ki_runtime` since the last read
+  (by pid and start; one started since counts whole), of the host's
+  CPUs, in a context of its own (`budyk_jails_ctx_c`, on the heap);
+  the first read is a baseline and the `jails.list` list (by jid) goes
+  with its group. A budyk not root where other users' or jails'
+  processes are hidden gets -EACCES, as the process group does.
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -167,7 +178,8 @@ the code still differ, the code wins and this file says how.
   or L1 tick stores the lists it collected (L1's `standard`: none, so an
   idle host writes nothing); finer ticks are folded by
   `DetailAggregator` (means, the fullest filesystem, a pool's worst
-  state, the top processes by mean CPU and largest RSS), driven in `DetailStore::store()` as
+  state, a jail's means and most processes, the top processes by mean
+  CPU and largest RSS), driven in `DetailStore::store()` as
   `TierManager::store()` drives its folds, right after it in the tick;
   raw L3 lists are not kept. `/api/detail` (kind, name percent-decoded,
   level L2 / L1 / all) keeps to some 10 000 rows: the newest tick's rows
@@ -365,6 +377,9 @@ tests/smoke/cgroup.sh build/src/budyk    # root or sudo: budyk in a cgroup of 25
 tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two files
                                          # named budyk.t<pid> against zpool(8), DEGRADED
                                          # with a file offline, a rule's alert, exported
+tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one VNET)
+                                         # against jls(8) and ps(1), a busy loop's CPU,
+                                         # a rule's alert, the history; Linux: present false
 tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, its write
                                          # errors and --window; the TUI against a silent
                                          # daemon, behind an idle client, a slow reply
@@ -514,9 +529,9 @@ The gates a local build does not show:
    folded); `write_idx` is advanced only after the `pwrite`. A codec
    version only appends fields; a ring of smaller (older) records is
    converted on start (`convert_ring()`, tests/smoke/upgrade.sh against
-   v0.6.4, v0.7.0, v0.8.12 and v0.8.17, and against the build itself: rings
-   of the same record format are used as they are; codec v11, 702-byte
-   records, since the zfs group). On start
+   v0.6.4, v0.7.0, v0.8.12, v0.8.17 and v0.8.18, and against the build
+   itself: rings of the same record format are used as they are; codec
+   v12, 734-byte records, since the jails group). On start
    `TierManager::init()` also counts in a record that reached its slot but
    not the index (`count_unindexed()`), so a daemon crash loses no stored
    record (`tests/smoke/crash.sh`, `fsck.sh`). `budyk serve` holds an

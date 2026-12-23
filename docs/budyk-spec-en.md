@@ -118,6 +118,7 @@ This is the critical phase. FreeBSD has **no** `/proc` by default and will **nev
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` from `libutil` | `<libutil.h>` + `-lutil` |
 | cgroup limits and use (as implemented: the `cgroup` group) | `/proc/self/cgroup` + `/proc/self/mountinfo`, then v2's `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, or v1's memory, cpu, cpuacct and cpuset hierarchies | none (no cgroups; rctl(8) limits are not read) | file reads |
 | ZFS: ARC, L2ARC, pools' health (as implemented: the `zfs` group, the `zfs.pools` list) | `/proc/spl/kstat/zfs/arcstats`; each pool's `/proc/spl/kstat/zfs/<pool>/state` | `sysctl kstat.zfs.misc.arcstats.*`; each pool's `kstat.zfs.<pool>.misc.state`, found by walking the OIDs (`CTL_SYSCTL_NEXTNOSKIP`: the state is hidden from `sysctl -a`; a dot in a pool's name is `%25` in its node's) | file reads / `sysctl(3)` |
+| Jails and what their processes use (as implemented: the `jails` group, the `jails.list` list) | none (no jails: present false) | `jail_get(2)` from `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet` where the kernel has VIMAGE; a dying jail left out); `kern.proc.proc`'s `ki_jid`, `ki_runtime` (the CPU % is each process's change since the last read), `ki_rssize` | `jail_get(2)` / `sysctlbyname(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA | nvidia-smi/NVML | NVML on FreeBSD via driver — FreeBSD impl is a stub or via `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
 
@@ -361,8 +362,8 @@ oldest live record, the ring is in time order and a query finds the
 end of its window by a binary search; otherwise it walks from the
 newest record.
 
-The per-entity detail (each core, disk, interface, filesystem, ZFS pool
-and the top processes, §2.1) has two rings of its own beside `tier2.ring` and
+The per-entity detail (each core, disk, interface, filesystem, ZFS pool,
+jail and the top processes, §2.1) has two rings of its own beside `tier2.ring` and
 `tier3.ring`: `tier2-detail.ring` (tier 0x42) at the L2 cadence and
 `tier3-detail.ring` (0x43) at the L1 cadence, `storage.tier2_detail_max_mb`
 (100) and `tier3_detail_max_mb` (50), 0 leaving the ring out. A tick of
@@ -371,7 +372,8 @@ none, so an idle host writes no detail); the ticks of L3 and the custom
 levels, and L2's into the L1 ring, are folded per interval as the totals
 are (§3.4.1): per entity the mean of the rates and percentages, the
 fullest a filesystem was, the worst state a pool was in (not ONLINE at
-any tick: so; DEGRADED giving way to the rest), a process's mean CPU and
+any tick: so; DEGRADED giving way to the rest), a jail's mean CPU and
+RSS and its most processes, a process's mean CPU and
 largest RSS, and the top 10 processes by each, as the live list. The header is the same;
 the records are 1024 bytes, a tick taking as many as its rows need,
 each with the tick's timestamp (a row is never split):
@@ -395,13 +397,15 @@ Detail record (1024 B):
   kind 5  process    i32 pid; str name; u8 state; u32 threads; f32 CPU %;
                      u64 RSS bytes
   kind 6  pool       str name; str state (ONLINE, DEGRADED, ...)
+  kind 7  jail       u32 jid; str name, hostname, path; u8 vnet;
+                     u32 processes; f32 CPU %; u64 RSS bytes
   (str: u8 length, the bytes)
 ```
 
 A reader skips a kind it does not know and the bytes after the fields it
 knows, so a later version adds kinds and appends fields without a new
-record size: the pools came that way, and a budyk of before them skips
-their rows. `GET /api/detail` serves them (by kind, by an entity's
+record size: the pools and the jails came that way, and a budyk of
+before them skips their rows. `GET /api/detail` serves them (by kind, by an entity's
 name, by level or both rings merged as `/api/range?level=all`), and
 `budyk fsck` checks them as the other rings.
 
@@ -615,7 +619,7 @@ Milestones (each = a separate PR series, a separate `0.x` release):
 - Notification delivery (email, Slack, webhook, PagerDuty) — v1.0 rules fire `alert` to log + WS event only; external notification integrations deferred to v1.1
 - AI rule suggestions Tier B (LLM-assisted) — architecture prepared, implementation deferred to v1.1; Tier A (local heuristics) is in scope
 - AI in dashboard (interactive rule builder) — v1.2+
-- Jails/VNET-aware metrics (deferred to v1.1 — FreeBSD-specific, separate topic)
+- Jails/VNET-aware metrics (deferred to v1.1 — FreeBSD-specific, separate topic). As implemented: each jail (jid, name, hostname, path, whether it has a network stack of its own) and what its processes use, CPU % and RSS (the `jails` group, the `jails.list` list); a jail's RACCT limits and its network traffic are not read
 - ZFS-specific metrics (`kstat.zfs.*` — rich separate topic, v1.2). As implemented: the ARC, the L2ARC and each pool's state (the `zfs` group, the `zfs.pools` list); a dataset's or a vdev's I/O is not read
 - Windows/macOS
 

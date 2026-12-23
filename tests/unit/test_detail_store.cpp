@@ -135,6 +135,19 @@ budyk_pool_c pool(const char* name, const char* state) {
     return p;
 }
 
+budyk_jail_c jail(uint32_t jid, const char* name, uint32_t procs, double cpu, uint64_t rss) {
+    budyk_jail_c j{};
+    j.jid = jid;
+    std::snprintf(j.name, sizeof(j.name), "%s", name);
+    std::snprintf(j.hostname, sizeof(j.hostname), "%s.example", name);
+    std::snprintf(j.path, sizeof(j.path), "/jails/%s", name);
+    j.vnet = jid % 2 == 1 ? 1 : 0;
+    j.processes = procs;
+    j.cpu_percent = cpu;
+    j.rss_bytes = rss;
+    return j;
+}
+
 DetailTick full_tick(uint64_t ts, Level level, double cpu = 30) {
     DetailTick t;
     t.timestamp_nanos = ts;
@@ -557,6 +570,117 @@ void test_pools() {
     assert(std::strcmp(out.pools[3].name, "tank") == 0 && std::strcmp(out.pools[3].state, "DEGRADED") == 0);
     agg.add(a);                            // a new window: the last one's states gone
     assert(agg.fold(&out) && out.pools.size() == 3 && std::strcmp(out.pools[0].state, "DEGRADED") == 0);
+}
+
+void test_jails() {
+    // The codec: each jail's fields, by kind and by name; a reader of
+    // the first format, which knew no jails, gets the rest.
+    DetailTick t = full_tick(7, Level::L2);
+    t.jails = {jail(1, "db", 4, 12.5, 1u << 20), jail(6, "www 2", 30, 0.25, 3u << 20)};
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(recs.data(), recs.size(), &d) == 0);
+    assert(d.rows() == 12 && d.jails.size() == 2);
+    const budyk_jail_c& w = d.jails[1];
+    assert(w.jid == 6 && std::strcmp(w.name, "www 2") == 0 && std::strcmp(w.hostname, "www 2.example") == 0);
+    assert(std::strcmp(w.path, "/jails/www 2") == 0 && w.vnet == 0 && w.processes == 30);
+    assert(w.cpu_percent == 0.25 && w.rss_bytes == (3u << 20));
+    assert(d.jails[0].vnet == 1 && d.jails[0].cpu_percent == 12.5);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailJails) == 0);
+    assert(d.rows() == 2 && d.jails.size() == 2);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll, "db") == 0);
+    assert(d.rows() == 1 && d.jails[0].jid == 1);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll & ~kDetailJails) == 0);
+    assert(d.rows() == 10 && d.jails.empty());
+
+    // The VNET flag is a flag whatever byte is on disk: a 5 reads as 1,
+    // as it is written again (fuzz_detail found it read back as 5).
+    {
+        uint8_t* r = recs.data() + kRecordHeaderSize + 3;
+        while (r[0] != static_cast<uint8_t>(DetailKind::Jail)) r += 3 + (r[1] | r[2] << 8);
+        const size_t vnet_at = 3 + 4 + (1 + 2) + (1 + 10) + (1 + 9);   // "db", "db.example", "/jails/db"
+        assert(r[vnet_at] == 1);
+        r[vnet_at] = 5;
+        recrc(recs.data(), recs.size());
+        d = DetailTick{};
+        assert(detail_decode(recs.data(), recs.size(), &d, kDetailJails, "db") == 0);
+        assert(d.jails.size() == 1 && d.jails[0].vnet == 1 && d.jails[0].processes == 4);
+    }
+
+    // The largest row (a name, hostname and path of 255 each), whole,
+    // one to a record; a row that ends inside its fields is cut short.
+    budyk_jail_c big = jail(0xFFFFFFFFu, "", 0xFFFFFFFFu, 100.0, UINT64_MAX);
+    std::memset(big.name, 'n', sizeof(big.name) - 1);
+    std::memset(big.hostname, 'h', sizeof(big.hostname) - 1);
+    std::memset(big.path, 'p', sizeof(big.path) - 1);
+    DetailTick l;
+    l.timestamp_nanos = 1;
+    l.level = Level::L1;
+    l.jails = {big, big, big};
+    recs.clear();
+    assert(detail_encode(l, &recs, &n) == 0 && n == 3);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d) == 0 && d.jails.size() == 1);
+    assert(std::strlen(d.jails[0].name) == 255 && std::strlen(d.jails[0].hostname) == 255);
+    assert(std::strlen(d.jails[0].path) == 255 && d.jails[0].jid == 0xFFFFFFFFu);
+    assert(d.jails[0].rss_bytes == UINT64_MAX && d.jails[0].processes == 0xFFFFFFFFu);
+    uint8_t* row = recs.data() + kRecordHeaderSize + 3;
+    const size_t body = 4 + 3 * (1 + 255) + 1 + 4 + 4 + 8;
+    assert(row[0] == static_cast<uint8_t>(DetailKind::Jail) &&
+           static_cast<size_t>(row[1] | row[2] << 8) == body);
+    row[1] = static_cast<uint8_t>((body - 8) & 0xFF);   // the RSS left out
+    row[2] = static_cast<uint8_t>((body - 8) >> 8);
+    recrc(recs.data(), kDetailRecordSize);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d) == -6 && d.jails.empty());
+
+    // detail_tick_from(): the jails when this tick read them.
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    std::memset(c.get(), 0, sizeof(*c));
+    c->njails = 2;
+    c->jails[0] = jail(1, "a", 1, 1, 1);
+    c->jails[1] = jail(2, "b", 2, 2, 2);
+    c->collected = kDetailPools;
+    DetailTick f;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.jails.empty());
+    c->collected = kDetailJails;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.jails.size() == 2 && f.jails[1].processes == 2);
+    c->njails = 9999;
+    detail_tick_from(*c, kDetailJails, &f);
+    assert(f.jails.size() == BUDYK_MAX_ENTITIES);
+
+    // The fold, by name: the CPU % and RSS a mean of the ticks the jail
+    // is in, its processes the most, its jid, hostname, path and VNET
+    // flag the last (a jail made anew gets a new jid); by jid.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    a.jails = {jail(2, "www", 10, 10.0, 1000), jail(4, "gone", 1, 1.0, 10)};
+    b.jails = {jail(2, "www", 40, 30.0, 3000), jail(3, "new", 5, 50.0, 500)};
+    e.jails = {jail(7, "www", 20, 50.0, 2000), jail(3, "new", 6, 70.0, 700)};
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.folded && out.timestamp_nanos == 3);
+    assert(out.jails.size() == 3);
+    assert(out.jails[0].jid == 3 && std::strcmp(out.jails[0].name, "new") == 0);
+    assert(out.jails[0].cpu_percent == 60.0 && out.jails[0].rss_bytes == 600 && out.jails[0].processes == 6);
+    assert(out.jails[1].jid == 4 && out.jails[1].cpu_percent == 1.0 && out.jails[1].rss_bytes == 10);
+    assert(out.jails[2].jid == 7 && std::strcmp(out.jails[2].name, "www") == 0 && out.jails[2].vnet == 1);
+    assert(out.jails[2].cpu_percent == 30.0 && out.jails[2].rss_bytes == 2000);
+    assert(out.jails[2].processes == 40);
+    agg.add(a);                            // a new window: the last one's gone
+    assert(agg.fold(&out) && out.jails.size() == 2 && out.jails[0].processes == 10);
+    assert(out.jails[0].jid == 2 && out.jails[1].jid == 4);
 }
 
 void test_store_off_and_args() {
@@ -987,6 +1111,7 @@ int main() {
     test_codec_damage();
     test_aggregator();
     test_pools();
+    test_jails();
     test_store_off_and_args();
     test_store_and_query();
     test_store_multi_record_ticks();

@@ -34,6 +34,7 @@ constexpr Name kGroupNames[] = {
     { "icmp",       kGroupIcmp },
     { "cgroup",     kGroupCgroup },
     { "zfs",        kGroupZfs },
+    { "jails",      kGroupJails },
 };
 
 // Each collection and the group it comes with.
@@ -49,6 +50,7 @@ constexpr Collection kCollections[] = {
     { "fs.mounts",      kDetailMounts,     kGroupFs },
     { "proc.top",       kDetailProcesses,  kGroupProc },
     { "zfs.pools",      kDetailPools,      kGroupZfs },
+    { "jails.list",     kDetailJails,      kGroupJails },
 };
 
 } // namespace

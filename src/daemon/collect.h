@@ -23,8 +23,16 @@ struct CollectContext {
     budyk_netstat_ctx_c netstat{};
     budyk_cgroup_ctx_c  cgroup{};
     budyk_zfs_ctx_c     zfs{};
+    /// The jailed processes' previous CPU times (allocated as they come).
+    struct JailsCtxFree {
+        void operator()(budyk_jails_ctx_c* c) const {
+            budyk_jails_ctx_free(c);
+            delete c;
+        }
+    };
+    std::unique_ptr<budyk_jails_ctx_c, JailsCtxFree> jails{new budyk_jails_ctx_c()};
     /// Each core, disk, interface and filesystem, and their previous
-    /// counters (~710 KB, hence the heap).
+    /// counters (~1 MB, hence the heap).
     std::unique_ptr<budyk_detail_c> detail{new budyk_detail_c()};
     /// The groups and lists read on the previous tick (MetricGroup /
     /// MetricDetail bits). A rate is the change between two reads in a

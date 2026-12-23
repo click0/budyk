@@ -1759,6 +1759,65 @@ int main() {
         e.shutdown();
     }
 
+    // N+7d. jails: their count and what their processes use, each jail
+    //       by name in jails.list (jid, hostname, path, vnet, processes,
+    //       cpu_percent, rss_bytes) where the level lists them; a
+    //       rule's assignment to it is its error and set back; not
+    //       collected without the group, nor the list without its bit.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('jail', { cooldown = 0, action = 'log', when = function()\n"
+            "  local w = jails.list.www\n"
+            "  return jails.present and jails.count == 2 and jails.vnet == 1\n"
+            "     and jails.processes == 30 and jails.cpu_percent > 50\n"
+            "     and jails.rss_bytes == 4096 and w.jid == 3 and w.vnet\n"
+            "     and w.hostname == 'www.example' and w.path == '/jails/www'\n"
+            "     and w.processes == 20 and w.cpu_percent == 55.5 and w.rss_bytes == 1024\n"
+            "     and not jails.list['db.1'].vnet and jails.list.gone == nil\n"
+            "end })\n"
+            "watch('write', { cooldown = 0, action = 'log', when = function()\n"
+            "  jails = nil\n"
+            "  return false\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.jails.present = true;
+        x.jails.count = 2;
+        x.jails.vnet = 1;
+        x.jails.processes = 30;
+        x.jails.cpu_percent = 60.0;
+        x.jails.rss_bytes = 4096;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailJails;
+        d->njails = 2;
+        d->jails[0] = budyk_jail_c{};
+        std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "db.1");
+        d->jails[0].jid = 1;
+        d->jails[1] = budyk_jail_c{};
+        std::snprintf(d->jails[1].name, sizeof(d->jails[1].name), "www");
+        std::snprintf(d->jails[1].hostname, sizeof(d->jails[1].hostname), "www.example");
+        std::snprintf(d->jails[1].path, sizeof(d->jails[1].path), "/jails/www");
+        d->jails[1].jid = 3;
+        d->jails[1].vnet = 1;
+        d->jails[1].processes = 20;
+        d->jails[1].cpu_percent = 55.5;
+        d->jails[1].rss_bytes = 1024;
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[1].last_error.find("jails") != std::string::npos);
+        assert(e.eval_tick(x, d.get()) == 1);        // set back: the first rule still reads it
+        d->collected = 0;
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[0].last_skip.find("jails.list is not collected at this level") !=
+               std::string::npos);
+        d->collected = kDetailJails;
+        clear_groups(&x, kGroupJails);
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[0].last_skip.find("jails is not collected at this level") !=
+               std::string::npos);
+        e.shutdown();
+    }
+
     // N+8. A "strict globals" guard on _G (a __newindex that raises for
     //      an undeclared global) does not trip the bind: the sample
     //      globals and `files` are raw-set. The bind used to call it

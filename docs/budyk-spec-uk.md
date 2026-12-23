@@ -118,6 +118,7 @@
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` з `libutil` | `<libutil.h>` + `-lutil` |
 | Ліміти й використання cgroup (як реалізовано: група `cgroup`) | `/proc/self/cgroup` + `/proc/self/mountinfo`, далі у v2 `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, або ієрархії memory, cpu, cpuacct і cpuset у v1 | немає (cgroup немає; ліміти rctl(8) не читаються) | читання файлів |
 | ZFS: ARC, L2ARC, стан пулів (як реалізовано: група `zfs`, список `zfs.pools`) | `/proc/spl/kstat/zfs/arcstats`; `/proc/spl/kstat/zfs/<pool>/state` кожного пулу | `sysctl kstat.zfs.misc.arcstats.*`; `kstat.zfs.<pool>.misc.state` кожного пулу, знайдений обходом OID (`CTL_SYSCTL_NEXTNOSKIP`: стан прихований від `sysctl -a`; крапка в імені пулу записана у вузлі як `%25`) | читання файлів / `sysctl(3)` |
+| Jails і що використовують їхні процеси (як реалізовано: група `jails`, список `jails.list`) | немає (jails немає: present false) | `jail_get(2)` від `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet`, де ядро має VIMAGE; jail, що завершується, пропускається); `ki_jid`, `ki_runtime` (CPU % — приріст кожного процесу від минулого читання), `ki_rssize` з `kern.proc.proc` | `jail_get(2)` / `sysctlbyname(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA | nvidia-smi/NVML | NVML на FreeBSD через драйвер — FreeBSD реалізація — заглушка або через `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
 
@@ -362,7 +363,7 @@ arm64 (SIGBUS). Тож індекс — це `std::atomic` у `RingFile`, яки
 пошуком; інакше обходить від найновішого запису.
 
 Деталізація по сутностях (кожне ядро, диск, інтерфейс, файлова система,
-пул ZFS і топ процесів, §2.1) має два власні кільця поруч із `tier2.ring` і
+пул ZFS, jail і топ процесів, §2.1) має два власні кільця поруч із `tier2.ring` і
 `tier3.ring`: `tier2-detail.ring` (tier 0x42) з кроком L2 і
 `tier3-detail.ring` (0x43) з кроком L1, `storage.tier2_detail_max_mb`
 (100) і `tier3_detail_max_mb` (50); 0 вимикає кільце. Тік L2 чи L1
@@ -372,7 +373,8 @@ arm64 (SIGBUS). Тож індекс — це `std::atomic` у `RingFile`, яки
 інтервал так само, як підсумки (§3.4.1): для кожної сутності — середнє
 швидкостей і відсотків, найбільша заповненість файлової системи,
 найгірший стан пулу (не ONLINE хоч на одному тіку — так і лишається;
-DEGRADED поступається решті), середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
+DEGRADED поступається решті), середні CPU і RSS jail і найбільше його
+процесів, середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
 живому списку. Заголовок той самий; записи по 1024 байти, тік займає
 стільки, скільки потребують його рядки, кожен із міткою часу тіку
 (рядок ніколи не розривається):
@@ -396,12 +398,14 @@ DEGRADED поступається решті), середній CPU і найб�
   kind 5  процес     i32 pid; str name; u8 state; u32 threads; f32 CPU %;
                      u64 RSS bytes
   kind 6  пул        str name; str state (ONLINE, DEGRADED, ...)
+  kind 7  jail       u32 jid; str name, hostname, path; u8 vnet;
+                     u32 processes; f32 CPU %; u64 RSS bytes
   (str: u8 довжина, байти)
 ```
 
 Читач пропускає невідомий йому kind і байти після відомих йому полів,
 тож пізніша версія додає види й дописує поля без нового розміру запису:
-так з'явилися пули, і budyk, старший за них, їхні рядки пропускає. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
+так з'явилися пули і jails, і budyk, старший за них, їхні рядки пропускає. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
 обидва кільця разом, як `/api/range?level=all`), а `budyk fsck`
 перевіряє їх, як і інші кільця.
 
@@ -615,7 +619,7 @@ Milestones (кожний = окрема PR-серія, окремий реліз
 - Доставка нотифікацій (email, Slack, webhook, PagerDuty) — в v1.0 правила генерують `alert` лише в лог + WS-подію; зовнішні інтеграції нотифікацій відкладені на v1.1
 - AI-пропозиції правил Tier B (LLM-асистований) — архітектура підготовлена, реалізація відкладена на v1.1; Tier A (локальні евристики) входить у scope
 - AI у дашборді (інтерактивний конструктор правил) — v1.2+
-- Підтримка Jails/VNET-aware метрик (відкладено на v1.1 — FreeBSD-специфіка, окрема тема)
+- Підтримка Jails/VNET-aware метрик (відкладено на v1.1 — FreeBSD-специфіка, окрема тема). Як реалізовано: кожен jail (jid, ім'я, hostname, шлях, чи має він власний мережевий стек) і що використовують його процеси, CPU % і RSS (група `jails`, список `jails.list`); ліміти RACCT і мережевий трафік jail не читаються
 - Підтримка ZFS-specific метрик (`kstat.zfs.*` — багата окрема тема, v1.2). Як реалізовано: ARC, L2ARC і стан кожного пулу (група `zfs`, список `zfs.pools`); I/O датасетів і vdev не читається
 - Windows/macOS
 

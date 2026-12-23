@@ -94,7 +94,7 @@ page itself. The page:
 - loads the history chart from `/api/range?level=all` (every level's
   ring, merged and thinned to fit) and refreshes it every minute; with a
   device chosen above the chart (a core, a disk, an interface, a
-  filesystem, a ZFS pool), from `/api/detail`. A click on the chart lists the top
+  filesystem, a ZFS pool, a jail), from `/api/detail`. A click on the chart lists the top
   processes at that time.
 
 Opening the WebSocket wakes the loop, so the level moves to L3 and
@@ -113,9 +113,10 @@ single dashboard that combines servers isn't part of budyk yet.
   memory, swap, load average, disk I/O, network, processes by state,
   TCP, UDP and ICMP, filesystem usage (space and inodes), clock sync,
   entropy, temperature, uptime, a container's cgroup limits, ZFS (the
-  ARC, the L2ARC, each pool's health), and budyk's own CPU/RSS; each core,
-  disk, interface and filesystem, and the top processes by CPU and by
-  memory, live and in a history of their own.
+  ARC, the L2ARC, each pool's health), FreeBSD's jails (each jail and
+  the CPU and memory its processes use), and budyk's own CPU/RSS; each
+  core, disk, interface and filesystem, and the top processes by CPU and
+  by memory, live and in a history of their own.
 - **Ring-file storage:** one size-capped file per level, so 1 Hz detail
   from busy or watched periods sits next to sparse 5-minute heartbeats.
   No database.
@@ -489,8 +490,8 @@ collection:
 | Set | Holds |
 |-----|-------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
-| `standard` | every group: the above and `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup`, `zfs` |
-| `full` | `standard` and the per-entity lists `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools` |
+| `standard` | every group: the above and `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup`, `zfs`, `jails` |
+| `full` | `standard` and the per-entity lists `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools`, `jails.list` |
 
 A list may name sets, groups and lists. Every set includes `minimal`
 (the thresholds are checked against it), and a list brings its group
@@ -620,6 +621,7 @@ Metrics are refreshed every tick as globals:
 | `clock` | `offset_ms`, `max_error_ms`, `synced`, `present` |
 | `cgroup` | `memory_limit`, `memory_used` (the inactive page cache left out), `memory_available`, `memory_available_percent`, `memory_limited`, `cpu_limit` (CPUs), `cpu_percent` (of the limit), `cpu_throttled_percent` (of the quota's periods), `oom_kills` (since the last tick), `present`: the cgroup budyk runs in, in a container the container's (Linux, cgroup v2 or v1). Each limit is the lowest of its own and its parents', and no more than the host has: without one, the host's memory and CPUs, and `memory_limited` / `cpu_limited` false. `mem` and `cpu` stay the host's |
 | `zfs` | `arc_size`, `arc_target` (the size the ARC aims at), `arc_min`, `arc_max`, `arc_hits_per_sec`, `arc_misses_per_sec`, `arc_hit_percent` (of the lookups since the last tick; 100 with none), `l2_size`, `l2_hits_per_sec`, `l2_misses_per_sec` (the L2ARC: 0 without one), `pools` (imported), `pools_unhealthy` (whose state is not `ONLINE`), `present` (false without ZFS loaded) |
+| `jails` | `count` (a dying jail left out), `vnet` (those with a network stack of their own), `processes` (in a jail), `cpu_percent` (theirs, of the host's CPUs, since the last tick), `rss_bytes` (summed: a page shared by two processes counts twice), `present` (false on Linux). FreeBSD: a budyk not root on a system that hides other users' processes (`security.bsd.see_other_uids` or `see_other_gids` 0, `see_jail_proc` 0, mac_seeotheruids) leaves the group out |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | number |
 | `files` | `files["/path"].modifies`, `.deletes`, `.tampered` (with `security.file_watch` on: an entry for every watched path, and a rule reading it runs when one changes, between ticks too; an empty table otherwise, so a shared rules file runs everywhere) |
@@ -637,11 +639,13 @@ not its link; a pulled cable leaves it true), `fs.mounts["/var"]`
 and `proc.top`, an array of the top 10 processes by CPU and the top 10
 by memory, each once, busiest first (`pid`, `name`, `state`, `threads`,
 `cpu_percent` of one CPU over the last interval, `rss_bytes`; kernel
-threads are left out), and `zfs.pools["tank"]` (`state`: `ONLINE`,
+threads are left out), `zfs.pools["tank"]` (`state`: `ONLINE`,
 `DEGRADED`, `FAULTED`, `OFFLINE`, `REMOVED`, `UNAVAIL`, `SUSPENDED` as
-ZFS names it; `online`).
-`disk.devices`, `net.interfaces`, `fs.mounts` and `zfs.pools` hold the first 256 of
-each, in the kernel's order (the pools by name), and the disk and network totals follow
+ZFS names it; `online`) and `jails.list["www"]` (`jid`, `hostname`,
+`path`, `vnet`, `processes`, `cpu_percent` of the host's CPUs,
+`rss_bytes`).
+`disk.devices`, `net.interfaces`, `fs.mounts`, `zfs.pools` and `jails.list` hold the first 256 of
+each, in the kernel's order (the pools by name, the jails by jid), and the disk and network totals follow
 1024 devices of each kind; past that the log says so once.
 A device that is gone is `nil`; iterate with `ipairs` / `pairs`:
 
@@ -749,7 +753,7 @@ second daemon: `budyk serve` locks `budyk.lock` in the data directory.
 
 ### The per-entity history
 
-Each core, disk, interface, filesystem and ZFS pool, and the top
+Each core, disk, interface, filesystem, ZFS pool and jail, and the top
 processes, are kept in two rings of their own: `tier2-detail.ring` at the L2 cadence
 and `tier3-detail.ring` at the L1 cadence (`storage.tier2_detail_max_mb`,
 100, and `tier3_detail_max_mb`, 50; 0 leaves a ring out). A tick stores
@@ -759,8 +763,8 @@ none and the history has the stretches when a dashboard was open, an
 anomaly raised the level, or a level set to read them ran. L3 and the
 custom levels are folded into one tick per L2 and per L1 interval: per
 entity the mean of its rates and percentages, the fullest a filesystem
-was, the worst state a pool was in, and the top 10 processes by mean CPU
-and by largest RSS. Records
+was, the worst state a pool was in, a jail's mean CPU and RSS and its
+most processes, and the top 10 processes by mean CPU and by largest RSS. Records
 are 1 KiB; a tick of a small server takes three or four, so 100 MiB
 holds about a week of its L2 ticks.
 
@@ -802,7 +806,7 @@ line's "registered N alert channel(s)" counts channels that can send.
 | `POST` | `/api/auth/logout` | no | clears the session |
 | `GET` | `/api/samples` | yes | the newest 300 samples of the in-memory buffer (the catch-up's size); `?last=N` the newest N, up to the buffer |
 | `GET` | `/api/range` | yes | stored history: `since`, `until` (nanoseconds since the epoch), `limit` (up to 5000), and either `level` (`L1`–`L3`, a custom level's name, or `all` for every level merged and thinned over the window) or `tier` (`1` = L3 samples, `2` = L2, `3` = L1) |
-| `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, comma-separated, or the rules' names), `name` (one entity: a core's number, a disk's or interface's name, a mount point, a process's or a pool's name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
+| `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails`, comma-separated, or the rules' names), `name` (one entity: a core's number, a disk's or interface's name, a mount point, a process's, a pool's or a jail's name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
 | `GET` | `/api/alerts` | yes | the latest 100 alerts (RAM only), oldest first: `ts`, `severity`, `rule`, `message`; new ones also come over `/api/ws` as `{"alerts":[...]}` |
 | `GET` | `/api/levels` | yes | every level: `id` (the value of a sample's `level`), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false for L1 and L2 in on-demand mode), `metrics` (its set, by name) |
 | `GET` | `/api/ws` | yes | WebSocket live stream |

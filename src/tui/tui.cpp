@@ -840,16 +840,28 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                            sample_number(b, "zfs", "pools"));
                 if (unhealthy > 0.0) ::printw(", %.0f not ONLINE", unhealthy);
             }
+            // FreeBSD's jails, where there are any: what their processes use.
+            int row = 16;
+            if (tui_detail::sample_has_group(b, "jails") &&
+                sample_number(b, "jails", "present") != 0.0 &&
+                sample_number(b, "jails", "count") > 0.0) {
+                ::mvprintw(row++, 0, "Jails  %.0f (%.0f VNET)   %.0f procs   CPU %.1f%%   RSS %s",
+                           sample_number(b, "jails", "count"),
+                           sample_number(b, "jails", "vnet"),
+                           sample_number(b, "jails", "processes"),
+                           sample_number(b, "jails", "cpu_percent"),
+                           fmt_bytes(as_count<uint64_t>(sample_number(b, "jails", "rss_bytes"))).c_str());
+            }
 
             // The top processes, as many as the window has rows for.
             const auto top = tui_detail::parse_processes(b);
-            if (!top.empty() && LINES > 18) {
-                ::mvprintw(16, 0, "%-24s %8s %2s %7s %9s", "process", "pid", "", "CPU", "RSS");
-                for (size_t k = 0; k < top.size() && 17 + static_cast<int>(k) < LINES - 1; ++k) {
+            if (!top.empty() && LINES > row + 2) {
+                ::mvprintw(row, 0, "%-24s %8s %2s %7s %9s", "process", "pid", "", "CPU", "RSS");
+                for (size_t k = 0; k < top.size() && row + 1 + static_cast<int>(k) < LINES - 1; ++k) {
                     const auto& p = top[k];
                     // 24 columns, not 24 bytes: "%-24.24s" cut a UTF-8
                     // name inside a character and shifted the columns.
-                    ::mvprintw(17 + static_cast<int>(k), 0, "%s %8ld %2.2s %6.1f%% %9s",
+                    ::mvprintw(row + 1 + static_cast<int>(k), 0, "%s %8ld %2.2s %6.1f%% %9s",
                                tui_detail::fit_columns(p.name, 24).c_str(), p.pid,
                                p.state.c_str(), p.cpu_percent,
                                fmt_bytes(static_cast<uint64_t>(p.rss_bytes)).c_str());

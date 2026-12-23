@@ -96,6 +96,12 @@ int main() {
         s.zfs.pools                = 2;
         s.zfs.pools_unhealthy      = 1;
         s.zfs.present              = true;
+        s.jails.count              = 3;
+        s.jails.vnet               = 1;
+        s.jails.processes          = 42;
+        s.jails.cpu_percent        = 12.5;
+        s.jails.rss_bytes          = 1ULL << 30;
+        s.jails.present            = true;
         s.uptime_seconds           = 7200.5;
 
         std::string j = sample_to_json(s);
@@ -130,7 +136,10 @@ int main() {
                            "\"arc_min\":0,\"arc_max\":8589934592,\"arc_hits_per_sec\":950.5,"
                            "\"arc_misses_per_sec\":49.5,\"arc_hit_percent\":95.05,\"l2_size\":0,"
                            "\"l2_hits_per_sec\":0,\"l2_misses_per_sec\":0,\"pools\":2,"
-                           "\"pools_unhealthy\":1,\"present\":true},\"uptime_seconds\":7200.5}"));
+                           "\"pools_unhealthy\":1,\"present\":true},\"jails\":{"));
+        assert(contains(j, "\"jails\":{\"count\":3,\"vnet\":1,\"processes\":42,"
+                           "\"cpu_percent\":12.5,\"rss_bytes\":1073741824,\"present\":true},"
+                           "\"uptime_seconds\":7200.5}"));
         assert(contains(j, "\"net\":{"));
         assert(contains(j, "\"interface_count\":3"));
         assert(contains(j, "\"proc\":{"));
@@ -333,11 +342,11 @@ int main() {
         d->ncores = d->ndisks = d->nifaces = d->nmounts = 0;
         assert(detail_to_json(*d) ==
                "{\"collected\":[],\"cores\":[],\"disks\":[],\"interfaces\":[],\"filesystems\":[],"
-               "\"processes\":[],\"pools\":[]}");
+               "\"processes\":[],\"pools\":[],\"jails\":[]}");
         d->collected = kDetailAll;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"cpu.cores\",\"disk.devices\","
                                             "\"net.interfaces\",\"fs.mounts\",\"proc.top\","
-                                            "\"zfs.pools\"],\"cores\":[]"));
+                                            "\"zfs.pools\",\"jails.list\"],\"cores\":[]"));
         // The processes: names escaped (not UTF-8 included), the state a
         // letter.
         d->nprocs = 2;
@@ -347,7 +356,7 @@ int main() {
                         "\"processes\":[{\"pid\":77,\"name\":\"bad\\ufffd\\\"name\",\"state\":\"R\","
                         "\"threads\":3,\"cpu_percent\":12.5,\"rss_bytes\":4096},"
                         "{\"pid\":1,\"name\":\"init\",\"state\":\"\",\"threads\":1,"
-                        "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[]}"));
+                        "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[],\"jails\":[]}"));
         d->nprocs = 0;
         // The pools: a name escaped as the others are (a pool's name is
         // ASCII to ZFS, but the kstat directory's is anyone's bytes).
@@ -356,8 +365,30 @@ int main() {
         d->pools[1] = budyk_pool_c{ "back\"up.1", "DEGRADED" };
         assert(contains(detail_to_json(*d),
                         "\"pools\":[{\"name\":\"tank\",\"state\":\"ONLINE\"},"
-                        "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}]}"));
+                        "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}],\"jails\":[]}"));
         d->npools = 0;
+        // The jails: their names, hostnames and paths are anyone's bytes
+        // (jail(8) takes them as given), escaped and made valid UTF-8.
+        d->njails = 2;
+        d->jails[0] = budyk_jail_c{};
+        std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "www");
+        std::snprintf(d->jails[0].hostname, sizeof(d->jails[0].hostname), "www.example");
+        std::snprintf(d->jails[0].path, sizeof(d->jails[0].path), "/jails/www");
+        d->jails[0].jid = 3;
+        d->jails[0].vnet = 1;
+        d->jails[0].processes = 12;
+        d->jails[0].cpu_percent = 2.5;
+        d->jails[0].rss_bytes = 1048576;
+        d->jails[1] = budyk_jail_c{};
+        std::snprintf(d->jails[1].name, sizeof(d->jails[1].name), "b\"ad\xFF");
+        d->jails[1].jid = 7;
+        assert(contains(detail_to_json(*d),
+                        "\"jails\":[{\"jid\":3,\"name\":\"www\",\"hostname\":\"www.example\","
+                        "\"path\":\"/jails/www\",\"vnet\":true,\"processes\":12,"
+                        "\"cpu_percent\":2.5,\"rss_bytes\":1048576},"
+                        "{\"jid\":7,\"name\":\"b\\\"ad\\ufffd\",\"hostname\":\"\",\"path\":\"\","
+                        "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0}]}"));
+        d->njails = 0;
         d->collected = kDetailDisks | kDetailMounts;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"disk.devices\",\"fs.mounts\"],\"cores\""));
         d->baseline = kDetailCores | kDetailInterfaces;

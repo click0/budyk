@@ -53,10 +53,12 @@ struct DetailLists {
     size_t                  nprocs = 0;
     const budyk_pool_c*     pools  = nullptr;
     size_t                  npools = 0;
+    const budyk_jail_c*     jails  = nullptr;
+    size_t                  njails = 0;
 };
 
 /// Appends `"cores":[...],"disks":[...],"interfaces":[...],`
-/// `"filesystems":[...],"processes":[...],"pools":[...]` (no braces) to `*out`, each
+/// `"filesystems":[...],"processes":[...],"pools":[...],"jails":[...]` (no braces) to `*out`, each
 /// entry as detail_to_json() writes it.
 void append_detail_lists(std::string* out, const DetailLists& l);
 
