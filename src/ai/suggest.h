@@ -57,6 +57,46 @@ std::string suggest_rules_for_disks(const std::vector<DiskBusy>& disks, size_t t
 /// sample by the time it stands for.
 std::string suggest_rules_for_samples(const Sample* s, size_t n, const double* weights = nullptr);
 
+/// One piece of suggested-rules.lua, as the dashboard offers it (spec
+/// §3.7.2: each to accept or reject): a rule with the comments that say
+/// why, or comments alone (no rule warranted, a section's header).
+struct Suggestion {
+    std::string about;          ///< what it is about: `cpu.total_percent`, `disk sda`; empty for a header
+    std::string text;           ///< the Lua, ending in a blank line
+    bool        rule = false;   ///< it holds a watch() call
+};
+
+/// The rules and comments of suggest_rules_for_samples() after its
+/// header, one each, in the same order (a metric with no data has none).
+std::vector<Suggestion> suggestions_for_samples(const Sample* s, size_t n,
+                                                const double* weights = nullptr);
+
+/// The pieces of suggest_rules_for_disks(), in the same order: its
+/// header, each disk's rule or comment, the disks left out. Empty for
+/// no disk.
+std::vector<Suggestion> suggestions_for_disks(const std::vector<DiskBusy>& disks, size_t ticks,
+                                              double l2_s);
+
+/// The text of `items`, one after the other: the document they are
+/// pieces of, past its header.
+std::string suggestions_text(const std::vector<Suggestion>& items);
+
+/// `budyk suggest-rules --json`, what the dashboard reads: `{"window":`
+/// the window as given, `"samples":` how many were read, `"header":`
+/// the document's header, `"items":[{"about","rule","text"}...]}`. Every
+/// string made valid UTF-8 (json_escape): a disk is named as the kernel
+/// names it.
+std::string suggestions_json(const std::string& window, size_t samples,
+                             const std::string& header,
+                             const std::vector<Suggestion>& items);
+
+/// The header suggest_rules_for_samples() starts with, for `n` samples.
+std::string suggestions_header(size_t n);
+
+/// A suggest-rules window, `<N>{s,m,h,d}` up to a year, in ns; 0 when
+/// it is not one (`--window`, the dashboard's `window=`).
+uint64_t suggest_window_ns(const char* s);
+
 /// What the check engine is set up with: what `budyk serve` reads from
 /// the config (serve.cpp's init_engine). Without one the check ran with
 /// exec() on, no allowlist, the default limits and the built-in levels

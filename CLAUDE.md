@@ -201,6 +201,16 @@ the code still differ, the code wins and this file says how.
   token (`bearer_matches()`, constant time), read once at start (16
   bytes at least, or serve stops); without one, /metrics is open where
   the API is and refused with a password on; a session is let in.
+  `/api/suggest` is the dashboard's rule suggestions (spec §3.7.2,
+  Tier A only): `RuleSuggester` (`src/daemon/suggester.*`) runs
+  `<self_exe> suggest-rules --config <config's full path> --window W
+  --json` as a child on a Worker of its own (one run at a time, nice
+  10, 2 minutes, killed on shutdown; `self_exe_path()`,
+  `src/util/self_exe.*`: none found, no route), its output in unnamed
+  temp files, and passes the JSON on as it is; POST from the page's
+  own origin only. The page
+  offers each rule to accept or reject and the accepted ones to copy or
+  download: nothing is written to the rules file.
 - **TUI:** ncurses; polls `/api/samples` once a second.
 - **Capability mode (FreeBSD, `src/util/sandbox.*`):** `fsck`,
   `suggest-rules` and `tui` read what comes from outside in capsicum's
@@ -301,11 +311,16 @@ There is no event-loop library (no libuv, kqueue or epoll). The daemon is:
 - **Worker threads** (`src/rules/worker.*`): one for alerts, one for
   `exec()`. Bounded FIFO of 256 jobs, started on first use, cancelled on
   shutdown after a grace period. Both survive a SIGHUP rules reload.
+  A third, `suggest` (one job), runs the dashboard's rule suggestions.
 - **Children:** `exec_command()` forks with `/dev/null` stdio, a new
   process group, rlimits, a timeout, a cancel flag and a minimal
   environment (PATH, HOME, LANG, LC_*, TZ, TMPDIR, the proxy and the CA
   variables: nothing else of the daemon's reaches an `exec()` command or
-  curl). An inline `exec()` (`wait = true`) on the main thread is
+  curl). `ExecOptions` gives a child of budyk's own (the rule
+  suggestions) its stdout and stderr to the caller's descriptors, no
+  RLIMIT_AS (a year's rings; a sanitizer's shadow memory) and a higher
+  nice value. An inline
+  `exec()` (`wait = true`) on the main thread is
   cancelled by the stop flag (`LuaEngine::set_stop_flag`), and the
   tick runs no further rule once it is set. Every descriptor the daemon
   opens is close-on-exec; `tests/smoke/serve.sh` checks that.
@@ -322,7 +337,8 @@ src/core/          — Sample struct, codec, metric_set, json_text, endian.h, cl
                      (C++, no I/O)
 src/util/          — shared helpers that need I/O or a library: the data_dir
                      lock (dir_lock), private temp files (tmpfile), libyaml
-                     DOM lookups (yaml_dom), capability mode (sandbox)
+                     DOM lookups (yaml_dom), capability mode (sandbox), the
+                     running program's path (self_exe)
 src/collector/     — platform metric collection (plain C)
   freebsd/         — sysctl, devstat, kvm, getifaddrs
   linux/           — /proc, /sys parsers
@@ -342,7 +358,8 @@ src/tui/           — ncurses terminal UI; its connection helper (connector)
 src/config/        — YAML config loader (libyaml)
 src/daemon/        — the daemon: serve.cpp (loop, signals, reload, shutdown),
                      router.cpp (HTTP routes behind RouterDeps, testable without
-                     a socket), collect.cpp (C collectors → Sample)
+                     a socket), collect.cpp (C collectors → Sample),
+                     suggester.cpp (the dashboard's suggest-rules child)
 src/cli/           — the one-shot commands: hash-password, suggest-rules,
                      watch-files, tui, fsck (fsck.cpp)
 src/main.cpp       — dispatch only
@@ -374,7 +391,8 @@ cmake -B build                           # Release unless -DCMAKE_BUILD_TYPE say
                                          # -DBUDYK_PLATFORM=linux|freebsd only checks it matches
 cmake --build build -j
 ctest --test-dir build                   # unit tests
-tests/smoke/serve.sh build/src/budyk     # HTTP, WS, SIGHUP, close-on-exec (fds watched 3 s)
+tests/smoke/serve.sh build/src/budyk     # HTTP, WS, SIGHUP, close-on-exec (fds watched 3 s),
+                                         # /api/suggest's child on the daemon's rings
 tests/smoke/crash.sh build/src/budyk     # SIGKILL + restart, at most one record lost
 tests/smoke/warm_grace.sh build/src/budyk  # hot buffer emptied after warm_grace
 tests/smoke/escalate.sh build/src/budyk  # a sustained anomaly escalates L2 to L3
@@ -413,8 +431,8 @@ tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one
 tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
                                          # the API; scrapes leave an idle budyk at L1;
                                          # the token with a password, too short a token
-tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, its write
-                                         # errors and --window; the TUI against a silent
+tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, --json, its
+                                         # write errors and --window; the TUI against a silent
                                          # daemon, behind an idle client, a slow reply
 tests/check_whitespace.sh                # trailing blanks, tabs, CR, final newline
 cmake/static-deps.sh linux-amd64 DEPS    # the release's static libyaml, Lua, Argon2

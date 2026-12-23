@@ -28,7 +28,8 @@ double monotonic_seconds() {
 }
 
 // Executed only in the child. Must not allocate, must not throw.
-void prepare_child_and_exec(const char* const argv[], int timeout_seconds) {
+void prepare_child_and_exec(const char* const argv[], int timeout_seconds,
+                            const ExecOptions* opt) {
     // New process group so the parent can kill -pgid on timeout.
     setpgid(0, 0);
 
@@ -46,9 +47,13 @@ void prepare_child_and_exec(const char* const argv[], int timeout_seconds) {
     // Detach stdio — we don't want the child scribbling on our logs.
     int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
     if (devnull < 0) _exit(127);
+    // A caller's descriptors (ExecOptions) for the output and the errors;
+    // dup2() leaves the copies open across execve, the originals close.
+    const int out_fd = opt != nullptr && opt->stdout_fd >= 0 ? opt->stdout_fd : devnull;
+    const int err_fd = opt != nullptr && opt->stderr_fd >= 0 ? opt->stderr_fd : devnull;
     dup2(devnull, STDIN_FILENO);
-    dup2(devnull, STDOUT_FILENO);
-    dup2(devnull, STDERR_FILENO);
+    dup2(out_fd, STDOUT_FILENO);
+    dup2(err_fd, STDERR_FILENO);
     if (devnull > 2) close(devnull);
 
     // CPU time cap — SIGXCPU fires at rlim_cur, SIGKILL at rlim_max.
@@ -61,10 +66,18 @@ void prepare_child_and_exec(const char* const argv[], int timeout_seconds) {
 
     // Address space cap — 256 MiB is plenty for a shell-out action, and
     // short-circuits runaway allocators.
-    struct rlimit as {};
-    as.rlim_cur = 256ULL * 1024 * 1024;
-    as.rlim_max = 256ULL * 1024 * 1024;
-    setrlimit(RLIMIT_AS, &as);
+    if (opt != nullptr && opt->nice > 0) {
+        // getpriority() may return -1 as a value: errno tells.
+        errno = 0;
+        const int now = getpriority(PRIO_PROCESS, 0);
+        if (errno == 0) setpriority(PRIO_PROCESS, 0, now + opt->nice < 19 ? now + opt->nice : 19);
+    }
+    if (opt == nullptr || opt->limit_address_space) {
+        struct rlimit as {};
+        as.rlim_cur = 256ULL * 1024 * 1024;
+        as.rlim_max = 256ULL * 1024 * 1024;
+        setrlimit(RLIMIT_AS, &as);
+    }
 
     execvp(argv[0], const_cast<char* const*>(argv));
     _exit(127);   // execvp only returns on failure
@@ -168,7 +181,7 @@ const char* exec_describe(int rc) {
 }
 
 int exec_command(const char* const argv[], int timeout_seconds, ExecResult* out,
-                 const std::atomic<bool>* cancel) {
+                 const std::atomic<bool>* cancel, const ExecOptions* opt) {
     if (argv == nullptr || argv[0] == nullptr) return -1;
     if (timeout_seconds <= 0)                  return -2;
     if (out == nullptr)                        return -3;
@@ -186,7 +199,7 @@ int exec_command(const char* const argv[], int timeout_seconds, ExecResult* out,
     if (pid < 0) { out->err = errno; return -4; }
     if (pid == 0) {
         environ = envp.data();   // execvp() reads PATH from here
-        prepare_child_and_exec(argv, timeout_seconds);
+        prepare_child_and_exec(argv, timeout_seconds, opt);
     }
 
     return wait_with_timeout(pid, timeout_seconds, out, cancel);

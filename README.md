@@ -141,8 +141,9 @@ single dashboard that combines servers isn't part of budyk yet.
 - **Incident response:** a file-change watcher (`/etc/sudoers`,
   `/etc/passwd`, …) and `freeze()` / `unfreeze()` to pause a runaway
   process. Both are off by default.
-- **Rule suggestions:** `budyk suggest-rules` proposes thresholds from
-  collected history.
+- **Rule suggestions:** `budyk suggest-rules`, or a button in the
+  dashboard, proposes thresholds from collected history; the dashboard
+  offers each rule to accept or reject.
 
 ## Install
 
@@ -738,7 +739,19 @@ window with no samples writes nothing, exit 1. Review the rules before
 use. `--ai` sends the statistics (no host names, no addresses; the
 disks by the kernel's names) to the LLM
 through `curl(1)`, which must be on the `PATH`; a reply that does not
-load that way, or holds a control byte, is refused.
+load that way, or holds a control byte, is refused. `--json` writes the
+local suggestions one by one (`window`, `samples`, `header`, and
+`items`: each with what it is `about`, whether it is a `rule` or a
+comment, and its Lua `text`): what the dashboard shows.
+
+The dashboard's **Rule suggestions** section does the same from the
+browser: pick a window, press *Suggest rules*, and the daemon runs
+`budyk suggest-rules --json` on its own rings (this binary, its config;
+one run at a time, at nice 10, up to 2 minutes). Each rule can be
+edited, accepted or rejected; the accepted ones are put together to
+copy or to download as `suggested-rules.lua`. Nothing is written to
+the rules file: add them to it and reload (`SIGHUP`). The LLM's
+suggestions stay with the command line.
 
 ### Checking the ring files
 
@@ -815,6 +828,8 @@ line's "registered N alert channel(s)" counts channels that can send.
 | `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails`, comma-separated, or the rules' names), `name` (one entity: a core's number, a disk's or interface's name, a mount point, a process's, a pool's or a jail's name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
 | `GET` | `/api/alerts` | yes | the latest 100 alerts (RAM only), oldest first: `ts`, `severity`, `rule`, `message`; new ones also come over `/api/ws` as `{"alerts":[...]}` |
 | `GET` | `/api/levels` | yes | every level: `id` (the value of a sample's `level`), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false for L1 and L2 in on-demand mode), `metrics` (its set, by name) |
+| `POST` | `/api/suggest` | yes | starts the rule suggestions over `window` (`7d` by default, up to a year), same origin: 202, or 409 while a run goes on |
+| `GET` | `/api/suggest` | yes | how the last run went: `state` (`none`, `running`, `done`, `failed`), `window`, `started`, `finished` (ns), and `result` (`suggest-rules --json`'s object) or `error` |
 | `GET` | `/api/ws` | yes | WebSocket live stream |
 | `GET` | `/metrics` | token | the newest readings in Prometheus's text format (below) |
 

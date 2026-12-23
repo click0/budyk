@@ -12,6 +12,7 @@
 #     not there yet (alone, it was refused), prints every change in its
 #     timeout (it exited at the first), each as it comes, and a SIGTERM
 #     ends `--timeout -1` with 0;
+#   - suggest-rules --json (the dashboard's) is the Lua file in pieces;
 #   - suggest-rules says when its output cannot be written (/dev/full),
 #     and refuses a --window past a year however it is written (a huge
 #     number wrapped to some hours);
@@ -185,6 +186,32 @@ if "$BIN" suggest-rules --config "$DIR/config.yaml" --window 1h > "$DIR/rules.lu
     fi
 else
     echo "FAIL: suggest-rules: $(cat "$DIR/err")"; fail=1
+fi
+# --json (the dashboard's): the same suggestions one by one; the header
+# and the texts, one after the other, are the Lua file the command
+# writes (the daemon is stopped: the same rings, the same window).
+# With --ai, refused.
+if "$BIN" suggest-rules --config "$DIR/config.yaml" --window 1h --json > "$DIR/rules.json" 2> "$DIR/err" &&
+   python3 - "$DIR/rules.json" "$DIR/rules.lua" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+lua = open(sys.argv[2]).read()
+if d["window"] != "1h" or d["samples"] < 3 or not any(i["rule"] for i in d["items"]):
+    sys.exit("json: %s" % json.dumps(d)[:300])
+if d["header"] + "".join(i["text"] for i in d["items"]) != lua:
+    sys.exit("the JSON's texts are not the Lua file")
+print("ok   suggest-rules --json: %d items, the Lua file put together"
+      % len(d["items"]))
+EOF
+then :; else
+    echo "FAIL: suggest-rules --json: $(cat "$DIR/err")"; fail=1
+fi
+if "$BIN" suggest-rules --config "$DIR/config.yaml" --json --ai > /dev/null 2> "$DIR/err" < /dev/null; then
+    echo "FAIL: suggest-rules --json --ai exited 0"; fail=1
+elif grep -q -- "--json is the local suggestions' form, not --ai's" "$DIR/err"; then
+    echo "ok   suggest-rules --json --ai is refused"
+else
+    echo "FAIL: suggest-rules --json --ai: $(cat "$DIR/err")"; fail=1
 fi
 if [ -n "$KTRACE" ]; then
     if $KTRACE "$BIN" suggest-rules --config "$DIR/config.yaml" --window 1h \

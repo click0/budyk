@@ -10,7 +10,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <string>
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 using namespace budyk;
@@ -180,6 +183,79 @@ int main() {
         if (exists("/bin/true")) {
             assert(exec_command(ok, 5, &r) == 0);
             assert(r.err == 0);                     // cleared on a run
+        }
+    }
+
+    // 9. ExecOptions: the output and the errors to the caller's
+    //    descriptors (the dashboard's suggest-rules: its JSON and why it
+    //    failed), stdin still /dev/null; RLIMIT_AS at 256 MiB unless it is
+    //    let off (a year's rings, a sanitizer's shadow memory).
+    if (exists("/bin/sh")) {
+        auto anon = [] {
+            char tmpl[] = "/tmp/budyk_exec_test_XXXXXX";
+            const int fd = ::mkostemp(tmpl, O_CLOEXEC);
+            assert(fd >= 0);
+            ::unlink(tmpl);
+            return fd;
+        };
+        auto slurp = [](int fd) {
+            std::string s;
+            char buf[256];
+            ssize_t n = 0;
+            off_t at = 0;
+            while ((n = ::pread(fd, buf, sizeof(buf), at)) > 0) {
+                s.append(buf, static_cast<size_t>(n));
+                at += n;
+            }
+            return s;
+        };
+        const int out = anon(), err = anon();
+        ExecOptions opt;
+        opt.stdout_fd = out;
+        opt.stderr_fd = err;
+        const char* argv[] = {"/bin/sh", "-c",
+            "ulimit -v; echo oops >&2; read x || echo eof; exit 4", nullptr};
+        ExecResult r{};
+        assert(exec_command(argv, 5, &r, nullptr, &opt) == 0);
+        assert(r.exit_status == 4);
+        assert(slurp(out) == "262144\neof\n");   // KiB; stdin at its end
+        assert(slurp(err) == "oops\n");
+        ::close(out);
+        ::close(err);
+
+        struct rlimit as{};
+        assert(::getrlimit(RLIMIT_AS, &as) == 0);
+        if (as.rlim_cur == RLIM_INFINITY) {
+            const int out2 = anon();
+            ExecOptions free_as;
+            free_as.stdout_fd = out2;
+            free_as.limit_address_space = false;
+            const char* v[] = {"/bin/sh", "-c", "ulimit -v", nullptr};
+            r = ExecResult{};
+            assert(exec_command(v, 5, &r, nullptr, &free_as) == 0);
+            assert(r.exit_status == 0 && slurp(out2) == "unlimited\n");
+            ::close(out2);
+        }
+
+        // ExecOptions::nice: the child's nice value that much higher, 19
+        // at most; the parent's as it was.
+        if (exists("/bin/ps") || exists("/usr/bin/ps")) {
+            errno = 0;
+            const int mine = ::getpriority(PRIO_PROCESS, 0);
+            assert(errno == 0);
+            for (int add : {5, 40}) {
+                const int out3 = anon();
+                ExecOptions low;
+                low.stdout_fd = out3;
+                low.nice = add;
+                const char* v[] = {"/bin/sh", "-c", "ps -o nice= -p $$", nullptr};
+                r = ExecResult{};
+                assert(exec_command(v, 5, &r, nullptr, &low) == 0 && r.exit_status == 0);
+                const int want = mine + add < 19 ? mine + add : 19;
+                assert(std::strtol(slurp(out3).c_str(), nullptr, 10) == want);
+                ::close(out3);
+            }
+            assert(::getpriority(PRIO_PROCESS, 0) == mine);
         }
     }
 

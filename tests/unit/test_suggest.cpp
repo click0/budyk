@@ -547,6 +547,102 @@ int main() {
         assert(f.eval_tick(s, det.get()) == 1);
     }
 
+    // 28. The suggestions one by one (the dashboard's, `--json`): each
+    //     metric's rule with what it is about, in the document's order,
+    //     the comments as items of their own; put together they are the
+    //     document the command writes.
+    {
+        Sample s[10]{};
+        for (int i = 0; i < 10; ++i) {
+            const auto mib = static_cast<uint64_t>(i) * 1024 * 1024;
+            s[i].groups = kGroupsAll;
+            s[i].cpu.total_percent     = 40.0 + i;
+            s[i].cpu.count             = 4;
+            s[i].mem.available_percent = 30.0 - i;
+            s[i].swap.used_percent     = 10.0 + i;
+            s[i].load.avg_1m           = 0.5 + 0.1 * i;
+            s[i].disk.read_bytes_per_sec  = 100ULL * 1024 * 1024 + mib;
+            s[i].disk.write_bytes_per_sec =  60ULL * 1024 * 1024 + mib;
+            s[i].net.rx_bytes_per_sec     =  20ULL * 1024 * 1024 + mib;
+            s[i].net.tx_bytes_per_sec     =  10ULL * 1024 * 1024 + mib;
+        }
+        const std::vector<Suggestion> items = suggestions_for_samples(s, 10);
+        const char* abouts[] = {"cpu.total_percent", "mem.available_percent",
+                                "swap.used_percent", "load.avg_1m",
+                                "disk.read_bytes_per_sec", "disk.write_bytes_per_sec",
+                                "net.rx_bytes_per_sec", "net.tx_bytes_per_sec"};
+        assert(items.size() == 8);
+        for (size_t i = 0; i < items.size(); ++i) {
+            assert(items[i].about == abouts[i]);
+            assert(items[i].rule);
+            assert(items[i].text.size() > 2 &&
+                   items[i].text.compare(items[i].text.size() - 2, 2, "\n\n") == 0);
+        }
+        assert(suggestions_header(10) + suggestions_text(items) == suggest_rules_for_samples(s, 10));
+        assert(suggestions_for_samples(nullptr, 0).empty());
+
+        // A quiet host: memory and load only, no swap, disk or net rule.
+        Sample q[5]{};
+        for (auto& x : q) {
+            x.groups = kGroupsAll;
+            x.cpu.count = 2;
+            x.mem.available_percent = 80.0;
+        }
+        for (const Suggestion& it : suggestions_for_samples(q, 5)) {
+            assert(it.rule);
+            assert(it.about.compare(0, 5, "swap.") != 0 && it.about.compare(0, 5, "disk.") != 0 &&
+                   it.about.compare(0, 4, "net.") != 0);
+        }
+
+        std::vector<DiskBusy> disks;
+        for (int i = 0; i < 34; ++i) {
+            DiskBusy d;
+            d.name = "d" + std::to_string(i);
+            d.busy.n = 10;
+            d.busy.max = 50.0 + i;
+            d.busy.p95 = d.busy.p99 = 1.0 + i;
+            disks.push_back(d);
+        }
+        const std::vector<Suggestion> per_disk = suggestions_for_disks(disks, 50, 30.0);
+        assert(per_disk.size() == 1 + 32 + 1);
+        assert(!per_disk.front().rule && per_disk.front().about.empty());
+        assert(contains(per_disk.front().text, "-- Per disk: 34 disks"));
+        assert(per_disk[1].rule && per_disk[1].about == "disk d33");   // the busiest first
+        assert(!per_disk.back().rule && contains(per_disk.back().text, "2 more disks left out"));
+        assert(suggestions_text(per_disk) == suggest_rules_for_disks(disks, 50, 30.0));
+        assert(suggestions_for_disks({}, 0, 30.0).empty());
+
+        // The JSON: every string escaped, the items in order.
+        std::vector<Suggestion> odd(2);
+        odd[0].text = "-- a \"quoted\" \\ note\n";
+        odd[1].about = "disk sd\x01" "a";   // not \x01a: one byte, 0x1a
+        odd[1].text = "watch(\"x\", {})\n\n";
+        odd[1].rule = true;
+        assert(suggestions_json("7d", 3, "-- head\n", odd) ==
+               "{\"window\":\"7d\",\"samples\":3,\"header\":\"-- head\\n\",\"items\":["
+               "{\"about\":\"\",\"rule\":false,\"text\":\"-- a \\\"quoted\\\" \\\\ note\\n\"},"
+               "{\"about\":\"disk sd\\u0001a\",\"rule\":true,"
+               "\"text\":\"watch(\\\"x\\\", {})\\n\\n\"}]}\n");
+        assert(suggestions_json("1h", 0, "", {}) ==
+               "{\"window\":\"1h\",\"samples\":0,\"header\":\"\",\"items\":[]}\n");
+    }
+
+    // 29. The window (`--window`, `/api/suggest?window=`): a count and a
+    //     unit, up to a year; anything else is 0.
+    {
+        constexpr uint64_t kS = 1000000000ULL;
+        assert(suggest_window_ns("90s") == 90 * kS);
+        assert(suggest_window_ns("15m") == 900 * kS);
+        assert(suggest_window_ns("1h")  == 3600 * kS);
+        assert(suggest_window_ns("7d")  == 7 * 86400 * kS);
+        assert(suggest_window_ns("366d") == 366 * 86400 * kS);
+        for (const char* bad : {"", "d", "7", "7w", "0d", "-1d", "367d", "8785h", "7dd",
+                                "1.5h", "213503982334602d", "7 d"}) {
+            assert(suggest_window_ns(bad) == 0);
+        }
+        assert(suggest_window_ns(nullptr) == 0);
+    }
+
     std::printf("test_suggest: PASS\n");
     return 0;
 }

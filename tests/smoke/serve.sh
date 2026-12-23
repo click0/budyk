@@ -222,6 +222,47 @@ else
     echo "FAIL: the \"log\" action's line not on stderr alone: $(head -c 300 "$DIR/stdout")"; fail=1
 fi
 
+# The dashboard's rule suggestions: POST starts `budyk suggest-rules
+# --json` over the daemon's own rings, a child of the daemon (the
+# sanitizers' build too: no address-space cap on it), GET says how it
+# went. The L1 ring has a record every 2 s by now; one try more if not.
+sugg_try=0
+while :; do
+    sugg_try=$((sugg_try + 1))
+    code=$(curl -s -o "$DIR/sugg" -w '%{http_code}' -X POST \
+        "http://127.0.0.1:$PORT/api/suggest?window=1h")
+    i=0
+    while [ "$code" = 202 ] && [ "$i" -lt 600 ] &&
+          curl -s -o "$DIR/sugg" "http://127.0.0.1:$PORT/api/suggest" &&
+          grep -q '"state":"running"' "$DIR/sugg"; do
+        i=$((i + 1)); sleep 0.1
+    done
+    if [ "$sugg_try" -lt 3 ] && grep -q '"error":"no samples' "$DIR/sugg"; then sleep 3; continue; fi
+    break
+done
+if [ "$code" = 202 ] && python3 - "$DIR/sugg" > "$DIR/sugg.out" 2>&1 <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+if d.get("state") != "done":
+    sys.exit("state %s: %s" % (d.get("state"), d.get("error")))
+r = d["result"]
+rules = [i for i in r["items"] if i["rule"]]
+if r["window"] != "1h" or r["samples"] < 1 or not rules:
+    sys.exit("result: %s" % json.dumps(r)[:300])
+if not r["header"].startswith("-- AI-suggested rules (Tier A") or \
+   any("watch(" not in i["text"] or not i["about"] for i in rules):
+    sys.exit("items: %s" % json.dumps(r)[:300])
+print("ok   /api/suggest: %d rules from %d samples, run by the daemon" % (len(rules), r["samples"]))
+EOF
+then
+    cat "$DIR/sugg.out"
+else
+    echo "FAIL: /api/suggest ($code): $(cat "$DIR/sugg.out" 2>/dev/null) $(head -c 300 "$DIR/sugg")"; fail=1
+fi
+if pgrep -f "suggest-rules --config $DIR" > /dev/null 2>&1; then
+    echo "FAIL: the suggestions' child is still running"; fail=1
+fi
+
 # The per-entity detail (cores, disks, interfaces, filesystems) rides
 # along with /api/samples: one core at least, the filesystems the totals
 # counted.

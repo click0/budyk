@@ -17,6 +17,7 @@
 #include "storage/detail_store.h"
 #include "storage/tier_manager.h"
 #include "util/dir_lock.h"
+#include "util/self_exe.h"
 #include "util/text_file.h"
 #include "web/json.h"
 #include "web/login_limiter.h"
@@ -31,7 +32,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <climits>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -778,6 +781,23 @@ int cmd_serve(int argc, char* argv[], const char* version) {
         char name[256] = "";
         if (::gethostname(name, sizeof(name) - 1) == 0) deps.hostname = name;
     }
+    // The dashboard's rule suggestions: `budyk suggest-rules --json`, this
+    // binary, with this config (by its full path).
+    std::unique_ptr<budyk::RuleSuggester> suggester;
+    {
+        int exe_err = 0;
+        const std::string exe = budyk::self_exe_path(&exe_err);
+        if (exe.empty()) {
+            std::fprintf(stderr,
+                "budyk serve: the dashboard's rule suggestions are off: cannot find budyk's "
+                "own program: %s\n", std::strerror(exe_err));
+        } else {
+            char real[PATH_MAX];
+            const char* config_full = ::realpath(config_path, real) != nullptr ? real : config_path;
+            suggester.reset(new budyk::RuleSuggester(exe, config_full));
+            deps.suggester = suggester.get();
+        }
+    }
     const HttpHandler router = make_router(deps);
     // A listen address that cannot be bound (not an IPv4 address, a port
     // in use) is not the end: the rules and the alerts still run, and the
@@ -1218,6 +1238,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     }
     http.stop();
     ws.close_all();
+    if (suggester) suggester->stop();   // a run under way: its child killed
     // Queued alerts get a few seconds to go out and a running exec()
     // child a moment to finish; then the rest is cancelled, so a stuck
     // channel or command cannot hold the stop.

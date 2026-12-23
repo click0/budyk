@@ -64,6 +64,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child in capability mode, what still works and what is refused; the
   FreeBSD VMs run the commands under ktrace(1) and fail on any
   capability violation after `cap_enter`.
+- **Rule suggestions in the dashboard (spec §3.7.2).** The suggestions
+  were the command line's alone. A new section of the dashboard asks
+  for a window (1 hour to 90 days) and shows the local suggestions one
+  by one: what each is about, its Lua in a box to edit, *Accept* and
+  *Reject*, and the comments that say why a metric or a disk has none.
+  The accepted rules, under the file's header, are offered to copy or
+  to download as `suggested-rules.lua`; nothing is written to the rules
+  file, so the workflow stays suggest, review, copy, reload. The daemon
+  runs `budyk suggest-rules --json` for it as a child (its own binary,
+  its config; one run at a time, at nice 10, up to 2 minutes, killed
+  when it stops), so the rings are read as the command reads them, in
+  capability mode on FreeBSD, and the memory goes with the child.
+  `POST /api/suggest?window=7d` starts a run, from the dashboard's own
+  page only, and `GET /api/suggest` says how it went. The LLM's
+  suggestions stay with the command line: the dashboard sends nothing
+  out. `suggest-rules --json` is new too: the same suggestions as
+  JSON, each with what it is about, whether it is a rule, and its Lua.
+  `test_suggester` runs a stand-in program through success, failure,
+  a timeout and a shutdown; `serve.sh` asks the daemon for suggestions
+  from its own rings.
 
 ### Changed
 
