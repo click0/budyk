@@ -618,9 +618,9 @@ Milestones (each = a separate PR series, a separate `0.x` release):
 
 - Cluster federation (multiple nodes → single dashboard)
 - Prometheus/OpenMetrics export. As implemented: `GET /metrics`, the Prometheus text format (0.0.4) of every group's newest reading and of each core, disk, interface, filesystem, pool and jail, with when each was read; a scrape collects nothing and does not raise the level; a scraper's token in `web.metrics.token_file`. The top processes are not exported, nor the stored history; OpenMetrics' own format is not served
-- Notification delivery (email, Slack, webhook, PagerDuty) — v1.0 rules fire `alert` to log + WS event only; external notification integrations deferred to v1.1
-- AI rule suggestions Tier B (LLM-assisted) — architecture prepared, implementation deferred to v1.1; Tier A (local heuristics) is in scope
-- AI in dashboard (interactive rule builder) — v1.2+
+- Notification delivery (email, Slack, webhook, PagerDuty) — v1.0 rules fire `alert` to log + WS event only; external notification integrations deferred to v1.1. As implemented: every alert is logged, sent over the WebSocket and kept for `/api/alerts`, and sent to ntfy, Discord, Telegram, SMTP or Twilio through `curl(1)` from a worker thread (§3.2); Slack, a generic webhook and PagerDuty are not among them
+- AI rule suggestions Tier B (LLM-assisted) — architecture prepared, implementation deferred to v1.1; Tier A (local heuristics) is in scope. As implemented: `suggest-rules --ai` (§3.7.1), with `ENABLE_LLM` (on by default; off in the FreeBSD port and the Docker image)
+- AI in dashboard (interactive rule builder) — v1.2+. As implemented: Tier A's suggestions, each to edit, accept or reject, the accepted ones to copy or download (§3.7.2); nothing is written to the rules file, and the dashboard sends nothing to an LLM
 - Jails/VNET-aware metrics (deferred to v1.1 — FreeBSD-specific, separate topic). As implemented: each jail (jid, name, hostname, path, whether it has a network stack of its own) and what its processes use, CPU % and RSS (the `jails` group, the `jails.list` list); a jail's RACCT limits and its network traffic are not read
 - ZFS-specific metrics (`kstat.zfs.*` — rich separate topic, v1.2). As implemented: the ARC, the L2ARC and each pool's state (the `zfs` group, the `zfs.pools` list); a dataset's or a vdev's I/O is not read
 - Windows/macOS
