@@ -28,4 +28,29 @@ void clear_groups(Sample* s, uint32_t groups) {
     s->groups &= ~groups;
 }
 
+void copy_groups(Sample* dst, const Sample& src, uint32_t groups) {
+    if (dst == nullptr) return;
+    if ((groups & kGroupCpu)       != 0) dst->cpu        = src.cpu;
+    if ((groups & kGroupMem)       != 0) dst->mem        = src.mem;
+    if ((groups & kGroupSwap)      != 0) dst->swap       = src.swap;
+    if ((groups & kGroupLoad)      != 0) dst->load       = src.load;
+    if ((groups & kGroupDisk)      != 0) dst->disk       = src.disk;
+    if ((groups & kGroupNet)       != 0) dst->net        = src.net;
+    if ((groups & kGroupProc)      != 0) dst->proc       = src.proc;
+    if ((groups & kGroupEntropy)   != 0) dst->entropy    = src.entropy;
+    if ((groups & kGroupSelf)      != 0) dst->self_      = src.self_;
+    if ((groups & kGroupThermal)   != 0) dst->thermal    = src.thermal;
+    if ((groups & kGroupFileWatch) != 0) dst->file_watch = src.file_watch;
+    if ((groups & kGroupUptime)    != 0) dst->uptime_seconds = src.uptime_seconds;
+    if ((groups & kGroupTcp)       != 0) dst->tcp        = src.tcp;
+    if ((groups & kGroupUdp)       != 0) dst->udp        = src.udp;
+    if ((groups & kGroupIcmp)      != 0) dst->icmp       = src.icmp;
+    if ((groups & kGroupFs)        != 0) dst->fs         = src.fs;
+    if ((groups & kGroupClock)     != 0) dst->clock      = src.clock;
+    if ((groups & kGroupCgroup)    != 0) dst->cgroup     = src.cgroup;
+    if ((groups & kGroupZfs)       != 0) dst->zfs        = src.zfs;
+    if ((groups & kGroupJails)     != 0) dst->jails      = src.jails;
+    dst->groups |= groups & kGroupsAll;
+}
+
 } // namespace budyk

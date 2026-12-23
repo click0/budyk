@@ -302,6 +302,25 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     // group or others can.
     warn_if_writable_by_others("config", config_path);
     if (cfg.rules_path[0] != '\0') warn_if_writable_by_others("rules file", cfg.rules_path);
+
+    // The scraper's token: read once, here (a new one takes a restart).
+    // One that does not read is a /metrics nobody could scrape.
+    std::string metrics_token;
+    if (cfg.web_metrics_token_file[0] != '\0') {
+        std::string why;
+        if (budyk::load_metrics_token(cfg.web_metrics_token_file, &metrics_token, &why) != 0) {
+            std::fprintf(stderr, "budyk serve: web.metrics.token_file %s: %s\n",
+                         cfg.web_metrics_token_file, why.c_str());
+            return 1;
+        }
+        struct stat st{};
+        if (::stat(cfg.web_metrics_token_file, &st) == 0 && (st.st_mode & (S_IRWXG | S_IRWXO)) != 0) {
+            std::fprintf(stderr,
+                "budyk serve: WARNING: web.metrics.token_file '%s' is open to group or others "
+                "(mode %04o); whoever reads it reads /metrics\n",
+                cfg.web_metrics_token_file, static_cast<unsigned>(st.st_mode & 07777));
+        }
+    }
     // budyk speaks plain HTTP. With a password on and a non-loopback
     // listen address, the password and the session cookie cross the
     // network in the clear.
@@ -452,6 +471,9 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     std::string latest_detail;
     // The latest alerts, for /api/alerts; under hot_mtx too.
     std::deque<budyk::AlertEvent> recent_alerts;
+    // Each group's and list's newest reading, for /metrics; under
+    // hot_mtx too.
+    budyk::MetricsSnapshot metrics_snap;
 
     budyk::Scheduler sched(cfg.scheduler);
 
@@ -741,6 +763,17 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     deps.io_timeout_ms    = http.io_timeout_ms();
     http.set_min_send_rate(static_cast<size_t>(cfg.web_min_send_rate_kib) * 1024);
     deps.min_send_rate    = http.min_send_rate();
+    deps.metrics          = &metrics_snap;
+    deps.metrics_token    = metrics_token;
+    {
+        int custom_ms = 0;
+        for (const budyk::CustomLevel& lv : cfg.scheduler.custom_levels) {
+            if (lv.interval_ms > custom_ms) custom_ms = lv.interval_ms;
+        }
+        deps.metrics_max_age_ns = budyk::metrics_max_age_ns(
+            cfg.scheduler.l1_interval_sec, cfg.scheduler.l2_interval_sec,
+            cfg.scheduler.l3_interval_sec, custom_ms);
+    }
     {
         char name[256] = "";
         if (::gethostname(name, sizeof(name) - 1) == 0) deps.hostname = name;
@@ -1119,6 +1152,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             std::lock_guard<std::mutex> g(hot_mtx);
             hot.push(s);
             latest_detail.swap(detail);
+            metrics_snap.update(s, collect_ctx.detail.get());
         }
 
         engine.eval_tick(s, collect_ctx.detail.get());

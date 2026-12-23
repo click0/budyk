@@ -615,7 +615,7 @@ Milestones (each = a separate PR series, a separate `0.x` release):
 ## 7. Out of Scope (v1.0)
 
 - Cluster federation (multiple nodes → single dashboard)
-- Prometheus/OpenMetrics export
+- Prometheus/OpenMetrics export. As implemented: `GET /metrics`, the Prometheus text format (0.0.4) of every group's newest reading and of each core, disk, interface, filesystem, pool and jail, with when each was read; a scrape collects nothing and does not raise the level; a scraper's token in `web.metrics.token_file`. The top processes are not exported, nor the stored history; OpenMetrics' own format is not served
 - Notification delivery (email, Slack, webhook, PagerDuty) — v1.0 rules fire `alert` to log + WS event only; external notification integrations deferred to v1.1
 - AI rule suggestions Tier B (LLM-assisted) — architecture prepared, implementation deferred to v1.1; Tier A (local heuristics) is in scope
 - AI in dashboard (interactive rule builder) — v1.2+

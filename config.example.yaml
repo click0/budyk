@@ -323,6 +323,15 @@ web:
   # link under about 1 Mbit/s loses it at the default; set it lower
   # there, at the cost of a slow reader's longer hold. 1 to 1048576.
   # min_send_rate: 256
+  # The Prometheus export, GET /metrics (the README's "Prometheus"). A
+  # scraper sends the token in this file (Authorization: Bearer; in
+  # prometheus.yml, authorization.credentials_file): 16 bytes or more of
+  # printable ASCII on its first line (`openssl rand -hex 32`), read at
+  # start. Unset, /metrics is open where the API is (no password) and
+  # refused where it is not; set, it takes the token even without a
+  # password. Keep the file to budyk's user (mode 0600).
+  # metrics:
+  #   token_file: /usr/local/etc/budyk/metrics.token
   auth:
     enabled: false
     # IMPORTANT — wrap the hash in quotes. The PHC string contains

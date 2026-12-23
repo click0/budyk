@@ -6,6 +6,7 @@
 // hub, scheduler), so what is checked is what the daemon serves.
 #include "daemon/router.h"
 
+#include "core/clock.h"
 #include "core/metric_set.h"
 #include "core/sample.h"
 #include "storage/detail_store.h"
@@ -51,6 +52,9 @@ struct World {
     HttpHandler            handler;
     int                    io_timeout_ms = 5000;        // the server's bounds, for the WebSocket upgrade
     size_t                 min_send_rate = 256 * 1024;
+    MetricsSnapshot        metrics;
+    bool                   with_metrics = true;         // RouterDeps::metrics set
+    std::string            metrics_token;
 
     World() : sched(cfg.scheduler) {}
     explicit World(const SchedulerConfig& sc) : sched(sc) {}
@@ -75,6 +79,9 @@ struct World {
         d.recent_alerts = &alerts;
         d.io_timeout_ms = io_timeout_ms;
         d.min_send_rate = min_send_rate;
+        if (with_metrics) d.metrics = &metrics;
+        d.metrics_token = metrics_token;
+        d.metrics_max_age_ns = 600ULL * 1000000000ULL;
         handler = make_router(d);
     }
     ~World() {
@@ -871,6 +878,102 @@ int main() {
         ::close(sp[1]);
         // The handshake and 300 samples (some 1.6 KB each), not 2000.
         assert(got.load() > 300000 && got.load() < 1000000);
+    }
+
+    // N. /metrics: the Prometheus text of each group's newest reading.
+    //    Open where the API is; with a password on, a token
+    //    (web.metrics.token_file) or a session; with a token, the token
+    //    even where the API is open. A scrape is no client.
+    {
+        const std::string tok = "0123456789abcdef0123456789abcdef";
+        const auto bearer = [](const char* target, const std::string& t) {
+            HttpRequest r = get(target);
+            r.headers.push_back({"Authorization", "Bearer " + t});
+            return r;
+        };
+        {
+            World w;
+            w.with_metrics = false;
+            w.init();
+            assert(w.handler(get("/metrics")).status == 404);
+        }
+        {
+            World w;
+            w.init();
+            HttpResponse r = w.handler(get("/metrics"));
+            assert(r.status == 200);
+            assert(r.content_type == "text/plain; version=0.0.4; charset=utf-8");
+            assert(has(r.body, "budyk_build_info{version=\"9.9.9-test\"} 1"));
+            assert(!has(r.body, "budyk_cpu_usage_percent"));
+            Sample s{};
+            s.timestamp_nanos = now_realtime_ns();
+            s.level = Level::L3;
+            s.groups = kGroupCpu;
+            s.cpu.total_percent = 42.5;
+            {
+                std::lock_guard<std::mutex> g(w.hot_mtx);
+                w.metrics.update(s, nullptr);
+            }
+            r = w.handler(get("/metrics"));
+            assert(r.status == 200 && has(r.body, "\nbudyk_cpu_usage_percent 42.5\n"));
+            assert(has(r.body, "\nbudyk_collection_level 3\n"));
+            // Not a client: no poll noted, no wake.
+            assert(w.last_poll.load() == 0 && w.wakes == 0);
+            // Any token is let in where nothing asks for one.
+            assert(w.handler(bearer("/metrics", "whatever")).status == 200);
+            HttpRequest p = get("/metrics");
+            p.method = "POST";
+            assert(w.handler(p).status == 404);
+        }
+        {
+            // A password, no token: a scraper is refused, and told why;
+            // a logged-in browser is let in.
+            World w;
+            w.cfg.auth_enabled = true;
+            std::string hash;
+            assert(argon2_hash("hunter2", Argon2Params{}, &hash) == 0);
+            std::snprintf(w.cfg.password_hash, sizeof(w.cfg.password_hash), "%s", hash.c_str());
+            w.init();
+            HttpResponse r = w.handler(get("/metrics"));
+            assert(r.status == 401 && has(r.body, "web.metrics.token_file"));
+            assert(header(r, "WWW-Authenticate") == "Bearer realm=\"budyk\"");
+            assert(w.handler(bearer("/metrics", tok)).status == 401);
+            r = w.handler(post("/api/auth/login", "{\"password\":\"hunter2\"}"));
+            assert(r.status == 200);
+            const std::string set = header(r, "Set-Cookie");
+            const std::string cookie = set.substr(0, set.find(';'));
+            assert(w.handler(get("/metrics", cookie)).status == 200);
+        }
+        {
+            // A password and a token: the token, or a session.
+            World w;
+            w.cfg.auth_enabled = true;
+            std::string hash;
+            assert(argon2_hash("hunter2", Argon2Params{}, &hash) == 0);
+            std::snprintf(w.cfg.password_hash, sizeof(w.cfg.password_hash), "%s", hash.c_str());
+            w.metrics_token = tok;
+            w.init();
+            HttpResponse r = w.handler(get("/metrics"));
+            assert(r.status == 401 && has(r.body, "Authorization: Bearer"));
+            assert(w.handler(bearer("/metrics", tok + "x")).status == 401);
+            assert(w.handler(bearer("/metrics", "1123456789abcdef0123456789abcdef")).status == 401);
+            assert(w.handler(bearer("/metrics", tok)).status == 200);
+            // The token opens /metrics only.
+            assert(w.handler(bearer("/api/samples", tok)).status == 401);
+            r = w.handler(post("/api/auth/login", "{\"password\":\"hunter2\"}"));
+            const std::string set = header(r, "Set-Cookie");
+            assert(w.handler(get("/metrics", set.substr(0, set.find(';')))).status == 200);
+        }
+        {
+            // No password, a token: the token, though the API is open.
+            World w;
+            w.metrics_token = tok;
+            w.init();
+            assert(w.handler(get("/metrics")).status == 401);
+            assert(w.handler(bearer("/metrics", "wrong-token-wrong-token")).status == 401);
+            assert(w.handler(bearer("/metrics", tok)).status == 200);
+            assert(w.handler(get("/api/samples")).status == 200);
+        }
     }
 
     std::printf("test_router: PASS\n");

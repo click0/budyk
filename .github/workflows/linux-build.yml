@@ -413,6 +413,12 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/smoke/jails.sh build/src/budyk
 
+      - name: The Prometheus export (/metrics)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/smoke/metrics.sh build/src/budyk
+
       - name: The one-shot commands (suggest-rules, tui) on real data
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
@@ -505,7 +511,8 @@ jobs:
 
   # ThreadSanitizer: the collector tick, the HTTP thread and the Workers
   # share the hot buffer, the rings, the hub and the session store. Every
-  # unit test plus the serve smoke test; any report fails the job.
+  # unit test plus the smoke tests of serve, auth, the history and
+  # /metrics; any report fails the job.
   tsan:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -544,6 +551,7 @@ jobs:
           tests/smoke/serve.sh build/src/budyk
           tests/smoke/auth.sh build/src/budyk
           tests/smoke/detail.sh build/src/budyk
+          tests/smoke/metrics.sh build/src/budyk
 
   # libFuzzer with clang's ASan + UBSan (-DENABLE_FUZZING=ON): the unit
   # tests and the seeds first (clang's UBSan sees a float cast out of
@@ -815,6 +823,7 @@ jobs:
           tests/smoke/cgroup.sh build/src/budyk
           tests/smoke/zfs.sh build/src/budyk
           tests/smoke/jails.sh build/src/budyk
+          tests/smoke/metrics.sh build/src/budyk
           tests/smoke/cli.sh build/src/budyk
 
       - name: Coverage report (core/ and storage/ >= 85%)

@@ -165,6 +165,7 @@ jobs:
           tests/smoke/cgroup.sh build-static/src/budyk
           tests/smoke/zfs.sh build-static/src/budyk
           tests/smoke/jails.sh build-static/src/budyk
+          tests/smoke/metrics.sh build-static/src/budyk
           tests/smoke/cli.sh build-static/src/budyk
           echo "::endgroup::"
 
@@ -184,6 +185,7 @@ jobs:
             tests/smoke/detail.sh ./budyk-cross
             tests/smoke/zfs.sh ./budyk-cross
             tests/smoke/jails.sh ./budyk-cross
+            tests/smoke/metrics.sh ./budyk-cross
             echo "::endgroup::"
           fi
 

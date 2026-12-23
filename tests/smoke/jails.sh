@@ -38,7 +38,9 @@ PID=
 LOOP=
 MADE=
 cleanup() {
-    kill "$PID" 2> /dev/null || true
+    # The daemon's end first: its SIGTERM flush writes into $DIR, and an
+    # rm -rf beside it found the directory not empty (exit 1 after OK).
+    if [ -n "$PID" ]; then kill "$PID" 2> /dev/null || true; wait "$PID" 2> /dev/null || true; fi
     if [ -n "$MADE" ]; then
         $SUDO jail -r "$A" 2> /dev/null || true
         $SUDO jail -r "$B" 2> /dev/null || true

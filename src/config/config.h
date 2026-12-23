@@ -52,6 +52,10 @@ struct Config {
     /// connection at a time). The 7-day history (1000 points, about a
     /// megabyte) needs a link of about 1 Mbit/s at the default.
     int   web_min_send_rate_kib  = 256;
+    /// web.metrics.token_file: a file holding the token a scraper of
+    /// `/metrics` sends (Authorization: Bearer). Empty: /metrics is open
+    /// where the API is (no password), refused with a password on.
+    char  web_metrics_token_file[512] = "";
 
     int   tier1_max_mb           = 250;
     int   tier2_max_mb           = 150;

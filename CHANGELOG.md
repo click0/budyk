@@ -28,6 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a jail's CPU is the change in its processes' CPU time since the last
   read. `tests/smoke/jails.sh` checks it against `jls(8)` and `ps(1)`:
   two jails, one VNET, a busy loop's CPU, a rule's alert, one removed.
+- **The Prometheus export: `GET /metrics`.** budyk's readings reached
+  Prometheus only through a script around `/api/samples`. `/metrics`
+  serves them in Prometheus's text format: every group's totals
+  (`budyk_cpu_usage_percent`, `budyk_memory_available_bytes`, ...) and
+  each core, disk, interface, filesystem, ZFS pool and jail as a
+  labelled series (`budyk_filesystem_used_percent{mountpoint="/",...}`);
+  not the top processes, whose pids come and go. A scrape collects
+  nothing and does not raise the level: an idle budyk is served its L1
+  readings, and `budyk_last_read_timestamp_seconds{group=...}` says when
+  each group and list was read. One not read for twice the slowest
+  level's interval is left out, so its series end rather than repeat an
+  old reading. With a password on, Prometheus sends the token in
+  `web.metrics.token_file` (`authorization.credentials_file`); with
+  none, `/metrics` is open where the API is. `tests/smoke/metrics.sh`
+  holds the text to the format and to the API, and checks that scrapes
+  leave an idle budyk at L1, and the token.
 
 ### Changed
 

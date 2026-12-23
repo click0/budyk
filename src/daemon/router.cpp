@@ -414,6 +414,40 @@ HttpHandler make_router(const RouterDeps& d) {
             return r;
         }
 
+        // The Prometheus export. A scraper sends the token of
+        // web.metrics.token_file; without one, /metrics is open where the
+        // API is (no password) and refused where it is not, a logged-in
+        // browser's session let in either way. A scrape is no client: it
+        // is served what budyk read last and makes it read nothing.
+        if (req.method == "GET" && req.path == "/metrics" && d.metrics != nullptr) {
+            const bool by_token = budyk::bearer_matches(req.header("Authorization"), d.metrics_token);
+            const bool by_session = d.metrics_token.empty() ? authed(req)
+                                                            : cfg.auth_enabled && authed(req);
+            if (!by_token && !by_session) {
+                budyk::HttpResponse r{401, "text/plain",
+                    d.metrics_token.empty()
+                        ? "budyk: /metrics wants a token with a password on: set web.metrics.token_file\n"
+                        : "budyk: /metrics wants the token of web.metrics.token_file "
+                          "(Authorization: Bearer)\n"};
+                r.extra_headers.push_back({"WWW-Authenticate", "Bearer realm=\"budyk\""});
+                return r;
+            }
+            budyk::MetricsSnapshot snap;
+            {
+                std::lock_guard<std::mutex> g(hot_mtx);
+                snap = *d.metrics;
+            }
+            budyk::MetricsInfo info;
+            info.version    = d.version;
+            info.max_age_ns = d.metrics_max_age_ns;
+            info.now_ns     = now_realtime_ns();
+            budyk::HttpResponse r;
+            r.status       = 200;
+            r.content_type = budyk::prometheus_content_type();
+            r.body         = budyk::prometheus_text(snap, info);
+            return r;
+        }
+
         if (login) {
             if (!cfg.auth_enabled || cfg.password_hash[0] == '\0') {
                 return budyk::HttpResponse{
