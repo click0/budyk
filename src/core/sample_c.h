@@ -157,6 +157,16 @@ typedef struct {
     uint8_t  present;                   /**< 0 = ZFS not loaded */
 } budyk_zfs_c;
 
+/** FreeBSD's jails and what their processes use (budyk::JailsStats). */
+typedef struct {
+    double   cpu_percent;               /**< the jails' processes, % of the host's CPUs */
+    uint64_t rss_bytes;                 /**< their resident memory, summed */
+    uint32_t count;                     /**< jails, a dying one left out */
+    uint32_t vnet;                      /**< of them, those with a network stack of their own */
+    uint32_t processes;                 /**< processes in a jail */
+    uint8_t  present;                   /**< 0 = no jails here (Linux) */
+} budyk_jails_c;
+
 typedef struct {
     uint64_t rss_bytes;
     uint64_t peak_rss_bytes;
@@ -190,6 +200,7 @@ typedef struct {
     budyk_clock_c   clock;
     budyk_cgroup_c  cgroup;
     budyk_zfs_c     zfs;
+    budyk_jails_c   jails;
     double          uptime_seconds;
 } budyk_sample_c;
 
@@ -317,6 +328,18 @@ typedef struct {
     char     state[16];
 } budyk_pool_c;
 
+/** A jail and what its processes use. */
+typedef struct {
+    char     name[256];
+    char     hostname[256];
+    char     path[256];                 /**< cut to 255 bytes */
+    double   cpu_percent;               /**< % of the host's CPUs */
+    uint64_t rss_bytes;
+    uint32_t jid;
+    uint32_t processes;
+    uint8_t  vnet;                      /**< a network stack of its own */
+} budyk_jail_c;
+
 /** An entity's cumulative counters at the previous tick, by name. */
 typedef struct {
     char     name[32];
@@ -341,7 +364,7 @@ typedef struct {
     uint32_t         baseline;
     /** How many of each list this tick has; the 32-bit fields go
      * together, so the struct is not padded between them. */
-    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools;
+    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools, njails;
     /** For the rates: entries in disk_prev / iface_prev, in each
      * proc_track, and in the candidates. */
     uint32_t         ndisk_prev, niface_prev;
@@ -357,6 +380,8 @@ typedef struct {
     budyk_process_c  procs[2 * BUDYK_TOP_EACH];
     /** The ZFS pools, by name. */
     budyk_pool_c     pools[BUDYK_MAX_ENTITIES];
+    /** The jails, by jid. */
+    budyk_jail_c     jails[BUDYK_MAX_ENTITIES];
 
     /** Across ticks, for the rates. */
     uint64_t            core_prev[BUDYK_MAX_CORES][7];   /**< 6 parts, total */
@@ -618,6 +643,58 @@ void budyk_zfs_arc_totals(budyk_zfs_ctx_c* ctx, const budyk_arcstats_c* a,
 void budyk_zfs_add_pool(budyk_zfs_c* z, budyk_detail_c* d, const char* name, const char* state);
 void budyk_zfs_sort_pools(budyk_detail_c* d);
 void budyk_zfs_sysctl_unescape(const char* in, char* out, size_t cap);
+
+/** A jailed process at a read: its CPU time, for the next read's rate. */
+typedef struct {
+    int32_t  pid;
+    uint32_t jid;
+    uint64_t start;                     /**< µs since boot: a reused pid is another process */
+    uint64_t cpu;                       /**< µs */
+} budyk_jail_proc_c;
+
+/** The jails collector's reads of the jailed processes, for the CPU %.
+ * Zero it once, pass the same one every time, and release it with
+ * budyk_jails_ctx_free(): the reads are allocated as jailed processes
+ * come (none on a host without jails), up to BUDYK_MAX_TRACKED_PROCS. */
+typedef struct {
+    /** The previous read (procs[cur], by pid) and the one being made,
+     * `cap` entries each. */
+    budyk_jail_proc_c* procs[2];
+    uint32_t nprocs[2];
+    uint32_t cap;
+    uint64_t prev_ns, now_ns;           /**< the reads' sample times */
+    uint64_t prev_up_us, now_up_us;     /**< and their time since boot */
+    uint64_t cpu_us;                    /**< this read's CPU time of the jails, so far */
+    int      cur;
+    int      has_prev;
+    /** This read is a baseline, not a reading: the first one. */
+    int      baseline;
+} budyk_jails_ctx_c;
+
+/** The jails into s->jails, and each jail into d when d is not NULL (by
+ * jid, at most BUDYK_MAX_ENTITIES; s->jails.count counts them all).
+ * Reads s->timestamp_nanos for the CPU %. Linux has none: present = 0.
+ * src/collector/linux/jails.c, src/collector/freebsd/jails.c. */
+int budyk_collect_jails_linux  (budyk_jails_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d);
+int budyk_collect_jails_freebsd(budyk_jails_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d);
+/** The sums (src/collector/jails_common.c), driven by the platform's
+ * collector, exported for the tests: begin (the sample's time and the
+ * time since boot), each jail, each process in a jail, end (the host's
+ * CPUs). A process's CPU % is the change in its CPU time since the
+ * previous read (same pid and start), or all of it for one started
+ * since; a process that ended between the reads is not counted. The
+ * jails' CPU % is of the host's CPUs, as cpu.total_percent, at most
+ * 100; the first read is a baseline (0). A process of a jail not in d's
+ * list (past BUDYK_MAX_ENTITIES) counts in the totals only. */
+void budyk_jails_begin(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail_c* d,
+                       uint64_t now_ns, uint64_t up_us);
+void budyk_jails_add_jail(budyk_jails_c* j, budyk_detail_c* d, uint32_t jid, const char* name,
+                          const char* hostname, const char* path, int vnet);
+void budyk_jails_add_proc(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail_c* d, uint32_t jid,
+                          int32_t pid, uint64_t start_us, uint64_t cpu_us, uint64_t rss_bytes);
+void budyk_jails_end(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail_c* d, uint32_t ncpu);
+/** Releases ctx's reads; it is then as zeroed, ready for a first read. */
+void budyk_jails_ctx_free(budyk_jails_ctx_c* ctx);
 
 /// FreeBSD collectors. Same shape as Linux ones; built only when
 /// BUDYK_PLATFORM=freebsd. Returns 0 on success, negative errno on failure.

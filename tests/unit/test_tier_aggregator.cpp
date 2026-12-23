@@ -387,6 +387,38 @@ int main() {
         assert((out.groups & kGroupZfs) == 0 && out.zfs.arc_hit_percent == 0.0 && !out.zfs.present);
     }
 
+    // 12. Jails: the processes' CPU % and RSS a mean, the processes the
+    //     most at once, the count and the VNET ones the last, present if
+    //     any had it. A sample without the group is not counted in its
+    //     means.
+    {
+        TierAggregator agg(Level::L1);
+        for (int i = 0; i < 4; ++i) {
+            Sample x = mk(9100 + static_cast<uint64_t>(i), Level::L2, 10.0, 1.0, 8ULL << 30, 50.0);
+            x.jails.cpu_percent = 10.0 * i;                                      // → 15
+            x.jails.rss_bytes   = 1000 * static_cast<uint64_t>(i + 1);            // → 2500
+            x.jails.processes   = i == 1 ? 50 : 10;                               // → 50
+            x.jails.count       = i < 3 ? 3 : 2;                                  // → 2
+            x.jails.vnet        = i < 3 ? 1 : 0;                                  // → 0
+            x.jails.present     = i == 2;
+            agg.add(x);
+        }
+        Sample gone = mk(9104, Level::L2, 10.0, 1.0, 8ULL << 30, 50.0);
+        clear_groups(&gone, kGroupJails);
+        agg.add(gone);
+        Sample out{};
+        assert(agg.fold(&out));
+        assert((out.groups & kGroupJails) != 0 && out.jails.present);
+        assert(near(out.jails.cpu_percent, 15.0) && out.jails.rss_bytes == 2500);
+        assert(out.jails.processes == 50 && out.jails.count == 2 && out.jails.vnet == 0);
+
+        Sample none = mk(9200, Level::L2, 10.0, 1.0, 8ULL << 30, 50.0);
+        clear_groups(&none, kGroupJails);
+        agg.add(none);
+        assert(agg.fold(&out));
+        assert((out.groups & kGroupJails) == 0 && out.jails.processes == 0 && !out.jails.present);
+    }
+
     std::printf("test_tier_aggregator: PASS\n");
     return 0;
 }

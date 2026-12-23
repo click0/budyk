@@ -643,6 +643,51 @@ int main() {
         }
     }
 
+    // 19. Jails: jail_get(2)'s walk, each listed by jid with a name and
+    //     a path, as many as counted; the first read a baseline, the
+    //     second a CPU % of the host's CPUs; the jailed processes no more
+    //     than all of them. A budyk not root on a system that hides other
+    //     users' processes is refused (the sums would be of what it may
+    //     see). The jails against jls(8) are tests/smoke/jails.sh's.
+    {
+        auto ctx = std::make_unique<budyk_jails_ctx_c>();
+        std::memset(ctx.get(), 0, sizeof(*ctx));
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        budyk_sample_c s;
+        std::memset(&s, 0, sizeof(s));
+        s.timestamp_nanos = now_ns();
+        const int rc = budyk_collect_jails_freebsd(ctx.get(), &s, d.get());
+        if (rc == -EACCES) {
+            assert(geteuid() != 0);
+            std::printf("jails: other users' processes hidden from this user\n");
+        } else {
+            assert(rc == 0 && s.jails.present == 1 && ctx->baseline == 1);
+            s.timestamp_nanos += 1000000000ULL;
+            assert(budyk_collect_jails_freebsd(ctx.get(), &s, d.get()) == 0);
+            assert(ctx->baseline == 0 && s.jails.present == 1);
+            assert(s.jails.cpu_percent >= 0.0 && s.jails.cpu_percent <= 100.0);
+            assert(s.jails.vnet <= s.jails.count);
+            assert(d->njails == (s.jails.count < BUDYK_MAX_ENTITIES ? s.jails.count
+                                                                    : BUDYK_MAX_ENTITIES));
+            uint32_t procs = 0;
+            for (uint32_t i = 0; i < d->njails; ++i) {
+                const budyk_jail_c& x = d->jails[i];
+                assert(x.jid > 0 && x.name[0] != '\0' && x.path[0] == '/');
+                assert(x.cpu_percent >= 0.0 && x.cpu_percent <= 100.0);
+                if (i > 0) assert(d->jails[i - 1].jid < x.jid);
+                procs += x.processes;
+            }
+            assert(procs <= s.jails.processes);
+            budyk_sample_c all;
+            std::memset(&all, 0, sizeof(all));
+            assert(budyk_collect_proc_freebsd_ex(&all, nullptr) == 0);
+            assert(s.jails.processes <= all.proc.total + 64);   // a few forked between the reads
+            std::printf("jails: %u (%u VNET), %u processes, CPU %.1f%%\n", s.jails.count,
+                        s.jails.vnet, s.jails.processes, s.jails.cpu_percent);
+        }
+        budyk_jails_ctx_free(ctx.get());
+    }
+
     std::printf("test_freebsd_collector: PASS\n");
     return 0;
 }

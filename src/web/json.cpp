@@ -261,6 +261,16 @@ std::string sample_to_json(const Sample& s) {
     out.append(s.zfs.present ? "true" : "false");
     out.append("},");
 
+    out.append("\"jails\":{");
+    append_kv_uint  (&out, "count",       s.jails.count);       out.push_back(',');
+    append_kv_uint  (&out, "vnet",        s.jails.vnet);        out.push_back(',');
+    append_kv_uint  (&out, "processes",   s.jails.processes);   out.push_back(',');
+    append_kv_double(&out, "cpu_percent", s.jails.cpu_percent); out.push_back(',');
+    append_kv_uint  (&out, "rss_bytes",   s.jails.rss_bytes);
+    out.append(",\"present\":");
+    out.append(s.jails.present ? "true" : "false");
+    out.append("},");
+
     append_kv_double(&out, "uptime_seconds", s.uptime_seconds);
     out.push_back('}');
     return out;
@@ -352,13 +362,28 @@ void append_detail_lists(std::string* out_p, const DetailLists& l) {
         append_kv_str(&out, "state", x.state);
         out.push_back('}');
     }
+    out.append("],\"jails\":[");
+    for (size_t i = 0; i < l.njails; ++i) {
+        const budyk_jail_c& x = l.jails[i];
+        if (i > 0) out.push_back(',');
+        out.push_back('{');
+        append_kv_uint  (&out, "jid",         x.jid);         out.push_back(',');
+        append_kv_str   (&out, "name",        x.name);        out.push_back(',');
+        append_kv_str   (&out, "hostname",    x.hostname);    out.push_back(',');
+        append_kv_str   (&out, "path",        x.path);        out.push_back(',');
+        out.append(x.vnet != 0 ? "\"vnet\":true," : "\"vnet\":false,");
+        append_kv_uint  (&out, "processes",   x.processes);   out.push_back(',');
+        append_kv_double(&out, "cpu_percent", x.cpu_percent); out.push_back(',');
+        append_kv_uint  (&out, "rss_bytes",   x.rss_bytes);
+        out.push_back('}');
+    }
     out.push_back(']');
 }
 
 std::string detail_to_json(const budyk_detail_c& d) {
     std::string out;
     out.reserve(256 + d.ncores * 160 + (d.ndisks + d.nifaces) * 200 + d.nmounts * 320 +
-                d.nprocs * 160 + d.npools * 80);
+                d.nprocs * 160 + d.npools * 80 + d.njails * 400);
     out.push_back('{');
     append_names(&out, "collected", d.collected, metric_detail_name, kDetailAll);
     if (d.baseline != 0) append_names(&out, "baseline", d.baseline, metric_detail_name, kDetailAll);
@@ -369,6 +394,7 @@ std::string detail_to_json(const budyk_detail_c& d) {
     l.mounts = d.mounts; l.nmounts = d.nmounts;
     l.procs  = d.procs;  l.nprocs  = d.nprocs;
     l.pools  = d.pools;  l.npools  = d.npools;
+    l.jails  = d.jails;  l.njails  = d.njails;
     append_detail_lists(&out, l);
     out.push_back('}');
     return out;

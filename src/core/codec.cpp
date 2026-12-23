@@ -21,7 +21,8 @@ constexpr uint32_t kVersionV8    = 8;
 constexpr uint32_t kVersionV9    = 9;
 constexpr uint32_t kVersionV10   = 10;
 constexpr uint32_t kVersionV11   = 11;
-constexpr uint32_t kVersionWrite = kVersionV11;
+constexpr uint32_t kVersionV12   = 12;
+constexpr uint32_t kVersionWrite = kVersionV12;
 
 // v1 layout (unchanged — still decoded for records written before the bump).
 constexpr size_t kEncodedSizeV1 =
@@ -104,10 +105,18 @@ constexpr size_t kEncodedSizeV11 =
     + 4 + 4                     // pools, pools_unhealthy
     + 1 + 7;                    // present, pad
 
+// v12 appends the jails: how many, with VNET, their processes, present;
+// the processes' CPU % and RSS (32 bytes).
+constexpr size_t kEncodedSizeV12 =
+      kEncodedSizeV11
+    + 3 * 4                     // count, vnet, processes
+    + 1 + 3                     // present, pad
+    + 8 + 8;                    // cpu %, rss bytes
+
 constexpr size_t kMinSize[] = {
     0, kEncodedSizeV1, kEncodedSizeV2, kEncodedSizeV3, kEncodedSizeV4,
     kEncodedSizeV5, kEncodedSizeV6, kEncodedSizeV7, kEncodedSizeV8, kEncodedSizeV9,
-    kEncodedSizeV10, kEncodedSizeV11,
+    kEncodedSizeV10, kEncodedSizeV11, kEncodedSizeV12,
 };
 
 inline void put_u8 (uint8_t*& p, uint8_t  v)         { *p++ = v; }
@@ -124,11 +133,11 @@ inline void     skip   (const uint8_t*& p, size_t n) { p += n; }
 
 } // namespace
 
-size_t sample_max_encoded_size() { return kEncodedSizeV11; }
+size_t sample_max_encoded_size() { return kEncodedSizeV12; }
 
 int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     if (s == nullptr || buf == nullptr || out_len == nullptr) return -1;
-    if (cap < kEncodedSizeV11) return -2;
+    if (cap < kEncodedSizeV12) return -2;
 
     auto* p = static_cast<uint8_t*>(buf);
     std::memcpy(p, kMagic, 8); p += 8;
@@ -278,7 +287,15 @@ int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     put_u8 (p, s->zfs.present ? 1 : 0);
     put_pad(p, 7);
 
-    *out_len = kEncodedSizeV11;
+    put_u32(p, s->jails.count);
+    put_u32(p, s->jails.vnet);
+    put_u32(p, s->jails.processes);
+    put_u8 (p, s->jails.present ? 1 : 0);
+    put_pad(p, 3);
+    put_f64(p, s->jails.cpu_percent);
+    put_u64(p, s->jails.rss_bytes);
+
+    *out_len = kEncodedSizeV12;
     return 0;
 }
 
@@ -291,7 +308,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     p += 8;
 
     uint32_t version = get_u32(p);
-    if (version < kVersionV1 || version > kVersionV11) return -4;
+    if (version < kVersionV1 || version > kVersionV12) return -4;
     if (len < kMinSize[version])                       return -2;
     (void)get_u32(p);
 
@@ -393,6 +410,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->icmp   = IcmpStats{};
     out->cgroup = CgroupStats{};
     out->zfs    = ZfsStats{};
+    out->jails  = JailsStats{};
     if (version < kVersionV8) {
         // Before v8 every group a record held was always collected, and
         // what it holds is its version's: v1 cpu, mem, swap, load and
@@ -494,6 +512,15 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->zfs.pools_unhealthy    = get_u32(p);
     out->zfs.present            = (get_u8(p) != 0);
     skip(p, 7);
+
+    if (version < kVersionV12) return 0;   // no jails before v12
+    out->jails.count       = get_u32(p);
+    out->jails.vnet        = get_u32(p);
+    out->jails.processes   = get_u32(p);
+    out->jails.present     = (get_u8(p) != 0);
+    skip(p, 3);
+    out->jails.cpu_percent = get_f64(p);
+    out->jails.rss_bytes   = get_u64(p);
     return 0;
 }
 

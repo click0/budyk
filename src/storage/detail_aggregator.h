@@ -14,16 +14,19 @@ namespace budyk {
 /// Folds a window of finer ticks' lists (L3, a custom level, or L2) into
 /// one L2- or L1-level tick for a detail ring, as TierAggregator does the
 /// totals (DetailStore drives it). Per entity (a core by its id, a disk,
-/// interface, filesystem or ZFS pool by its name, a process by its pid
-/// and name), of the ticks it is in:
+/// interface, filesystem, ZFS pool or jail by its name, a process by its
+/// pid and name), of the ticks it is in:
 ///
 ///   mean   a core's percentages, a disk's and an interface's rates and
-///          busy %: what the window looked like on average
+///          busy %, a jail's CPU % and RSS: what the window looked like
+///          on average
 ///   max    a filesystem's used bytes, used %, inodes used and inodes %
-///          (the fullest it was), a process's RSS and threads
+///          (the fullest it was), a process's RSS and threads, a jail's
+///          processes
 ///   min    a filesystem's available bytes
 ///   last   a filesystem's size, inodes, type and device, an interface's
-///          up flag, a process's state
+///          up flag, a process's state, a jail's jid, hostname, path and
+///          VNET flag
 ///   worst  a pool's state: one not ONLINE at any tick of the window is
 ///          so in the fold, DEGRADED giving way to any other (FAULTED,
 ///          UNAVAIL, ...), the last of those as bad
@@ -32,8 +35,8 @@ namespace budyk {
 /// list, one it was not in counting 0 (it was below the top). The tick
 /// keeps the top BUDYK_TOP_EACH by that mean and by RSS, as the live list
 /// does, CPU first; a window follows at most kMaxProcesses of them. The
-/// lists keep the order their entities came in, cores by id and pools by
-/// name, as the live lists have them. The result
+/// lists keep the order their entities came in, cores and jails by id
+/// and pools by name, as the live lists have them. The result
 /// has the window's last timestamp, `out_level` and folded = true.
 ///
 /// Single-threaded; fold() returns the window and starts a new one.
@@ -61,6 +64,7 @@ private:
     struct MountAcc { budyk_mount_c m{}; };
     struct ProcAcc  { budyk_process_c last{};  double cpu_sum = 0; uint64_t rss_max = 0; uint32_t threads_max = 0; };
     struct PoolAcc  { budyk_pool_c p{}; int rank = 0; };
+    struct JailAcc  { budyk_jail_c last{};     double sum[2] = {0, 0}; uint32_t procs_max = 0; uint32_t n = 0; };
 
     Level    out_level_;
     size_t   n_        = 0;
@@ -74,8 +78,10 @@ private:
     std::vector<MountAcc> mounts_;
     std::vector<ProcAcc>  procs_;
     std::vector<PoolAcc>  pools_;
+    std::vector<JailAcc>  jails_;
     std::unordered_map<uint32_t, size_t>    core_at_;
-    std::unordered_map<std::string, size_t> disk_at_, iface_at_, mount_at_, proc_at_, pool_at_;
+    std::unordered_map<std::string, size_t> disk_at_, iface_at_, mount_at_, proc_at_, pool_at_,
+                                            jail_at_;
 };
 
 } // namespace budyk

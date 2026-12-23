@@ -86,6 +86,7 @@ void one_record(const uint8_t* p, size_t n) {
         back.mounts.insert(back.mounts.end(), part.mounts.begin(), part.mounts.end());
         back.procs.insert(back.procs.end(), part.procs.begin(), part.procs.end());
         back.pools.insert(back.pools.end(), part.pools.begin(), part.pools.end());
+        back.jails.insert(back.jails.end(), part.jails.begin(), part.jails.end());
     }
     assert(back.rows() == t.rows());
     for (size_t i = 0; i < t.disks.size(); ++i) {
@@ -99,6 +100,14 @@ void one_record(const uint8_t* p, size_t n) {
     for (size_t i = 0; i < t.pools.size(); ++i) {
         assert(std::strcmp(back.pools[i].name, t.pools[i].name) == 0);
         assert(std::strcmp(back.pools[i].state, t.pools[i].state) == 0);
+    }
+    for (size_t i = 0; i < t.jails.size(); ++i) {
+        assert(back.jails[i].jid == t.jails[i].jid && back.jails[i].vnet == t.jails[i].vnet);
+        assert(std::strcmp(back.jails[i].name, t.jails[i].name) == 0);
+        assert(std::strcmp(back.jails[i].hostname, t.jails[i].hostname) == 0);
+        assert(std::strcmp(back.jails[i].path, t.jails[i].path) == 0);
+        assert(back.jails[i].processes == t.jails[i].processes);
+        assert(back.jails[i].rss_bytes == t.jails[i].rss_bytes);
     }
 }
 

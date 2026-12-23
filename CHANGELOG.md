@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The `jails` group: FreeBSD's jails and what they use.** A jail host
+  saw its processes and CPU only as the host's totals: a jail that took
+  every core or the memory was not told from the others. The new group
+  has `count` (a dying jail left out), `vnet` (those with a network
+  stack of their own), `processes` in a jail, their `cpu_percent` (of
+  the host's CPUs, as `cpu.total_percent`) and `rss_bytes`, and
+  `present`, false on Linux. The new list `jails.list` has each jail by
+  name: `jid`, `hostname`, `path`, `vnet`, `processes`, `cpu_percent`,
+  `rss_bytes`, so a rule can watch one:
+  `jails.list.www.cpu_percent > 80`. It is in the `standard` set (the
+  list in `full`), the rules, the API, the history (the CPU and memory
+  averaged over a fold, the processes the most at once), the TUI and the
+  dashboard: a row and a jails table where there are jails, and a jails
+  CPU chart. Each jail is kept in the per-entity history too
+  (`/api/detail?kind=jails`), and the dashboard charts one there. The
+  jails come from `jail_get(2)`, their processes from `kern.proc.proc`;
+  a jail's CPU is the change in its processes' CPU time since the last
+  read. `tests/smoke/jails.sh` checks it against `jls(8)` and `ps(1)`:
+  two jails, one VNET, a busy loop's CPU, a rule's alert, one removed.
+
+### Changed
+
+- **Records grow to 734 bytes (codec v12)** for the jails group. A ring
+  of 0.8.18 (702-byte records) or older is converted when the daemon
+  starts, as on the earlier upgrades (`tests/smoke/upgrade.sh` against
+  0.8.18). A 0.8.18 daemon does not open the converted rings.
+
 ## [0.8.18] — 2026-12-23
 
 ZFS: the new `zfs` group reads the ARC, the L2ARC and each pool's

@@ -57,11 +57,11 @@ int main() {
         assert(one_shot == chained);
     }
 
-    // 4. record_size_for_sample — header (14) + sample max (688 for v11).
+    // 4. record_size_for_sample — header (14) + sample max (720 for v12).
     {
         const size_t sz = record_size_for_sample();
         assert(sz == kRecordHeaderSize + sample_max_encoded_size());
-        assert(sz == 14 + 688);
+        assert(sz == 14 + 720);
     }
 
     // 5. Round-trip — full sample encode → decode preserves every field.

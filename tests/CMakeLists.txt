@@ -63,6 +63,7 @@ if(BUDYK_PLATFORM STREQUAL "freebsd")
     budyk_add_test(test_freebsd_collector LIBS budyk_collector)
 endif()
 budyk_add_test(test_zfs_common        LIBS budyk_collector)
+budyk_add_test(test_jails_common      LIBS budyk_collector)
 
 # rules
 if(LUA_FOUND)

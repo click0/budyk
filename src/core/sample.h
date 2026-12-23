@@ -150,6 +150,18 @@ struct ZfsStats {
     bool     present;
 };
 
+/// FreeBSD's jails (jail_get(2)) and what the processes in them use
+/// (kern.proc.proc, by each process's jail). Linux has none: present is
+/// false and the rest 0.
+struct JailsStats {
+    uint32_t count;               ///< jails, a dying one left out
+    uint32_t vnet;                ///< of them, those with a network stack of their own
+    uint32_t processes;           ///< processes in a jail
+    double   cpu_percent;         ///< theirs, of the host's CPUs (as cpu.total_percent), since the last tick
+    uint64_t rss_bytes;           ///< their resident memory, summed (a shared page counted in each)
+    bool     present;
+};
+
 /// Which metric groups a sample carries (Sample::groups). Every group is
 /// collected today; a record from before codec v8 has the v7 groups.
 enum MetricGroup : uint32_t {
@@ -172,9 +184,10 @@ enum MetricGroup : uint32_t {
     kGroupIcmp      = 1u << 16,
     kGroupCgroup    = 1u << 17,
     kGroupZfs       = 1u << 18,
+    kGroupJails     = 1u << 19,
 };
 constexpr uint32_t kGroupsV7  = (1u << 12) - 1;    ///< cpu .. uptime
-constexpr uint32_t kGroupsAll = (1u << 19) - 1;
+constexpr uint32_t kGroupsAll = (1u << 20) - 1;
 
 /// Entropy pool state — L3 / active tier (spec §3.3.3).
 /// On platforms without an entropy_avail surface (currently FreeBSD),
@@ -240,6 +253,7 @@ struct Sample {
     ClockStats clock;
     CgroupStats cgroup;
     ZfsStats   zfs;
+    JailsStats jails;
     uint32_t   groups;        ///< MetricGroup bits
     /// Groups this tick read for the first time in a row: a rate's
     /// baseline, so not in `groups` yet. This tick's only: not stored.

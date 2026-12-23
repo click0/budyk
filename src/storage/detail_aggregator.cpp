@@ -44,8 +44,9 @@ void DetailAggregator::reset() {
     first_ts_ = last_ts_ = 0;
     proc_ticks_ = 0;
     cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear(); pools_.clear();
+    jails_.clear();
     core_at_.clear(); disk_at_.clear(); iface_at_.clear(); mount_at_.clear(); proc_at_.clear();
-    pool_at_.clear();
+    pool_at_.clear(); jail_at_.clear();
 }
 
 void DetailAggregator::add(const DetailTick& t) {
@@ -144,6 +145,19 @@ void DetailAggregator::add(const DetailTick& t) {
         PoolAcc& a = pools_[it->second];
         if (rank >= a.rank) a = PoolAcc{p, rank};
     }
+    for (const auto& j : t.jails) {
+        auto it = jail_at_.find(j.name);
+        if (it == jail_at_.end()) {
+            it = jail_at_.emplace(j.name, jails_.size()).first;
+            jails_.emplace_back();
+        }
+        JailAcc& a = jails_[it->second];
+        a.last = j;
+        a.sum[0] += j.cpu_percent;
+        a.sum[1] += static_cast<double>(j.rss_bytes);
+        a.procs_max = std::max(a.procs_max, j.processes);
+        ++a.n;
+    }
 }
 
 bool DetailAggregator::fold(DetailTick* out) {
@@ -191,6 +205,16 @@ bool DetailAggregator::fold(DetailTick* out) {
     std::sort(out->pools.begin(), out->pools.end(), [](const budyk_pool_c& x, const budyk_pool_c& y) {
         return std::strcmp(x.name, y.name) < 0;
     });
+    for (const auto& a : jails_) {
+        budyk_jail_c j = a.last;
+        const double n = a.n;
+        j.cpu_percent = a.sum[0] / n;
+        j.rss_bytes   = whole(a.sum[1] / n);
+        j.processes   = a.procs_max;
+        out->jails.push_back(j);
+    }
+    std::sort(out->jails.begin(), out->jails.end(),
+              [](const budyk_jail_c& x, const budyk_jail_c& y) { return x.jid < y.jid; });
 
     // The top by the window's mean CPU and by RSS, as the live list.
     std::vector<budyk_process_c> all;

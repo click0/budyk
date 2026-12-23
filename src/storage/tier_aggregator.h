@@ -18,14 +18,16 @@ namespace budyk {
 ///             net.*_bytes_per_sec, tcp / udp / icmp.*_per_sec,
 ///             cgroup.memory_used, memory_available(+_percent),
 ///             cpu_percent, cpu_throttled_percent, zfs.arc_size,
-///             arc_target, l2_size and the ARC's and L2ARC's rates —
+///             arc_target, l2_size and the ARC's and L2ARC's rates,
+///             jails.cpu_percent, jails.rss_bytes —
 ///             what the window looked like on average; byte counts are
 ///             rounded; zfs.arc_hit_percent is of the mean rates (100
 ///             with no lookup)
 ///   max       proc.* (every state, threads), tcp.established,
 ///             tcp.time_wait, thermal.max_celsius, self_.rss_bytes,
 ///             fs.max_used_percent, fs.max_inodes_used_percent,
-///             clock.max_error_ms, zfs.pools_unhealthy — a spike
+///             clock.max_error_ms, zfs.pools_unhealthy,
+///             jails.processes — a spike
 ///             inside the window stays
 ///             visible; clock.offset_ms keeps the largest |offset|
 ///   min       entropy.available_bits — so does a drained pool
@@ -40,7 +42,7 @@ namespace budyk {
 ///             cumulative self_ fields (peak_rss_bytes, cpu_*_seconds)
 ///             the cgroup's limits (memory_limit, cpu_limit and
 ///             their limited flags), the ARC's limits (zfs.arc_min,
-///             arc_max) and zfs.pools
+///             arc_max), zfs.pools, jails.count and jails.vnet
 /// Each group comes from the samples that have it (Sample::groups): its
 /// means divide by their number, its last fields are the last of them,
 /// and the result has every group some sample had. A group no sample had
@@ -64,7 +66,7 @@ public:
     void   reset();
 
 private:
-    static constexpr unsigned kGroupCount = 19;   ///< MetricGroup bits
+    static constexpr unsigned kGroupCount = 20;   ///< MetricGroup bits
     static_assert(kGroupsAll == (1u << kGroupCount) - 1,
                   "a group added to MetricGroup is counted in kGroupCount too");
 
@@ -92,6 +94,7 @@ private:
     double   icmp_rate_sum_[4];     ///< in, out, errors in, unreachable in
     double   cgroup_sum_[5];        ///< memory used, available, available %, CPU %, throttled %
     double   zfs_sum_[7];           ///< ARC size, target, L2 size; ARC hits, misses, L2 hits, misses /s
+    double   jails_sum_[2];         ///< CPU %, RSS
 
     /// Extremes, sums, flags.
     uint32_t proc_total_max_;
@@ -100,6 +103,7 @@ private:
     uint64_t rss_max_;
     uint32_t entropy_min_;
     uint32_t zfs_unhealthy_max_;
+    uint32_t jails_processes_max_;
     uint64_t file_events_sum_;
     bool     entropy_present_;
     bool     thermal_present_;
@@ -111,6 +115,7 @@ private:
     uint64_t     cgroup_oom_sum_;
     bool         cgroup_present_;
     bool         zfs_present_;
+    bool         jails_present_;
     FsStats      fs_max_;     ///< the two percentages max, present
     ClockStats   clock_;      ///< offset (largest |x|), max error, synced, present
 

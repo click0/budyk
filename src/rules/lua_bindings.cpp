@@ -495,6 +495,28 @@ void bind_pools(lua_State* L, int zfs_idx, const budyk_detail_c* d) {
     lua_pop(L, 2);
 }
 
+void bind_jails(lua_State* L, int jails_idx, const budyk_detail_c* d) {
+    push_collection(L, jails_idx, "jails.list", "list", has(d, budyk::kDetailJails));
+    const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
+    for (uint32_t i = 0; d != nullptr && i < d->njails; ++i) {
+        const budyk_jail_c& x = d->jails[i];
+        lua_pushstring(L, x.name);
+        push_item(L, items, data, "jails.list");
+        set_integer(L, "jid",         static_cast<lua_Integer>(x.jid));
+        lua_pushstring(L, x.hostname);
+        lua_setfield(L, -2, "hostname");
+        lua_pushstring(L, x.path);
+        lua_setfield(L, -2, "path");
+        set_boolean(L, "vnet",        x.vnet != 0);
+        set_integer(L, "processes",   static_cast<lua_Integer>(x.processes));
+        set_number (L, "cpu_percent", x.cpu_percent);
+        set_integer(L, "rss_bytes",   static_cast<lua_Integer>(x.rss_bytes));
+        lua_pop(L, 1);
+    }
+    drop_stale_items(L, items, data);
+    lua_pop(L, 2);
+}
+
 void bind_processes(lua_State* L, int proc_idx, const budyk_detail_c* d) {
     push_collection(L, proc_idx, "proc.top", "top", has(d, budyk::kDetailProcesses));
     const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
@@ -688,6 +710,17 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     bind_pools(L, -1, d);
     lua_pop(L, 1);
 
+    // jails — FreeBSD's jails and what their processes use.
+    push_group_data(L, "jails", state_of(s.groups, s.baseline, budyk::kGroupJails));
+    set_integer(L, "count",       static_cast<lua_Integer>(s.jails.count));
+    set_integer(L, "vnet",        static_cast<lua_Integer>(s.jails.vnet));
+    set_integer(L, "processes",   static_cast<lua_Integer>(s.jails.processes));
+    set_number (L, "cpu_percent", s.jails.cpu_percent);
+    set_integer(L, "rss_bytes",   static_cast<lua_Integer>(s.jails.rss_bytes));
+    set_boolean(L, "present",     s.jails.present);
+    bind_jails(L, -1, d);
+    lua_pop(L, 1);
+
     lua_pushnumber(L, s.uptime_seconds);
     set_global(L, "uptime_seconds");
 }
@@ -761,7 +794,8 @@ namespace {
 // as set: a rule's assignment is found and undone against it.
 const char* const kBound[] = {
     "cpu", "mem", "swap", "load", "disk", "net", "proc", "entropy", "self_",
-    "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "zfs", "files", "uptime_seconds",
+    "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "zfs", "jails", "files",
+    "uptime_seconds",
 };
 constexpr const char* kBoundRegKey = "budyk.bound";
 } // namespace

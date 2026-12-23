@@ -54,7 +54,7 @@ int main() {
                     MetricSet{kGroupsMinimal | kGroupClock, 0}));
         const char* groups[] = { "cpu", "mem", "swap", "load", "uptime", "disk", "net", "proc",
                                  "entropy", "self", "thermal", "tcp", "udp", "fs", "clock",
-                                 "icmp", "cgroup", "zfs" };
+                                 "icmp", "cgroup", "zfs", "jails" };
         std::vector<std::string> every(std::begin(groups), std::end(groups));
         assert(same(parse(every), metric_set_standard()));
     }
@@ -94,11 +94,13 @@ int main() {
         assert(std::string(metric_group_name(kGroupIcmp)) == "icmp");
         assert(std::string(metric_group_name(kGroupCgroup)) == "cgroup");
         assert(std::string(metric_group_name(kGroupZfs)) == "zfs");
-        assert(metric_group_name(1u << 19) == nullptr);
+        assert(std::string(metric_group_name(kGroupJails)) == "jails");
+        assert(metric_group_name(1u << 20) == nullptr);
         assert(std::string(metric_detail_name(kDetailMounts)) == "fs.mounts");
         assert(std::string(metric_detail_name(kDetailProcesses)) == "proc.top");
         assert(std::string(metric_detail_name(kDetailPools)) == "zfs.pools");
-        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 6) == nullptr);
+        assert(std::string(metric_detail_name(kDetailJails)) == "jails.list");
+        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 7) == nullptr);
         for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) {
             assert(metric_group_bit(metric_group_name(bit)) == bit);
         }
@@ -136,7 +138,7 @@ int main() {
         full.tcp.established = 9;              full.udp.in_datagrams_per_sec = 9;
         full.fs.count = 9;                     full.clock.offset_ms = 9;
         full.icmp.in_msgs_per_sec = 9;         full.cgroup.memory_limit = 9;
-        full.zfs.arc_size = 9;
+        full.zfs.arc_size = 9;                 full.jails.count = 9;
         // A value per group, as a number, to compare before and after.
         auto value = [](const Sample& s, uint32_t bit) -> double {
             switch (bit) {
@@ -159,6 +161,7 @@ int main() {
                 case kGroupIcmp:      return s.icmp.in_msgs_per_sec;
                 case kGroupCgroup:    return double(s.cgroup.memory_limit);
                 case kGroupZfs:       return double(s.zfs.arc_size);
+                case kGroupJails:     return s.jails.count;
             }
             return -1;
         };
