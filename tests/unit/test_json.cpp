@@ -87,6 +87,15 @@ int main() {
         s.cgroup.oom_kills         = 1;
         s.cgroup.memory_limited    = true;
         s.cgroup.present           = true;
+        s.zfs.arc_size             = 4ULL << 30;
+        s.zfs.arc_target           = 5ULL << 30;
+        s.zfs.arc_max              = 8ULL << 30;
+        s.zfs.arc_hits_per_sec     = 950.5;
+        s.zfs.arc_misses_per_sec   = 49.5;
+        s.zfs.arc_hit_percent      = 95.05;
+        s.zfs.pools                = 2;
+        s.zfs.pools_unhealthy      = 1;
+        s.zfs.present              = true;
         s.uptime_seconds           = 7200.5;
 
         std::string j = sample_to_json(s);
@@ -116,7 +125,12 @@ int main() {
                            "\"memory_available\":402653184,\"memory_available_percent\":75,"
                            "\"cpu_limit\":1.5,\"cpu_percent\":40,\"cpu_throttled_percent\":0,"
                            "\"oom_kills\":1,\"memory_limited\":true,\"cpu_limited\":false,"
-                           "\"present\":true},\"uptime_seconds\":7200.5}"));
+                           "\"present\":true},\"zfs\":{"));
+        assert(contains(j, "\"zfs\":{\"arc_size\":4294967296,\"arc_target\":5368709120,"
+                           "\"arc_min\":0,\"arc_max\":8589934592,\"arc_hits_per_sec\":950.5,"
+                           "\"arc_misses_per_sec\":49.5,\"arc_hit_percent\":95.05,\"l2_size\":0,"
+                           "\"l2_hits_per_sec\":0,\"l2_misses_per_sec\":0,\"pools\":2,"
+                           "\"pools_unhealthy\":1,\"present\":true},\"uptime_seconds\":7200.5}"));
         assert(contains(j, "\"net\":{"));
         assert(contains(j, "\"interface_count\":3"));
         assert(contains(j, "\"proc\":{"));
@@ -319,10 +333,11 @@ int main() {
         d->ncores = d->ndisks = d->nifaces = d->nmounts = 0;
         assert(detail_to_json(*d) ==
                "{\"collected\":[],\"cores\":[],\"disks\":[],\"interfaces\":[],\"filesystems\":[],"
-               "\"processes\":[]}");
+               "\"processes\":[],\"pools\":[]}");
         d->collected = kDetailAll;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"cpu.cores\",\"disk.devices\","
-                                            "\"net.interfaces\",\"fs.mounts\",\"proc.top\"],\"cores\":[]"));
+                                            "\"net.interfaces\",\"fs.mounts\",\"proc.top\","
+                                            "\"zfs.pools\"],\"cores\":[]"));
         // The processes: names escaped (not UTF-8 included), the state a
         // letter.
         d->nprocs = 2;
@@ -332,8 +347,17 @@ int main() {
                         "\"processes\":[{\"pid\":77,\"name\":\"bad\\ufffd\\\"name\",\"state\":\"R\","
                         "\"threads\":3,\"cpu_percent\":12.5,\"rss_bytes\":4096},"
                         "{\"pid\":1,\"name\":\"init\",\"state\":\"\",\"threads\":1,"
-                        "\"cpu_percent\":0,\"rss_bytes\":0}]}"));
+                        "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[]}"));
         d->nprocs = 0;
+        // The pools: a name escaped as the others are (a pool's name is
+        // ASCII to ZFS, but the kstat directory's is anyone's bytes).
+        d->npools = 2;
+        d->pools[0] = budyk_pool_c{ "tank", "ONLINE" };
+        d->pools[1] = budyk_pool_c{ "back\"up.1", "DEGRADED" };
+        assert(contains(detail_to_json(*d),
+                        "\"pools\":[{\"name\":\"tank\",\"state\":\"ONLINE\"},"
+                        "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}]}"));
+        d->npools = 0;
         d->collected = kDetailDisks | kDetailMounts;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"disk.devices\",\"fs.mounts\"],\"cores\""));
         d->baseline = kDetailCores | kDetailInterfaces;

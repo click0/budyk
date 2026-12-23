@@ -112,7 +112,8 @@ single dashboard that combines servers isn't part of budyk yet.
 - **Metrics:** CPU (with user / system / iowait / irq / steal),
   memory, swap, load average, disk I/O, network, processes by state,
   TCP, UDP and ICMP, filesystem usage (space and inodes), clock sync,
-  entropy, temperature, uptime, and budyk's own CPU/RSS; each core,
+  entropy, temperature, uptime, a container's cgroup limits, ZFS (the
+  ARC, the L2ARC, each pool's health), and budyk's own CPU/RSS; each core,
   disk, interface and filesystem, and the top processes by CPU and by
   memory, live and in a history of their own.
 - **Ring-file storage:** one size-capped file per level, so 1 Hz detail
@@ -488,8 +489,8 @@ collection:
 | Set | Holds |
 |-----|-------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
-| `standard` | every group: the above and `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup` |
-| `full` | `standard` and the per-entity lists `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top` |
+| `standard` | every group: the above and `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup`, `zfs` |
+| `full` | `standard` and the per-entity lists `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools` |
 
 A list may name sets, groups and lists. Every set includes `minimal`
 (the thresholds are checked against it), and a list brings its group
@@ -618,6 +619,7 @@ Metrics are refreshed every tick as globals:
 | `fs` | `count`, `max_used_percent`, `max_inodes_used_percent`, `present` |
 | `clock` | `offset_ms`, `max_error_ms`, `synced`, `present` |
 | `cgroup` | `memory_limit`, `memory_used` (the inactive page cache left out), `memory_available`, `memory_available_percent`, `memory_limited`, `cpu_limit` (CPUs), `cpu_percent` (of the limit), `cpu_throttled_percent` (of the quota's periods), `oom_kills` (since the last tick), `present`: the cgroup budyk runs in, in a container the container's (Linux, cgroup v2 or v1). Each limit is the lowest of its own and its parents', and no more than the host has: without one, the host's memory and CPUs, and `memory_limited` / `cpu_limited` false. `mem` and `cpu` stay the host's |
+| `zfs` | `arc_size`, `arc_target` (the size the ARC aims at), `arc_min`, `arc_max`, `arc_hits_per_sec`, `arc_misses_per_sec`, `arc_hit_percent` (of the lookups since the last tick; 100 with none), `l2_size`, `l2_hits_per_sec`, `l2_misses_per_sec` (the L2ARC: 0 without one), `pools` (imported), `pools_unhealthy` (whose state is not `ONLINE`), `present` (false without ZFS loaded) |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | number |
 | `files` | `files["/path"].modifies`, `.deletes`, `.tampered` (with `security.file_watch` on: an entry for every watched path, and a rule reading it runs when one changes, between ticks too; an empty table otherwise, so a shared rules file runs everywhere) |
@@ -635,9 +637,11 @@ not its link; a pulled cable leaves it true), `fs.mounts["/var"]`
 and `proc.top`, an array of the top 10 processes by CPU and the top 10
 by memory, each once, busiest first (`pid`, `name`, `state`, `threads`,
 `cpu_percent` of one CPU over the last interval, `rss_bytes`; kernel
-threads are left out).
-`disk.devices`, `net.interfaces` and `fs.mounts` hold the first 256 of
-each, in the kernel's order, and the disk and network totals follow
+threads are left out), and `zfs.pools["tank"]` (`state`: `ONLINE`,
+`DEGRADED`, `FAULTED`, `OFFLINE`, `REMOVED`, `UNAVAIL`, `SUSPENDED` as
+ZFS names it; `online`).
+`disk.devices`, `net.interfaces`, `fs.mounts` and `zfs.pools` hold the first 256 of
+each, in the kernel's order (the pools by name), and the disk and network totals follow
 1024 devices of each kind; past that the log says so once.
 A device that is gone is `nil`; iterate with `ipairs` / `pairs`:
 

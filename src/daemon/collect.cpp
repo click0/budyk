@@ -18,12 +18,13 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((lists & kDetailInterfaces) != 0) want |= kGroupNet;
     if ((lists & kDetailMounts)     != 0) want |= kGroupFs;
     if ((lists & kDetailProcesses)  != 0) want |= kGroupProc;
+    if ((lists & kDetailPools)      != 0) want |= kGroupZfs;
     // tcp, udp and icmp come from one read.
     constexpr uint32_t kNetstat = kGroupTcp | kGroupUdp | kGroupIcmp;
     if ((want & kNetstat) != 0) want |= kNetstat;
 
     budyk_detail_c* d = ctx->detail.get();
-    d->ncores = d->ndisks = d->nifaces = d->nmounts = d->nprocs = 0;
+    d->ncores = d->ndisks = d->nifaces = d->nmounts = d->nprocs = d->npools = 0;
     auto list = [&](uint32_t bit) { return (lists & bit) != 0 ? d : nullptr; };
     auto wants = [&](uint32_t group) { return (want & group) != 0; };
     // A collector that fails (-errno) leaves its groups zeroed: they are
@@ -56,6 +57,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if (wants(kGroupClock))   run(kGroupClock,   budyk_collect_clock_linux(&c));
     // After cpu and mem: their host totals are the cgroup's ceiling.
     if (wants(kGroupCgroup))  run(kGroupCgroup,  budyk_collect_cgroup_linux(&ctx->cgroup, &c));
+    if (wants(kGroupZfs))     run(kGroupZfs,     budyk_collect_zfs_linux(&ctx->zfs, &c, list(kDetailPools)));
 #elif defined(BUDYK_FREEBSD)
     run(kGroupCpu, budyk_collect_cpu_freebsd_ex(&ctx->cpu, &c, list(kDetailCores)));
     run(kGroupMem | kGroupSwap, budyk_collect_memory_freebsd(&c));
@@ -70,6 +72,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if (wants(kGroupTcp))     run(kNetstat,      budyk_collect_netstat_freebsd(&ctx->netstat, &c));
     if (wants(kGroupFs))      run(kGroupFs,      budyk_collect_fs_freebsd_ex(&c, list(kDetailMounts)));
     if (wants(kGroupClock))   run(kGroupClock,   budyk_collect_clock_freebsd(&c));
+    if (wants(kGroupZfs))     run(kGroupZfs,     budyk_collect_zfs_freebsd(&ctx->zfs, &c, list(kDetailPools)));
 #else
     (void)list;
     (void)wants;
@@ -136,6 +139,10 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((failed & kGroupProc) == 0 && wants(kGroupProc) && list(kDetailProcesses) != nullptr) {
         cut_short(kDetailProcesses, c.proc.total > BUDYK_MAX_TRACKED_PROCS, c.proc.total,
                   BUDYK_MAX_TRACKED_PROCS, "processes", "proc.top ranks by CPU");
+    }
+    if ((failed & kGroupZfs) == 0 && wants(kGroupZfs) && list(kDetailPools) != nullptr) {
+        cut_short(kDetailPools, c.zfs.pools > d->npools, c.zfs.pools, d->npools,
+                  "ZFS pools", "zfs.pools lists");
     }
     ctx->cut = (ctx->cut & ~checked) | cut;
 
@@ -218,9 +225,23 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     s->cgroup.memory_limited           = (c.cgroup.memory_limited != 0);
     s->cgroup.cpu_limited              = (c.cgroup.cpu_limited != 0);
     s->cgroup.present                  = (c.cgroup.present != 0);
+    s->zfs.arc_size           = c.zfs.arc_size;
+    s->zfs.arc_target         = c.zfs.arc_target;
+    s->zfs.arc_min            = c.zfs.arc_min;
+    s->zfs.arc_max            = c.zfs.arc_max;
+    s->zfs.arc_hits_per_sec   = c.zfs.arc_hits_per_sec;
+    s->zfs.arc_misses_per_sec = c.zfs.arc_misses_per_sec;
+    s->zfs.arc_hit_percent    = c.zfs.arc_hit_percent;
+    s->zfs.l2_size            = c.zfs.l2_size;
+    s->zfs.l2_hits_per_sec    = c.zfs.l2_hits_per_sec;
+    s->zfs.l2_misses_per_sec  = c.zfs.l2_misses_per_sec;
+    s->zfs.pools              = c.zfs.pools;
+    s->zfs.pools_unhealthy    = c.zfs.pools_unhealthy;
+    s->zfs.present            = (c.zfs.present != 0);
     s->uptime_seconds         = c.uptime_seconds;
 
-    constexpr uint32_t kRateGroups = kGroupCpu | kGroupDisk | kGroupNet | kNetstat | kGroupCgroup;
+    constexpr uint32_t kRateGroups = kGroupCpu | kGroupDisk | kGroupNet | kNetstat | kGroupCgroup |
+                                     kGroupZfs;
     constexpr uint32_t kRateLists  = kDetailCores | kDetailDisks | kDetailInterfaces |
                                      kDetailProcesses;
     // A list goes with its group's collector.
@@ -230,6 +251,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((failed & kGroupNet)  != 0) failed_lists |= kDetailInterfaces;
     if ((failed & kGroupFs)   != 0) failed_lists |= kDetailMounts;
     if ((failed & kGroupProc) != 0) failed_lists |= kDetailProcesses;
+    if ((failed & kGroupZfs)  != 0) failed_lists |= kDetailPools;
     const uint32_t read       = want & ~failed;
     const uint32_t read_lists = lists & ~failed_lists;
     uint32_t have       = read & ~(kRateGroups & ~ctx->last_groups);
@@ -260,6 +282,11 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     }
     // The first read of a cgroup, or of another one budyk moved to.
     if (ctx->cgroup.baseline != 0) have &= ~kGroupCgroup;
+    // The first read of the ARC's counters, or after they started over.
+    if (ctx->zfs.baseline != 0) have &= ~kGroupZfs;
+    // The pools have no rate, but they are reached through the zfs group
+    // (zfs.pools): while it is a baseline, so is the list.
+    if ((have & kGroupZfs) == 0) have_lists &= ~kDetailPools;
     ctx->last_wall_ns = s->timestamp_nanos;
     ctx->last_mono_ns = mono;
     ctx->last_groups = read;
@@ -274,6 +301,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((have_lists & kDetailInterfaces) == 0) d->nifaces = 0;
     if ((have_lists & kDetailMounts)     == 0) d->nmounts = 0;
     if ((have_lists & kDetailProcesses)  == 0) d->nprocs  = 0;
+    if ((have_lists & kDetailPools)      == 0) d->npools  = 0;
     d->collected = have_lists;
     d->baseline  = read_lists & ~have_lists;
 }

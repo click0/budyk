@@ -95,6 +95,19 @@ static Sample make_sample() {
     s.cgroup.memory_limited           = true;
     s.cgroup.cpu_limited              = true;
     s.cgroup.present                  = true;
+    s.zfs.arc_size           = 6ULL << 30;
+    s.zfs.arc_target         = 7ULL << 30;
+    s.zfs.arc_min            = 1ULL << 30;
+    s.zfs.arc_max            = 12ULL << 30;
+    s.zfs.arc_hits_per_sec   = 1234.5;
+    s.zfs.arc_misses_per_sec = 56.25;
+    s.zfs.arc_hit_percent    = 95.640625;
+    s.zfs.l2_size            = 100ULL << 30;
+    s.zfs.l2_hits_per_sec    = 12.5;
+    s.zfs.l2_misses_per_sec  = 43.75;
+    s.zfs.pools              = 3;
+    s.zfs.pools_unhealthy    = 1;
+    s.zfs.present            = true;
     s.groups                    = kGroupsAll & ~kGroupThermal;
     s.uptime_seconds         = 123456.789;
     return s;
@@ -176,6 +189,16 @@ static void assert_samples_equal(const Sample& a, const Sample& b) {
     assert(a.cgroup.memory_limited == b.cgroup.memory_limited);
     assert(a.cgroup.cpu_limited    == b.cgroup.cpu_limited);
     assert(a.cgroup.present        == b.cgroup.present);
+    assert(a.zfs.arc_size   == b.zfs.arc_size   && a.zfs.arc_target == b.zfs.arc_target);
+    assert(a.zfs.arc_min    == b.zfs.arc_min    && a.zfs.arc_max    == b.zfs.arc_max);
+    assert(bitwise_eq(a.zfs.arc_hits_per_sec,   b.zfs.arc_hits_per_sec));
+    assert(bitwise_eq(a.zfs.arc_misses_per_sec, b.zfs.arc_misses_per_sec));
+    assert(bitwise_eq(a.zfs.arc_hit_percent,    b.zfs.arc_hit_percent));
+    assert(a.zfs.l2_size == b.zfs.l2_size);
+    assert(bitwise_eq(a.zfs.l2_hits_per_sec,   b.zfs.l2_hits_per_sec));
+    assert(bitwise_eq(a.zfs.l2_misses_per_sec, b.zfs.l2_misses_per_sec));
+    assert(a.zfs.pools == b.zfs.pools && a.zfs.pools_unhealthy == b.zfs.pools_unhealthy);
+    assert(a.zfs.present == b.zfs.present);
     assert(a.fs.count == b.fs.count && a.fs.present == b.fs.present);
     assert(bitwise_eq(a.fs.max_used_percent,        b.fs.max_used_percent));
     assert(bitwise_eq(a.fs.max_inodes_used_percent, b.fs.max_inodes_used_percent));
@@ -463,16 +486,16 @@ int main() {
     // 11g. v7 backward compat (budyk 0.6) — version=7, length 256. The
     //      v7 fields parsed; what v8 adds is zero, with no present flag,
     //      and groups says what a v7 record carried. One byte short of
-    //      v10 is rejected.
+    //      v11 is rejected.
     {
         Sample in = make_sample();
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        assert(full == 592 && buf[8] == 10);
+        assert(full == 688 && buf[8] == 11);
         Sample out{};
         assert(sample_decode(buf, full - 1, &out) != 0);
-        buf[8] = 7;                            // version 10 → 7
+        buf[8] = 7;                            // version 11 → 7
         constexpr size_t kV7Size = 256;
         out.tcp.present = true;
         out.proc.zombie = 99;
@@ -484,7 +507,7 @@ int main() {
         assert(out.tcp.established == 0 && out.fs.max_used_percent == 0.0);
         assert(out.groups == kGroupsV7);
         assert(!out.icmp.present && out.icmp.in_msgs_per_sec == 0.0);
-        buf[8] = 11;                           // a version from the future
+        buf[8] = 12;                           // a version from the future
         assert(sample_decode(buf, full, &out) != 0);
     }
 
@@ -498,7 +521,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 8;                            // version 10 → 8
+        buf[8] = 8;                            // version 11 → 8
         constexpr size_t kV8Size = 488;
         Sample out{};
         out.icmp.present = true;
@@ -516,11 +539,11 @@ int main() {
     //      that bit). One byte short of v9 is rejected.
     {
         Sample in = make_sample();
-        in.groups = kGroupsAll & ~uint32_t(kGroupCgroup);
+        in.groups = kGroupsAll & ~uint32_t(kGroupCgroup) & ~uint32_t(kGroupZfs);
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 9;                            // version 10 → 9
+        buf[8] = 9;                            // version 11 → 9
         constexpr size_t kV9Size = 528;
         Sample out{};
         out.cgroup.present      = true;
@@ -530,6 +553,31 @@ int main() {
         assert(out.groups == in.groups && out.icmp.present);
         assert(bitwise_eq(out.icmp.in_msgs_per_sec, in.icmp.in_msgs_per_sec));
         assert(!out.cgroup.present && out.cgroup.memory_limit == 0 && out.cgroup.cpu_limit == 0.0);
+    }
+
+    // 11j. v10 backward compat (budyk 0.8.13 to 0.8.17) — version=10,
+    //      length 592: all of v10 parsed, the cgroup included, the groups
+    //      as stored; ZFS, which v11 adds, zero (and not in groups: v10
+    //      never set that bit). One byte short of v10 is rejected.
+    {
+        Sample in = make_sample();
+        in.groups = kGroupsAll & ~uint32_t(kGroupZfs);
+        uint8_t buf[1024] = {0};
+        size_t  full = 0;
+        assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
+        buf[8] = 10;                           // version 11 → 10
+        constexpr size_t kV10Size = 592;
+        Sample out{};
+        out.zfs.present  = true;
+        out.zfs.arc_size = 7;
+        out.zfs.pools    = 7;
+        assert(sample_decode(buf, kV10Size - 1, &out) != 0);
+        assert(sample_decode(buf, kV10Size, &out) == 0);
+        assert(out.groups == in.groups && out.cgroup.present);
+        assert(out.cgroup.memory_limit == in.cgroup.memory_limit);
+        assert(bitwise_eq(out.cgroup.cpu_throttled_percent, in.cgroup.cpu_throttled_percent));
+        assert(!out.zfs.present && out.zfs.arc_size == 0 && out.zfs.pools == 0);
+        assert(out.zfs.arc_hit_percent == 0.0);
     }
 
     // 12. v3 with length that truncates the proc tail — rejected.

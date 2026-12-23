@@ -23,6 +23,7 @@ void clear_groups(Sample* s, uint32_t groups) {
     if ((groups & kGroupFs)        != 0) s->fs         = FsStats{};
     if ((groups & kGroupClock)     != 0) s->clock      = ClockStats{};
     if ((groups & kGroupCgroup)    != 0) s->cgroup     = CgroupStats{};
+    if ((groups & kGroupZfs)       != 0) s->zfs        = ZfsStats{};
     s->groups &= ~groups;
 }
 

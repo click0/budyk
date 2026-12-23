@@ -829,6 +829,17 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                            fs_used, bar(fs_used, barw).c_str(), fs_count);
             if (has(14, "Uptime", "uptime"))
                 ::mvprintw(14, 0, "Uptime %s", fmt_uptime(uptime).c_str());
+            // ZFS, where it is loaded: the ARC and the pools' health.
+            if (tui_detail::sample_has_group(b, "zfs") &&
+                sample_number(b, "zfs", "present") != 0.0) {
+                const double unhealthy = sample_number(b, "zfs", "pools_unhealthy");
+                ::mvprintw(15, 0, "ZFS    ARC %s of %s   hit %.1f%%   %.0f pools",
+                           fmt_bytes(as_count<uint64_t>(sample_number(b, "zfs", "arc_size"))).c_str(),
+                           fmt_bytes(as_count<uint64_t>(sample_number(b, "zfs", "arc_target"))).c_str(),
+                           sample_number(b, "zfs", "arc_hit_percent"),
+                           sample_number(b, "zfs", "pools"));
+                if (unhealthy > 0.0) ::printw(", %.0f not ONLINE", unhealthy);
+            }
 
             // The top processes, as many as the window has rows for.
             const auto top = tui_detail::parse_processes(b);

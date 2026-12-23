@@ -244,6 +244,23 @@ std::string sample_to_json(const Sample& s) {
     out.append(s.cgroup.present ? "true" : "false");
     out.append("},");
 
+    out.append("\"zfs\":{");
+    append_kv_uint  (&out, "arc_size",           s.zfs.arc_size);           out.push_back(',');
+    append_kv_uint  (&out, "arc_target",         s.zfs.arc_target);         out.push_back(',');
+    append_kv_uint  (&out, "arc_min",            s.zfs.arc_min);            out.push_back(',');
+    append_kv_uint  (&out, "arc_max",            s.zfs.arc_max);            out.push_back(',');
+    append_kv_double(&out, "arc_hits_per_sec",   s.zfs.arc_hits_per_sec);   out.push_back(',');
+    append_kv_double(&out, "arc_misses_per_sec", s.zfs.arc_misses_per_sec); out.push_back(',');
+    append_kv_double(&out, "arc_hit_percent",    s.zfs.arc_hit_percent);    out.push_back(',');
+    append_kv_uint  (&out, "l2_size",            s.zfs.l2_size);            out.push_back(',');
+    append_kv_double(&out, "l2_hits_per_sec",    s.zfs.l2_hits_per_sec);    out.push_back(',');
+    append_kv_double(&out, "l2_misses_per_sec",  s.zfs.l2_misses_per_sec);  out.push_back(',');
+    append_kv_uint  (&out, "pools",              s.zfs.pools);              out.push_back(',');
+    append_kv_uint  (&out, "pools_unhealthy",    s.zfs.pools_unhealthy);
+    out.append(",\"present\":");
+    out.append(s.zfs.present ? "true" : "false");
+    out.append("},");
+
     append_kv_double(&out, "uptime_seconds", s.uptime_seconds);
     out.push_back('}');
     return out;
@@ -326,13 +343,22 @@ void append_detail_lists(std::string* out_p, const DetailLists& l) {
         append_kv_uint  (&out, "rss_bytes",   p.rss_bytes);
         out.push_back('}');
     }
+    out.append("],\"pools\":[");
+    for (size_t i = 0; i < l.npools; ++i) {
+        const budyk_pool_c& x = l.pools[i];
+        if (i > 0) out.push_back(',');
+        out.push_back('{');
+        append_kv_str(&out, "name",  x.name);  out.push_back(',');
+        append_kv_str(&out, "state", x.state);
+        out.push_back('}');
+    }
     out.push_back(']');
 }
 
 std::string detail_to_json(const budyk_detail_c& d) {
     std::string out;
     out.reserve(256 + d.ncores * 160 + (d.ndisks + d.nifaces) * 200 + d.nmounts * 320 +
-                d.nprocs * 160);
+                d.nprocs * 160 + d.npools * 80);
     out.push_back('{');
     append_names(&out, "collected", d.collected, metric_detail_name, kDetailAll);
     if (d.baseline != 0) append_names(&out, "baseline", d.baseline, metric_detail_name, kDetailAll);
@@ -342,6 +368,7 @@ std::string detail_to_json(const budyk_detail_c& d) {
     l.ifaces = d.ifaces; l.nifaces = d.nifaces;
     l.mounts = d.mounts; l.nmounts = d.nmounts;
     l.procs  = d.procs;  l.nprocs  = d.nprocs;
+    l.pools  = d.pools;  l.npools  = d.npools;
     append_detail_lists(&out, l);
     out.push_back('}');
     return out;

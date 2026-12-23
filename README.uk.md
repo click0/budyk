@@ -112,7 +112,8 @@ budyk serve (один процес на сервер)
 - **Метрики:** CPU (з розбивкою user / system / iowait / irq / steal),
   пам'ять, swap, середнє навантаження, дисковий I/O, мережа, процеси за
   станами, TCP, UDP і ICMP, заповнення файлових систем (місце та inode),
-  синхронізація годинника, ентропія, температура, аптайм, а також власні
+  синхронізація годинника, ентропія, температура, аптайм, ліміти cgroup
+  контейнера, ZFS (ARC, L2ARC, стан кожного пулу), а також власні
   CPU та RSS budyk; кожне ядро, диск, інтерфейс, файлова система й
   найактивніші процеси за CPU та за пам'яттю — у реальному часі і з
   власною історією.
@@ -499,8 +500,8 @@ collection:
 | Набір | Що в ньому |
 |-------|------------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
-| `standard` | усі групи: наведені вище і `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup` |
-| `full` | `standard` і списки окремих об'єктів `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top` |
+| `standard` | усі групи: наведені вище і `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup`, `zfs` |
+| `full` | `standard` і списки окремих об'єктів `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools` |
 
 У списку можна називати набори, групи й списки. Кожен набір містить
 `minimal` (з ним звіряються пороги), а список тягне за собою свою групу
@@ -629,6 +630,7 @@ watch("swap_under_load", {
 | `fs` | `count`, `max_used_percent`, `max_inodes_used_percent`, `present` |
 | `clock` | `offset_ms`, `max_error_ms`, `synced`, `present` |
 | `cgroup` | `memory_limit`, `memory_used` (без неактивного кешу сторінок), `memory_available`, `memory_available_percent`, `memory_limited`, `cpu_limit` (у CPU), `cpu_percent` (від ліміту), `cpu_throttled_percent` (від періодів квоти), `oom_kills` (від попереднього тіку), `present`: cgroup, у якій працює budyk, у контейнері — контейнерна (Linux, cgroup v2 або v1). Кожен ліміт — найменший із власного й батьківських і не більший, ніж є в хоста: без ліміту це пам'ять і CPU хоста, а `memory_limited` / `cpu_limited` хибні. `mem` і `cpu` лишаються хостовими |
+| `zfs` | `arc_size`, `arc_target` (розмір, до якого прямує ARC), `arc_min`, `arc_max`, `arc_hits_per_sec`, `arc_misses_per_sec`, `arc_hit_percent` (частка влучань серед звернень від попереднього тіку; 100, якщо звернень не було), `l2_size`, `l2_hits_per_sec`, `l2_misses_per_sec` (L2ARC: 0, якщо його немає), `pools` (імпортовані пули), `pools_unhealthy` (ті, чий стан не `ONLINE`), `present` (хибне, якщо ZFS не завантажено) |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | число |
 | `files` | `files["/шлях"].modifies`, `.deletes`, `.tampered` (коли увімкнено `security.file_watch`: запис для кожного шляху під наглядом, і правило, що його читає, виконується, коли шлях змінюється, також між тіками; інакше — порожня таблиця, тож спільний файл правил працює всюди) |
@@ -646,8 +648,11 @@ watch("swap_under_load", {
 масив із 10 процесів, що найбільше навантажують CPU, і 10 найбільших за
 пам'яттю, кожен один раз, найактивніші першими (`pid`, `name`, `state`,
 `threads`, `cpu_percent` — частка одного CPU за останній інтервал,
-`rss_bytes`; потоки ядра не входять). `disk.devices`, `net.interfaces`
-і `fs.mounts` містять перші 256 кожного виду в порядку ядра, а підсумки
+`rss_bytes`; потоки ядра не входять) і `zfs.pools["tank"]` (`state`:
+`ONLINE`, `DEGRADED`, `FAULTED`, `OFFLINE`, `REMOVED`, `UNAVAIL`,
+`SUSPENDED`, як їх називає ZFS; `online`). `disk.devices`,
+`net.interfaces`, `fs.mounts` і `zfs.pools` містять перші 256 кожного
+виду в порядку ядра (пули — за іменем), а підсумки
 дисків і мережі враховують 1024 пристрої кожного виду; якщо їх більше,
 про це один раз пише журнал. Пристрою, якого
 вже немає, відповідає `nil`; обходити — через `ipairs` / `pairs`:

@@ -53,6 +53,9 @@ void TierAggregator::reset() {
     for (double& v : cgroup_sum_) v = 0.0;
     cgroup_oom_sum_ = 0;
     cgroup_present_ = false;
+    for (double& v : zfs_sum_) v = 0.0;
+    zfs_unhealthy_max_ = 0;
+    zfs_present_ = false;
     proc_max_    = ProcessStats{};
     tcp_         = TcpStats{};
     udp_present_ = false;
@@ -167,6 +170,17 @@ void TierAggregator::add(const Sample& s) {
         cgroup_present_  = cgroup_present_ || s.cgroup.present;
         last_.cgroup     = s.cgroup;
     }
+    if ((g & kGroupZfs) != 0) {
+        const double v[7] = { static_cast<double>(s.zfs.arc_size),
+                              static_cast<double>(s.zfs.arc_target),
+                              static_cast<double>(s.zfs.l2_size),
+                              s.zfs.arc_hits_per_sec, s.zfs.arc_misses_per_sec,
+                              s.zfs.l2_hits_per_sec, s.zfs.l2_misses_per_sec };
+        for (int i = 0; i < 7; ++i) zfs_sum_[i] += v[i];
+        zfs_unhealthy_max_ = std::max(zfs_unhealthy_max_, s.zfs.pools_unhealthy);
+        zfs_present_       = zfs_present_ || s.zfs.present;
+        last_.zfs          = s.zfs;
+    }
     if ((g & kGroupFs) != 0) {
         fs_max_.max_used_percent        = std::max(fs_max_.max_used_percent, s.fs.max_used_percent);
         fs_max_.max_inodes_used_percent = std::max(fs_max_.max_inodes_used_percent,
@@ -271,6 +285,21 @@ bool TierAggregator::fold(Sample* out) {
     r.cgroup.cpu_throttled_percent    = cgroup_sum_[4] * inv_n(kGroupCgroup);
     r.cgroup.oom_kills = static_cast<uint32_t>(std::min<uint64_t>(cgroup_oom_sum_, UINT32_MAX));
     r.cgroup.present   = cgroup_present_;
+    r.zfs.arc_size           = mean_u64(zfs_sum_[0], inv_n(kGroupZfs));
+    r.zfs.arc_target         = mean_u64(zfs_sum_[1], inv_n(kGroupZfs));
+    r.zfs.l2_size            = mean_u64(zfs_sum_[2], inv_n(kGroupZfs));
+    r.zfs.arc_hits_per_sec   = zfs_sum_[3] * inv_n(kGroupZfs);
+    r.zfs.arc_misses_per_sec = zfs_sum_[4] * inv_n(kGroupZfs);
+    r.zfs.l2_hits_per_sec    = zfs_sum_[5] * inv_n(kGroupZfs);
+    r.zfs.l2_misses_per_sec  = zfs_sum_[6] * inv_n(kGroupZfs);
+    // Of the window's lookups, not a mean of the ticks' percentages: a
+    // quiet tick's 100 would weigh as much as a busy one's.
+    if ((groups & kGroupZfs) != 0) {
+        const double lookups = r.zfs.arc_hits_per_sec + r.zfs.arc_misses_per_sec;
+        r.zfs.arc_hit_percent = lookups > 0.0 ? 100.0 * r.zfs.arc_hits_per_sec / lookups : 100.0;
+    }
+    r.zfs.pools_unhealthy    = zfs_unhealthy_max_;
+    r.zfs.present            = zfs_present_;
     r.fs.max_used_percent        = fs_max_.max_used_percent;
     r.fs.max_inodes_used_percent = fs_max_.max_inodes_used_percent;
     r.fs.present                 = fs_max_.present;

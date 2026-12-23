@@ -70,6 +70,9 @@ void fill_detail(budyk_detail_c* d) {
     std::snprintf(d->procs[0].name, sizeof(d->procs[0].name), "busy");
     d->procs[0].cpu_percent = 99.0;
     d->procs[0].state = 'R';
+    d->npools = 1;
+    std::snprintf(d->pools[0].name, sizeof(d->pools[0].name), "tank");
+    std::snprintf(d->pools[0].state, sizeof(d->pools[0].state), "DEGRADED");
 }
 
 void engine(LuaEngine* e) {

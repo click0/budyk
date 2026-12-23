@@ -333,6 +333,60 @@ int main() {
         assert(near(out.cgroup.cpu_limit, 1.5) && out.cgroup.cpu_limited);
     }
 
+    // 11. ZFS: the ARC's and L2ARC's sizes and rates a mean, the hit
+    //     percentage of the window's lookups (not a mean of the ticks':
+    //     a quiet tick's 100 weighed as much as a busy one's), the pools
+    //     not ONLINE the most at once, the ARC's limits and the pools the
+    //     last, present if any had it. A sample without the group is not
+    //     counted in its means.
+    {
+        TierAggregator agg(Level::L2);
+        for (int i = 0; i < 4; ++i) {
+            Sample x = mk(7000 + static_cast<uint64_t>(i), Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+            x.zfs.arc_size           = 1000 * static_cast<uint64_t>(i + 1);   // → 2500
+            x.zfs.arc_target         = 4000;
+            x.zfs.arc_min            = i < 3 ? 100 : 200;                     // → 200
+            x.zfs.arc_max            = 9000;
+            x.zfs.arc_hits_per_sec   = i == 0 ? 3000.0 : 0.0;                 // → 750
+            x.zfs.arc_misses_per_sec = i == 0 ? 1000.0 : 0.0;                 // → 250
+            x.zfs.arc_hit_percent    = i == 0 ? 75.0 : 100.0;                 // → 75, not 93.75
+            x.zfs.l2_size            = 64;
+            x.zfs.l2_hits_per_sec    = 2.0 * i;                               // → 3
+            x.zfs.l2_misses_per_sec  = 1.0;
+            x.zfs.pools              = i < 2 ? 3 : 2;                         // → 2
+            x.zfs.pools_unhealthy    = i == 1 ? 2 : 0;                        // → 2
+            x.zfs.present            = i == 2;
+            agg.add(x);
+        }
+        Sample gone = mk(7004, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+        clear_groups(&gone, kGroupZfs);
+        agg.add(gone);
+        Sample out{};
+        assert(agg.fold(&out));
+        assert((out.groups & kGroupZfs) != 0 && out.zfs.present);
+        assert(out.zfs.arc_size == 2500 && out.zfs.arc_target == 4000 && out.zfs.l2_size == 64);
+        assert(near(out.zfs.arc_hits_per_sec, 750.0) && near(out.zfs.arc_misses_per_sec, 250.0));
+        assert(near(out.zfs.arc_hit_percent, 75.0));
+        assert(near(out.zfs.l2_hits_per_sec, 3.0) && near(out.zfs.l2_misses_per_sec, 1.0));
+        assert(out.zfs.arc_min == 200 && out.zfs.arc_max == 9000);
+        assert(out.zfs.pools == 2 && out.zfs.pools_unhealthy == 2);
+
+        // No lookup in the whole window: 100, as a tick's.
+        for (int i = 0; i < 2; ++i) {
+            Sample x = mk(8000 + static_cast<uint64_t>(i), Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+            x.zfs.present = true;
+            agg.add(x);
+        }
+        assert(agg.fold(&out) && out.zfs.arc_hit_percent == 100.0);
+
+        // A window no sample of which had the group: zero, as any group's.
+        Sample none = mk(9000, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+        clear_groups(&none, kGroupZfs);
+        agg.add(none);
+        assert(agg.fold(&out));
+        assert((out.groups & kGroupZfs) == 0 && out.zfs.arc_hit_percent == 0.0 && !out.zfs.present);
+    }
+
     std::printf("test_tier_aggregator: PASS\n");
     return 0;
 }

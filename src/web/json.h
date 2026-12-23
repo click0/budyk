@@ -26,13 +26,14 @@ namespace budyk {
 /// the groups the sample has: those its level collected), baseline (when
 /// not empty: those read for the first time, a rate from the next tick), cpu, mem, swap,
 /// load, disk, net, proc, entropy, self, thermal, file_watch, tcp, udp,
-/// icmp, fs, clock, cgroup, uptime_seconds. No trailing newline.
+/// icmp, fs, clock, cgroup, zfs, uptime_seconds. No trailing newline.
 std::string sample_to_json(const Sample& s);
 
 /// The per-entity detail of the newest sample: {"collected":[...],
-/// "cores":[...],"disks":[...],"interfaces":[...],"filesystems":[...]},
-/// names escaped. "collected" names the lists the sample's level read
-/// ("cpu.cores", "disk.devices", "net.interfaces", "fs.mounts"), and
+/// "cores":[...],"disks":[...],"interfaces":[...],"filesystems":[...],
+/// "processes":[...],"pools":[...]}, names escaped. "collected" names the
+/// lists the sample's level read ("cpu.cores", "disk.devices",
+/// "net.interfaces", "fs.mounts", "proc.top", "zfs.pools"), and
 /// "baseline" (when not empty) those read for the first time in a row;
 /// the lists not collected are empty.
 std::string detail_to_json(const budyk_detail_c& d);
@@ -50,10 +51,12 @@ struct DetailLists {
     size_t                  nmounts = 0;
     const budyk_process_c*  procs  = nullptr;
     size_t                  nprocs = 0;
+    const budyk_pool_c*     pools  = nullptr;
+    size_t                  npools = 0;
 };
 
 /// Appends `"cores":[...],"disks":[...],"interfaces":[...],`
-/// `"filesystems":[...],"processes":[...]` (no braces) to `*out`, each
+/// `"filesystems":[...],"processes":[...],"pools":[...]` (no braces) to `*out`, each
 /// entry as detail_to_json() writes it.
 void append_detail_lists(std::string* out, const DetailLists& l);
 

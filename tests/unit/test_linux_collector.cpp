@@ -5,6 +5,7 @@
 #include "core/sample_c.h"
 
 #include <cassert>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1574,6 +1575,79 @@ int main() {
         budyk_cgroup_ctx_c none;
         std::memset(&none, 0, sizeof(none));
         assert(budyk_collect_cgroup_linux(&none, &s) == 0 && !s.cgroup.present);
+        budyk_linux_set_proc_root(nullptr);
+    }
+
+    // ZFS: the ARC and the L2ARC from spl/kstat/zfs/arcstats, a pool for
+    // each directory with a state beside it, sorted by name; the
+    // kstat's header lines and the other fields are not read. No ZFS
+    // (no arcstats) is present = 0, not an error; arcstats without its
+    // hits or misses is.
+    {
+        Fixture fx;
+        auto arcstats = [&](unsigned long long hits, unsigned long long misses,
+                            unsigned long long l2_hits) {
+            fx.file("spl/kstat/zfs/arcstats",
+                    "13 1 0x01 147 39984 4413183375 1048587063591\n"
+                    "name                            type data\n"
+                    "hits                            4    " + std::to_string(hits) + "\n"
+                    "iohits                          4    999999\n"
+                    "misses                          4    " + std::to_string(misses) + "\n"
+                    "demand_data_hits                4    424242\n"
+                    "c                               4    3221225472\n"
+                    "c_min                           4    1073741824\n"
+                    "c_max                           4    8589934592\n"
+                    "size                            4    2147483648\n"
+                    "l2_hits                         4    " + std::to_string(l2_hits) + "\n"
+                    "l2_misses                       4    300\n"
+                    "l2_size                         4    107374182400\n"
+                    "arc_meta_used                   4    12345\n");
+        };
+        arcstats(1000000, 50000, 100);
+        fx.file("spl/kstat/zfs/tank/state", "ONLINE\n");
+        fx.file("spl/kstat/zfs/tank/iostats", "x\n");
+        fx.file("spl/kstat/zfs/back.up 2/state", "DEGRADED\n");
+        fx.file("spl/kstat/zfs/alpha/state", "");
+        fx.file("spl/kstat/zfs/dbufstats", "x\n");
+        fx.file("spl/kstat/zfs/notapool/objset-0x36", "x\n");
+        budyk_linux_set_proc_root(fx.root.c_str());
+
+        budyk_zfs_ctx_c ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        std::unique_ptr<budyk_sample_c> s(new budyk_sample_c());
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        s->timestamp_nanos = 5000000000000ULL;
+        assert(budyk_collect_zfs_linux(&ctx, s.get(), d.get()) == 0);
+        assert(s->zfs.present && ctx.baseline == 1);
+        assert(s->zfs.arc_size == 2147483648ULL && s->zfs.arc_target == 3221225472ULL);
+        assert(s->zfs.arc_min == 1073741824ULL && s->zfs.arc_max == 8589934592ULL);
+        assert(s->zfs.l2_size == 107374182400ULL && s->zfs.arc_hit_percent == 100.0);
+        assert(s->zfs.pools == 3 && s->zfs.pools_unhealthy == 2 && d->npools == 3);
+        assert(std::strcmp(d->pools[0].name, "alpha") == 0);
+        assert(std::strcmp(d->pools[0].state, "UNKNOWN") == 0);
+        assert(std::strcmp(d->pools[1].name, "back.up 2") == 0);
+        assert(std::strcmp(d->pools[1].state, "DEGRADED") == 0);
+        assert(std::strcmp(d->pools[2].name, "tank") == 0);
+        assert(std::strcmp(d->pools[2].state, "ONLINE") == 0);
+
+        arcstats(1008000, 52000, 140);                 // 2 s later
+        s->timestamp_nanos += 2000000000ULL;
+        assert(budyk_collect_zfs_linux(&ctx, s.get(), nullptr) == 0);
+        assert(ctx.baseline == 0 && s->zfs.pools == 3);
+        assert(near(s->zfs.arc_hits_per_sec, 4000.0) && near(s->zfs.arc_misses_per_sec, 1000.0));
+        assert(near(s->zfs.arc_hit_percent, 80.0) && near(s->zfs.l2_hits_per_sec, 20.0));
+
+        fx.file("spl/kstat/zfs/arcstats", "hits 4 5\nsize 4 1\n");    // no misses
+        s->timestamp_nanos += 1000000000ULL;
+        assert(budyk_collect_zfs_linux(&ctx, s.get(), d.get()) == -EPROTO);
+
+        const std::string gone = "rm -rf '" + fx.root + "/spl'";
+        assert(std::system(gone.c_str()) == 0);
+        d->npools = 7;
+        assert(budyk_collect_zfs_linux(&ctx, s.get(), d.get()) == 0);
+        assert(!s->zfs.present && s->zfs.pools == 0 && d->npools == 0);
+        assert(ctx.has_prev == 0 && ctx.baseline == 0);
+        assert(budyk_collect_zfs_linux(nullptr, s.get(), d.get()) == -EINVAL);
         budyk_linux_set_proc_root(nullptr);
     }
 

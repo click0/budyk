@@ -479,6 +479,22 @@ void bind_mounts(lua_State* L, int fs_idx, const budyk_detail_c* d) {
     lua_pop(L, 2);
 }
 
+void bind_pools(lua_State* L, int zfs_idx, const budyk_detail_c* d) {
+    push_collection(L, zfs_idx, "zfs.pools", "pools", has(d, budyk::kDetailPools));
+    const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
+    for (uint32_t i = 0; d != nullptr && i < d->npools; ++i) {
+        const budyk_pool_c& x = d->pools[i];
+        lua_pushstring(L, x.name);
+        push_item(L, items, data, "zfs.pools");
+        lua_pushstring(L, x.state);
+        lua_setfield(L, -2, "state");
+        set_boolean(L, "online", std::strcmp(x.state, "ONLINE") == 0);
+        lua_pop(L, 1);
+    }
+    drop_stale_items(L, items, data);
+    lua_pop(L, 2);
+}
+
 void bind_processes(lua_State* L, int proc_idx, const budyk_detail_c* d) {
     push_collection(L, proc_idx, "proc.top", "top", has(d, budyk::kDetailProcesses));
     const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
@@ -654,6 +670,24 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     set_boolean(L, "present",                  s.cgroup.present);
     lua_pop(L, 1);
 
+    // zfs — the ARC, the L2ARC and the pools' health.
+    push_group_data(L, "zfs", state_of(s.groups, s.baseline, budyk::kGroupZfs));
+    set_integer(L, "arc_size",           static_cast<lua_Integer>(s.zfs.arc_size));
+    set_integer(L, "arc_target",         static_cast<lua_Integer>(s.zfs.arc_target));
+    set_integer(L, "arc_min",            static_cast<lua_Integer>(s.zfs.arc_min));
+    set_integer(L, "arc_max",            static_cast<lua_Integer>(s.zfs.arc_max));
+    set_number (L, "arc_hits_per_sec",   s.zfs.arc_hits_per_sec);
+    set_number (L, "arc_misses_per_sec", s.zfs.arc_misses_per_sec);
+    set_number (L, "arc_hit_percent",    s.zfs.arc_hit_percent);
+    set_integer(L, "l2_size",            static_cast<lua_Integer>(s.zfs.l2_size));
+    set_number (L, "l2_hits_per_sec",    s.zfs.l2_hits_per_sec);
+    set_number (L, "l2_misses_per_sec",  s.zfs.l2_misses_per_sec);
+    set_integer(L, "pools",              static_cast<lua_Integer>(s.zfs.pools));
+    set_integer(L, "pools_unhealthy",    static_cast<lua_Integer>(s.zfs.pools_unhealthy));
+    set_boolean(L, "present",            s.zfs.present);
+    bind_pools(L, -1, d);
+    lua_pop(L, 1);
+
     lua_pushnumber(L, s.uptime_seconds);
     set_global(L, "uptime_seconds");
 }
@@ -727,7 +761,7 @@ namespace {
 // as set: a rule's assignment is found and undone against it.
 const char* const kBound[] = {
     "cpu", "mem", "swap", "load", "disk", "net", "proc", "entropy", "self_",
-    "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "files", "uptime_seconds",
+    "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "zfs", "files", "uptime_seconds",
 };
 constexpr const char* kBoundRegKey = "budyk.bound";
 } // namespace

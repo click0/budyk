@@ -298,9 +298,12 @@ jobs:
       - name: Install toolchain and dependencies
         run: |
           set -ex
+          # zfsutils-linux: zpool(8) for tests/smoke/zfs.sh (the module
+          # is the runner kernel's own).
           .github/scripts/apt-install.sh \
             g++ pkg-config python3 curl \
-            liblua5.4-dev libyaml-dev libargon2-dev libncurses-dev
+            liblua5.4-dev libyaml-dev libargon2-dev libncurses-dev \
+            zfsutils-linux
 
       - name: Configure
         run: |
@@ -398,6 +401,12 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/smoke/cgroup.sh build/src/budyk
 
+      - name: The zfs group against zpool(8), a pool of two files
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/smoke/zfs.sh build/src/budyk
+
       - name: The one-shot commands (suggest-rules, tui) on real data
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
@@ -448,6 +457,21 @@ jobs:
             | sha256sum -c -
           tar xzf "$RUNNER_TEMP/old0812.tar.gz" -C "$RUNNER_TEMP"
           tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.8.12-linux-amd64/budyk" 18788
+
+      # And the v0.8.17 release's (606-byte records, codec v10, the last
+      # before the zfs group).
+      - name: Rings of v0.8.17 converted on start
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/old0817.tar.gz" \
+            https://github.com/click0/budyk/releases/download/v0.8.17/budyk-0.8.17-linux-amd64.tar.gz
+          echo "f6ba86defcf97eab978b680fcf90160525357930d9d0ae8c8fff2eb56ba6549d  $RUNNER_TEMP/old0817.tar.gz" \
+            | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/old0817.tar.gz" -C "$RUNNER_TEMP"
+          tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.8.17-linux-amd64/budyk" 18789
 
       # And rings of this build's own record format (the release before
       # this one, when the codec did not change): used as they are, not
@@ -768,6 +792,7 @@ jobs:
           tests/smoke/crosscheck.sh build/src/budyk
           tests/smoke/net_totals.sh build/src/budyk
           tests/smoke/cgroup.sh build/src/budyk
+          tests/smoke/zfs.sh build/src/budyk
           tests/smoke/cli.sh build/src/budyk
 
       - name: Coverage report (core/ and storage/ >= 85%)
