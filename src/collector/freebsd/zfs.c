@@ -50,12 +50,12 @@ static int under(const int* mib, u_int len, const int* node, u_int node_len) {
     return len > node_len && memcmp(mib, node, node_len * sizeof(int)) == 0;
 }
 
-/* The state of the pool whose node is `node` (named `name`, "kstat.zfs.<pool>"):
- * its child "misc", that one's child "state". Looked for by name, child
- * by child: a pool's name may have dots in it, which sysctlbyname()
- * would take as separators. 1 when found. */
+/* The state of the pool whose node is `node` (named `name`, "kstat.zfs.<pool>",
+ * the pool's name as the kernel has it: each '.' in it written "%25"):
+ * its child "misc", that one's child "state", found child by child (the
+ * state is hidden from the plain walk). 1 when found. */
 static int pool_state(const int* node, u_int len, const char* name, char out[16]) {
-    char misc[600], state[600], seen[600];
+    char misc[1040], state[1040], seen[1040];   /* name: under 1024 */
     snprintf(misc, sizeof(misc), "%s.misc", name);
     snprintf(state, sizeof(state), "%s.misc.state", name);
     if (len + 3 > CTL_MAXNAME) return 0;
@@ -93,7 +93,9 @@ static int pool_state(const int* node, u_int len, const char* name, char out[16]
 }
 
 /* Each child of kstat.zfs with a misc.state under it is a pool; the
- * others are the module's own classes (misc: arcstats, ...). */
+ * others are the module's own classes (misc: arcstats, ...). A pool's
+ * node has the pool's name with each '.' written "%25" by the kernel
+ * (sysctl_escape_name()): a name of 255 bytes is up to 765 there. */
 static void read_pools(budyk_zfs_c* z, budyk_detail_c* d) {
     int top[CTL_MAXNAME];
     size_t top_size = CTL_MAXNAME;
@@ -107,12 +109,14 @@ static void read_pools(budyk_zfs_c* z, budyk_detail_c* d) {
     for (int guard = 0; guard < 4096 && under(cur, cur_len, top, top_len); ++guard) {
         int node[CTL_MAXNAME];
         memcpy(node, cur, (top_len + 1) * sizeof(int));
-        char name[512];
+        char name[1024];
         char state[16];
         if (oid_name(node, top_len + 1, name, sizeof(name)) == 0 &&
             strncmp(name, "kstat.zfs.", 10) == 0 && name[10] != '\0' &&
             pool_state(node, top_len + 1, name, state)) {
-            budyk_zfs_add_pool(z, d, name + 10, state);
+            char pool[256];
+            budyk_zfs_sysctl_unescape(name + 10, pool, sizeof(pool));
+            budyk_zfs_add_pool(z, d, pool, state);
         }
         node[top_len + 1] = INT_MAX;
         if (oid_next(node, top_len + 2, cur, &cur_len) != 0) break;

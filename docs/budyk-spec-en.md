@@ -117,7 +117,7 @@ This is the critical phase. FreeBSD has **no** `/proc` by default and will **nev
 | Threads total | `/proc/*/status` | `kinfo_proc.ki_numthreads` | ditto |
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` from `libutil` | `<libutil.h>` + `-lutil` |
 | cgroup limits and use (as implemented: the `cgroup` group) | `/proc/self/cgroup` + `/proc/self/mountinfo`, then v2's `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, or v1's memory, cpu, cpuacct and cpuset hierarchies | none (no cgroups; rctl(8) limits are not read) | file reads |
-| ZFS: ARC, L2ARC, pools' health (as implemented: the `zfs` group, the `zfs.pools` list) | `/proc/spl/kstat/zfs/arcstats`; each pool's `/proc/spl/kstat/zfs/<pool>/state` | `sysctl kstat.zfs.misc.arcstats.*`; each pool's `kstat.zfs.<pool>.misc.state`, found by walking the OIDs (`CTL_SYSCTL_NEXTNOSKIP`: the state is hidden from `sysctl -a`, and a pool's name may have dots in it) | file reads / `sysctl(3)` |
+| ZFS: ARC, L2ARC, pools' health (as implemented: the `zfs` group, the `zfs.pools` list) | `/proc/spl/kstat/zfs/arcstats`; each pool's `/proc/spl/kstat/zfs/<pool>/state` | `sysctl kstat.zfs.misc.arcstats.*`; each pool's `kstat.zfs.<pool>.misc.state`, found by walking the OIDs (`CTL_SYSCTL_NEXTNOSKIP`: the state is hidden from `sysctl -a`; a dot in a pool's name is `%25` in its node's) | file reads / `sysctl(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA | nvidia-smi/NVML | NVML on FreeBSD via driver — FreeBSD impl is a stub or via `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
 

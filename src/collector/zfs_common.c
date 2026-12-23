@@ -148,3 +148,17 @@ void budyk_zfs_sort_pools(budyk_detail_c* d) {
     if (d == NULL || d->npools < 2) return;
     qsort(d->pools, d->npools, sizeof(d->pools[0]), by_name);
 }
+
+void budyk_zfs_sysctl_unescape(const char* in, char* out, size_t cap) {
+    if (out == NULL || cap == 0) return;
+    size_t o = 0;
+    for (size_t i = 0; in != NULL && in[i] != '\0' && o + 1 < cap;) {
+        if (in[i] == '%' && in[i + 1] == '2' && in[i + 2] == '5') {
+            out[o++] = '.';
+            i += 3;
+        } else {
+            out[o++] = in[i++];
+        }
+    }
+    out[o] = '\0';
+}

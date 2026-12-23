@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # The zfs group against ZFS's own tools. A pool of two files, mirrored,
-# named with a dot in it (budyk.t<pid>: sysctlbyname() would take the dot
-# for a separator, and the FreeBSD collector walks the OIDs instead):
+# named with a dot in it (budyk.t<pid>: FreeBSD's kernel writes it %25 in
+# the pool's sysctl node, and the collector reads it back as the dot):
 #   - every imported pool is in zfs.pools with zpool(8)'s health, and the
 #     counts are theirs; the ARC's limits are the kernel's;
 #   - with one file offline the pool is DEGRADED, pools_unhealthy counts

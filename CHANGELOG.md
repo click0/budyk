@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the dashboard: a row and a pools table where ZFS is loaded, and an
   ARC hit % chart. Linux reads `/proc/spl/kstat/zfs`; FreeBSD the
   `kstat.zfs` sysctls, each pool's state found by walking them, as
-  `sysctl -a` does not list it and a pool's name may have dots in it.
+  `sysctl -a` does not list it (a dot in a pool's name is `%25` there,
+  read back as the dot).
   `tests/smoke/zfs.sh` checks it against `zpool(8)`: a mirror of two
   files, DEGRADED with one offline, a rule's alert, ONLINE again.
 

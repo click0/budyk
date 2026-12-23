@@ -117,7 +117,7 @@
 | Threads total | `/proc/*/status` | `kinfo_proc.ki_numthreads` | ditto |
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` з `libutil` | `<libutil.h>` + `-lutil` |
 | Ліміти й використання cgroup (як реалізовано: група `cgroup`) | `/proc/self/cgroup` + `/proc/self/mountinfo`, далі у v2 `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, або ієрархії memory, cpu, cpuacct і cpuset у v1 | немає (cgroup немає; ліміти rctl(8) не читаються) | читання файлів |
-| ZFS: ARC, L2ARC, стан пулів (як реалізовано: група `zfs`, список `zfs.pools`) | `/proc/spl/kstat/zfs/arcstats`; `/proc/spl/kstat/zfs/<pool>/state` кожного пулу | `sysctl kstat.zfs.misc.arcstats.*`; `kstat.zfs.<pool>.misc.state` кожного пулу, знайдений обходом OID (`CTL_SYSCTL_NEXTNOSKIP`: стан прихований від `sysctl -a`, а в імені пулу бувають крапки) | читання файлів / `sysctl(3)` |
+| ZFS: ARC, L2ARC, стан пулів (як реалізовано: група `zfs`, список `zfs.pools`) | `/proc/spl/kstat/zfs/arcstats`; `/proc/spl/kstat/zfs/<pool>/state` кожного пулу | `sysctl kstat.zfs.misc.arcstats.*`; `kstat.zfs.<pool>.misc.state` кожного пулу, знайдений обходом OID (`CTL_SYSCTL_NEXTNOSKIP`: стан прихований від `sysctl -a`; крапка в імені пулу записана у вузлі як `%25`) | читання файлів / `sysctl(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA | nvidia-smi/NVML | NVML на FreeBSD через драйвер — FreeBSD реалізація — заглушка або через `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
 

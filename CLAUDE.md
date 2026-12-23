@@ -88,8 +88,9 @@ the code still differ, the code wins and this file says how.
   `state`), FreeBSD `kstat.zfs.misc.arcstats.*` and each pool's
   `kstat.zfs.<pool>.misc.state`, a raw kstat hidden from `sysctl -a`
   (CTLFLAG_SKIP) and found by walking the OIDs with
-  `CTL_SYSCTL_NEXTNOSKIP` (a pool's name may have dots in it, which
-  sysctlbyname() would split). No ZFS loaded is present = false; the
+  `CTL_SYSCTL_NEXTNOSKIP`; the kernel writes each dot of a node's name
+  as `%25` (`sysctl_escape_name()`), turned back into the pool's name
+  (`budyk_zfs_sysctl_unescape()`). No ZFS loaded is present = false; the
   ARC's first read and a read after its counters went back (the
   module loaded anew) are a baseline, and the `zfs.pools` list (each
   pool and its state, by name) goes with its group.

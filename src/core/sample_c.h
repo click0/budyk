@@ -606,13 +606,18 @@ int budyk_collect_zfs_freebsd(budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_det
  *   counter went back;
  * - one pool counted into z (pools, and pools_unhealthy when its state
  *   is not ONLINE) and listed in d when d is not NULL and has room;
- * - d's pools sorted by name. */
+ * - d's pools sorted by name;
+ * - a sysctl node's name as the pool's (FreeBSD): the kernel writes each
+ *   '.' of a node's name as "%25" (kern_sysctl.c, sysctl_escape_name()),
+ *   turned back here into out (cap bytes, cut to fit); a pool's name has
+ *   no '%' of its own. */
 int  budyk_zfs_arcstats_line(const char* line, budyk_arcstats_c* a);
 void budyk_zfs_pool_state(const char* text, char out[16]);
 void budyk_zfs_arc_totals(budyk_zfs_ctx_c* ctx, const budyk_arcstats_c* a,
                           uint64_t now_ns, budyk_zfs_c* z);
 void budyk_zfs_add_pool(budyk_zfs_c* z, budyk_detail_c* d, const char* name, const char* state);
 void budyk_zfs_sort_pools(budyk_detail_c* d);
+void budyk_zfs_sysctl_unescape(const char* in, char* out, size_t cap);
 
 /// FreeBSD collectors. Same shape as Linux ones; built only when
 /// BUDYK_PLATFORM=freebsd. Returns 0 on success, negative errno on failure.

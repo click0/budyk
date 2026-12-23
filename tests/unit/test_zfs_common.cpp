@@ -154,6 +154,36 @@ int main() {
         assert(longest == d->pools[0].name);
     }
 
+    // 5. FreeBSD's sysctl node of a pool: each '.' of its name written
+    //    "%25" by the kernel, turned back; a '%' not of "%25" stays (no
+    //    pool has one); cut to the buffer, never past it.
+    {
+        char out[256];
+        budyk_zfs_sysctl_unescape("budyk%25t5569", out, sizeof(out));
+        assert(std::strcmp(out, "budyk.t5569") == 0);
+        budyk_zfs_sysctl_unescape("%25a%25%25b%25", out, sizeof(out));
+        assert(std::strcmp(out, ".a..b.") == 0);
+        budyk_zfs_sysctl_unescape("tank", out, sizeof(out));
+        assert(std::strcmp(out, "tank") == 0);
+        budyk_zfs_sysctl_unescape("a%2", out, sizeof(out));
+        assert(std::strcmp(out, "a%2") == 0);
+        budyk_zfs_sysctl_unescape("50%off%2x", out, sizeof(out));
+        assert(std::strcmp(out, "50%off%2x") == 0);
+        char small[4];
+        budyk_zfs_sysctl_unescape("ab%25cd", small, sizeof(small));
+        assert(std::strcmp(small, "ab.") == 0);
+        budyk_zfs_sysctl_unescape("abc", small, 1);
+        assert(small[0] == '\0');
+        // The longest: 255 bytes of name, every other a dot, 765 escaped.
+        std::string esc, plain;
+        for (int i = 0; i < 255; ++i) {
+            esc += i % 2 == 0 ? "p" : "%25";
+            plain += i % 2 == 0 ? 'p' : '.';
+        }
+        budyk_zfs_sysctl_unescape(esc.c_str(), out, sizeof(out));
+        assert(plain == out);
+    }
+
     std::printf("test_zfs_common: PASS\n");
     return 0;
 }
