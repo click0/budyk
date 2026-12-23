@@ -56,6 +56,13 @@ int finish(int fd, int err) {
 }
 
 // A connection through `c` to the listener `l`, one byte each way.
+#ifdef BUDYK_FREEBSD
+// The SIGTRAPs of PROC_TRAPCAP_CTL: one for each call capability mode
+// refused.
+volatile sig_atomic_t g_traps = 0;
+void count_trap(int) { g_traps = g_traps + 1; }
+#endif
+
 void round_trip(Connector* c, int l) {
     int err = -1;
     const int fd = c->connect(&err);
@@ -136,8 +143,10 @@ int main() {
 #ifdef BUDYK_FREEBSD
     // 5. In capability mode: the caller's own connect() is refused, the
     //    helper's connection still comes, and stop() makes no call the
-    //    mode refuses (wait4 was one: PROC_TRAPCAP_CTL makes any a
-    //    SIGTRAP). The helper, its socket closed, ends and init reaps it.
+    //    mode refuses (wait4 was one). PROC_TRAPCAP_CTL, set before
+    //    cap_enter (procctl is refused after it), makes each refusal a
+    //    SIGTRAP, counted: the connect() alone. The helper, its socket
+    //    closed, ends and init reaps it.
     std::fflush(nullptr);
     int hp[2];
     assert(::pipe2(hp, O_CLOEXEC) == 0);
@@ -145,23 +154,30 @@ int main() {
     assert(child >= 0);
     if (child == 0) {
         ::close(hp[0]);
+        struct sigaction sa{};
+        sa.sa_handler = count_trap;
+        ::sigemptyset(&sa.sa_mask);
+        assert(::sigaction(SIGTRAP, &sa, nullptr) == 0);
+        int trap = PROC_TRAPCAP_CTL_ENABLE;
+        assert(::procctl(P_PID, ::getpid(), PROC_TRAPCAP_CTL, &trap) == 0);
         Connector c;
         assert(c.start(addr) == 0);
         const pid_t helper = c.pid();
         assert(::write(hp[1], &helper, sizeof(helper)) == static_cast<ssize_t>(sizeof(helper)));
         bool entered = false;
         assert(sandbox_enter(&entered) == 0 && entered);
+        assert(g_traps == 0);
         const int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         assert(s >= 0);
         errno = 0;
         assert(::connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 &&
                errno == ECAPMODE);
+        assert(g_traps == 1);
         ::close(s);
-        int trap = PROC_TRAPCAP_CTL_ENABLE;
-        assert(::procctl(P_PID, ::getpid(), PROC_TRAPCAP_CTL, &trap) == 0);
         round_trip(&c, l);
         c.stop();
         assert(c.pid() == -1);
+        assert(g_traps == 1);
         ::_exit(0);
     }
     ::close(hp[1]);
