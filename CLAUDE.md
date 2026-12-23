@@ -202,6 +202,26 @@ the code still differ, the code wins and this file says how.
   bytes at least, or serve stops); without one, /metrics is open where
   the API is and refused with a password on; a session is let in.
 - **TUI:** ncurses; polls `/api/samples` once a second.
+- **Capability mode (FreeBSD, `src/util/sandbox.*`):** `fsck`,
+  `suggest-rules` and `tui` read what comes from outside in capsicum's
+  capability mode. Each opens what it needs first, limits it
+  (`sandbox_limit_dir()`: the data_dir to reading its files, writing
+  them for `fsck --repair`; `sandbox_limit_stdio()`: no TIOCSTI;
+  `sandbox_limit_write()`, `sandbox_limit_dir_create()`: the
+  `--output` that is there, or its directory), and enters it
+  (`sandbox_enter()`, the time zone and strerror()'s catalogue read
+  first); a failure there is said and exits. The rings are then reached
+  through the data_dir's descriptor (`RingFile::open_read_only_at()`,
+  `open_existing_at()`: no O_CREAT, `check_ring_at()`,
+  `DetailStore::open_read_only_at()`); `suggest-rules --ai` enters only
+  once the reply is in (curl is a program), and writes its `--output`
+  as before: made or emptied only when the rules are written. The TUI
+  makes its screen first (`newterm()`, then `endwin()` until it is
+  drawn) and its connections through `Connector` (`src/tui/connector.*`):
+  a helper forked before, which connects to the one address and hands
+  each socket over (SCM_RIGHTS). The daemon is not in it: its
+  collectors read sysctls, jails and mount points by name. On Linux
+  every call is 0 and does nothing (`sandbox_supported()`).
 - **Alerts:** every alert is logged, queued by `LuaEngine::raise_alert()`
   for the serve loop (WebSocket frame `{"alerts":[...]}`, the last 100 for
   `/api/alerts`) and sent to ntfy / Discord / Telegram / SMTP / Twilio
@@ -302,7 +322,7 @@ src/core/          — Sample struct, codec, metric_set, json_text, endian.h, cl
                      (C++, no I/O)
 src/util/          — shared helpers that need I/O or a library: the data_dir
                      lock (dir_lock), private temp files (tmpfile), libyaml
-                     DOM lookups (yaml_dom)
+                     DOM lookups (yaml_dom), capability mode (sandbox)
 src/collector/     — platform metric collection (plain C)
   freebsd/         — sysctl, devstat, kvm, getifaddrs
   linux/           — /proc, /sys parsers
@@ -318,7 +338,7 @@ src/security/      — file watcher (inotify / kqueue) feeding the `files` Lua g
 src/ai/            — rule suggestions (Tier A: local stats; Tier B: LLM via curl)
 src/web/           — HTTP + WebSocket server, auth (Argon2id), sessions, login
                      throttle, JSON, embedded SPA, the Prometheus text (prometheus)
-src/tui/           — ncurses terminal UI
+src/tui/           — ncurses terminal UI; its connection helper (connector)
 src/config/        — YAML config loader (libyaml)
 src/daemon/        — the daemon: serve.cpp (loop, signals, reload, shutdown),
                      router.cpp (HTTP routes behind RouterDeps, testable without

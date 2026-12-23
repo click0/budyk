@@ -49,6 +49,10 @@ public:
     /// of a size over 0 opened, else -3 (the L2 ring did not), -4 (the
     /// L1 ring did not, the L2 ring did), -1 or -2 as init().
     int  open_read_only(const char* data_dir, int l2_mb, int l1_mb);
+    /// open_read_only() of the rings in the directory `dirfd`: what
+    /// suggest-rules reads in capability mode, where the data_dir is
+    /// reached by its descriptor alone.
+    int  open_read_only_at(int dirfd, int l2_mb, int l1_mb);
     const std::string& last_error() const;
 
     /// Records init() counted in past a ring's write index (a crash
@@ -105,8 +109,11 @@ private:
     int  write(RingFile* ring, const DetailTick& t);
     int  feed(DetailAggregator* agg, RingFile* ring, uint64_t window_ns, const DetailTick& t);
     int  flush(DetailAggregator* agg, RingFile* ring);
-    bool open_ring(const char* data_dir, const char* leaf, uint8_t tier, int mb, RingFile* ring,
-                   bool read_only);
+    /// Opens the ring `leaf` in `data_dir`, or in the directory `dirfd`
+    /// when `data_dir` is null (a read-only open only).
+    bool open_ring(int dirfd, const char* data_dir, const char* leaf, uint8_t tier, int mb,
+                   RingFile* ring, bool read_only);
+    int  open_read_only_impl(int dirfd, const char* data_dir, int l2_mb, int l1_mb);
     int  query_ring(const RingFile* ring, uint64_t since_ns, uint64_t until_ns, size_t max_ticks,
                     uint32_t kinds, const std::string& name, std::vector<DetailTick>* out) const;
 

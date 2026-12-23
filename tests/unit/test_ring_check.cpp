@@ -178,6 +178,22 @@ int main() {
         put_record(p, 10, other);
         c = check(p, false);
         assert(c.unindexed == 0 && !c.errors());
+
+        // Through the data_dir's descriptor, as fsck in capability mode
+        // checks and repairs: the same, and nothing made in the directory.
+        set_write_idx(p, 8);
+        const int dfd = ::open(d.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        assert(dfd >= 0);
+        assert(check_ring_at(dfd, "tier3.ring", false, 0, &c) == 0);
+        assert(c.header_rc == 0 && c.records == 8 && c.unindexed == 2 && c.recovered == 0);
+        assert(check_ring_at(dfd, "tier3.ring", true, 0, &c) == 0);
+        assert(c.unindexed == 2 && c.recovered == 2);
+        assert(check_ring_at(dfd, "tier3.ring", false, 0, &c) == 0);
+        assert(c.records == 10 && c.unindexed == 0);
+        assert(check_ring_at(dfd, "tier2.ring", true, 0, &c) == 0);
+        assert(c.header_rc == -3 && c.header_errno == ENOENT);
+        assert(::access((d + "/tier2.ring").c_str(), F_OK) != 0);   // not made
+        ::close(dfd);
         rmrf(d);
     }
 

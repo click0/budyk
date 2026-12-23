@@ -2,6 +2,8 @@
 #include "tui/tui.h"
 
 #include "core/json_text.h"
+#include "tui/connector.h"
+#include "util/sandbox.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -43,6 +45,10 @@ bool g_tui_in_curses = false;
 bool g_tui_quit_key  = false;
 
 bool quit_requested() { return g_tui_interrupted != 0 || g_tui_quit_key; }
+
+// In capability mode the connections are the helper's to make (FreeBSD:
+// connect(2) is refused there); null, the TUI makes its own.
+Connector* g_connector = nullptr;
 
 // A key typed while a request waits: `q`, `Q` or a lone Escape is the
 // quit; an Escape followed at once by more bytes is a key sequence (an
@@ -154,15 +160,24 @@ int http_request(const char* host, int port, const char* method,
         g_http_errno = err;
         return code;
     };
-    int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (fd < 0) { g_http_errno = errno; return -1; }
-
-    sockaddr_in sa{};
-    sa.sin_family = AF_INET;
-    sa.sin_port   = htons(static_cast<uint16_t>(port));
-    if (::inet_pton(AF_INET, host, &sa.sin_addr) != 1) { ::close(fd); return -2; }
-    if (::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) != 0) {
-        int err = errno;
+    int fd  = -1;
+    int err = 0;   // the connect's errno; EINPROGRESS: under way
+    if (g_connector != nullptr) {
+        fd = g_connector->connect(&err);
+        if (fd < 0) {
+            g_http_errno = err;
+            return -3;
+        }
+    } else {
+        fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (fd < 0) { g_http_errno = errno; return -1; }
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port   = htons(static_cast<uint16_t>(port));
+        if (::inet_pton(AF_INET, host, &sa.sin_addr) != 1) { ::close(fd); return -2; }
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) != 0) err = errno;
+    }
+    if (err != 0) {
         if (err == EINPROGRESS && wait_ready(fd, POLLOUT, deadline)) {
             socklen_t len = sizeof(err);
             if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) err = errno;
@@ -565,6 +580,44 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
     if (host == nullptr || *host == '\0') host = "127.0.0.1";
     if (port <= 0)                        port = 8080;
 
+    // Capability mode (FreeBSD): what the daemon sends is read with no
+    // path, no connection and no program within reach. What the TUI needs
+    // of those is had first: the locale, the terminal's description (the
+    // screen is made now and put aside until it is drawn: endwin()), and
+    // the helper that makes the connections (Connector). A terminal that
+    // cannot be had leaves it out: initscr() says why below, as before.
+    Connector connector;
+    struct ConnectorUnset {
+        ~ConnectorUnset() { g_connector = nullptr; }
+    } connector_unset;
+    bool screen_made = false;
+    if (sandbox_supported()) {
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_port   = htons(static_cast<uint16_t>(port));
+        if (::inet_pton(AF_INET, host, &sa.sin_addr) == 1) {
+            std::setlocale(LC_ALL, "");
+            if (::newterm(nullptr, stdout, stdin) != nullptr) {
+                ::endwin();
+                screen_made = true;
+                int rc = connector.start(sa);
+                if (rc != 0) {
+                    std::fprintf(stderr, "budyk tui: cannot start the connection helper: %s\n",
+                                 std::strerror(-rc));
+                    return -1;
+                }
+                g_connector = &connector;
+                rc = sandbox_limit_stdio(true);
+                if (rc == 0) rc = sandbox_enter();
+                if (rc != 0) {
+                    std::fprintf(stderr, "budyk tui: cannot enter capability mode: %s\n",
+                                 std::strerror(-rc));
+                    return -1;
+                }
+            }
+        }
+    }
+
     // Log in before taking over the screen, if the daemon asks for it.
     // The password stays in memory so an expired session (24 h, or a
     // daemon restart without persist_sessions) can be renewed silently.
@@ -636,9 +689,12 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
 
     // --- ncurses init --------------------------------------------------------
     // The locale's character set (UTF-8): names are drawn as characters,
-    // not as their bytes.
-    std::setlocale(LC_ALL, "");
-    ::initscr();
+    // not as their bytes. A screen made above comes back at the first
+    // refresh().
+    if (!screen_made) {
+        std::setlocale(LC_ALL, "");
+        ::initscr();
+    }
     ::cbreak();
     ::noecho();
     ::curs_set(0);

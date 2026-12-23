@@ -46,16 +46,26 @@ bool header_is_blank(int fd) {
 } // namespace
 
 int RingFile::open(const char* path, uint8_t tier, uint32_t record_size, uint64_t capacity) {
-    return open_impl(path, tier, record_size, capacity, false);
+    return open_impl(AT_FDCWD, path, tier, record_size, capacity, false, true);
 }
 
 int RingFile::open_read_only(const char* path, uint8_t tier, uint32_t record_size,
                              uint64_t capacity) {
-    return open_impl(path, tier, record_size, capacity, true);
+    return open_impl(AT_FDCWD, path, tier, record_size, capacity, true, false);
 }
 
-int RingFile::open_impl(const char* path, uint8_t tier, uint32_t record_size,
-                        uint64_t capacity, bool read_only) {
+int RingFile::open_read_only_at(int dirfd, const char* name, uint8_t tier,
+                                uint32_t record_size, uint64_t capacity) {
+    return open_impl(dirfd, name, tier, record_size, capacity, true, false);
+}
+
+int RingFile::open_existing_at(int dirfd, const char* name, uint8_t tier,
+                               uint32_t record_size, uint64_t capacity) {
+    return open_impl(dirfd, name, tier, record_size, capacity, false, false);
+}
+
+int RingFile::open_impl(int dirfd, const char* path, uint8_t tier, uint32_t record_size,
+                        uint64_t capacity, bool read_only, bool create) {
     last_errno_ = 0;
     if (fd_ >= 0)                    return -1;  // already open
     if (record_size == 0 || capacity == 0) return -2;
@@ -77,12 +87,15 @@ int RingFile::open_impl(const char* path, uint8_t tier, uint32_t record_size,
     // whatever budyk's user had put there under a ring's name (a link to
     // a root-owned file, sized and given a header), as the lock already
     // refuses. O_NONBLOCK: a FIFO there held the open (fsck, suggest-rules).
-    int fd = read_only ? ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-                       : ::open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    const int mode = read_only ? O_RDONLY : create ? O_RDWR | O_CREAT : O_RDWR;
+    int fd = ::openat(dirfd, path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) {
         last_errno_ = errno;
         struct stat lst{};
-        if (::lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) { last_errno_ = 0; return -17; }
+        if (::fstatat(dirfd, path, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode)) {
+            last_errno_ = 0;
+            return -17;
+        }
         return -3;
     }
 
@@ -91,7 +104,7 @@ int RingFile::open_impl(const char* path, uint8_t tier, uint32_t record_size,
     if (!S_ISREG(st.st_mode))        { ::close(fd); return -18; }
     if (st.st_nlink > 1)             { ::close(fd); return -19; }
     bool fresh = (st.st_size == 0);
-    if (fresh && read_only)          { ::close(fd); return -6; }
+    if (fresh && !create)            { ::close(fd); return -6; }
 
     if (fresh) {
         if (::ftruncate(fd, static_cast<off_t>(file_bytes)) != 0) {
@@ -99,7 +112,7 @@ int RingFile::open_impl(const char* path, uint8_t tier, uint32_t record_size,
         }
     } else if (static_cast<uint64_t>(st.st_size) != file_bytes) {
         ::close(fd); return -6;
-    } else if (!read_only && header_is_blank(fd)) {
+    } else if (create && header_is_blank(fd)) {
         // Sized but never given its header: a start that died between
         // the ftruncate and the header (a full disk, before the header
         // went through pwrite; a SIGKILL). It holds nothing: made anew,
@@ -205,13 +218,17 @@ void RingFile::note_step_back(uint64_t logical) {
 }
 
 int RingFile::read_header(const char* path, Header* out, int* err) {
+    return read_header_at(AT_FDCWD, path, out, err);
+}
+
+int RingFile::read_header_at(int dirfd, const char* path, Header* out, int* err) {
     if (err != nullptr) *err = 0;
     if (path == nullptr || out == nullptr) return -2;
-    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    const int fd = ::openat(dirfd, path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         const int e = errno;
         struct stat lst{};
-        if (::lstat(path, &lst) == 0 && S_ISLNK(lst.st_mode)) return -17;
+        if (::fstatat(dirfd, path, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode)) return -17;
         if (err != nullptr) *err = e;
         return -3;
     }

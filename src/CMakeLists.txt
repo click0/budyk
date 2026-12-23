@@ -70,6 +70,7 @@ target_include_directories(budyk_collector PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # DOM lookups. libyaml is budyk_yaml (the top-level CMakeLists.txt).
 add_library(budyk_util STATIC
     util/dir_lock.cpp
+    util/sandbox.cpp
     util/text_file.cpp
     util/tmpfile.cpp
     util/yaml_dom.cpp
@@ -168,9 +169,10 @@ target_include_directories(budyk_web PRIVATE ${ARGON2_INCLUDE_DIR})
 
 # TUI
 add_library(budyk_tui STATIC
+    tui/connector.cpp
     tui/tui.cpp
 )
-target_link_libraries(budyk_tui PRIVATE budyk_core)
+target_link_libraries(budyk_tui PRIVATE budyk_core budyk_util)
 # ncurses from FreeBSD base, the wide library: with the narrow one a
 # process name in UTF-8 came out as `~Aе~@ве~@`. FindCurses's own wide
 # search wants the header under ncursesw/, which FreeBSD does not have, so

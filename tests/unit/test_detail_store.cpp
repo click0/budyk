@@ -1078,6 +1078,22 @@ void test_read_only() {
         // Nothing stored, nothing flushed.
         assert(r.store(disk_tick(300 * kSec, Level::L2, 1)) == -1);
         r.close();
+        // Through the data_dir's descriptor (suggest-rules in capability
+        // mode): the same ticks.
+        const int dfd = ::open(d.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        assert(dfd >= 0);
+        DetailStore at;
+        assert(at.open_read_only_at(dfd, 1, 1) == 0);
+        assert(at.has(Level::L2) && at.has(Level::L1) && at.last_error().empty());
+        at.set_fold_windows(10 * kSec, 60 * kSec);
+        std::vector<DetailTick> same;
+        assert(at.query_all(0, 0, SIZE_MAX, kDetailDisks, "", &same) == 7);
+        assert(same.back().disks[0].read_bytes_per_sec == 9);
+        at.close();
+        DetailStore at_off;
+        assert(at_off.open_read_only_at(dfd, 1, 0) == 0 && !at_off.has(Level::L1));
+        at_off.close();
+        ::close(dfd);
         DetailStore again;
         assert(again.init(d.c_str(), 1, 1) == 0);
         std::vector<DetailTick> all;

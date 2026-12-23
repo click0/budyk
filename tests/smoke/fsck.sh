@@ -50,10 +50,32 @@ stop() {
     PID=
 }
 fail=0
+# FreeBSD: each fsck runs under ktrace(1), and one that got to the rings
+# read them in capability mode, capsicum(4): cap_enter returned 0, and
+# nothing after it was refused (a CAP record: a path, a connection, a
+# right its descriptor lacks).
+KTRACE=
+if [ "$(uname -s)" = FreeBSD ] && command -v ktrace > /dev/null 2>&1; then
+    KTRACE="ktrace -f $DIR/kt -t cp"
+fi
+caprun=0
+cap_check() {   # cap_check <what> <its output>: after a run under $KTRACE
+    [ -n "$KTRACE" ] || return 0
+    grep -q "ring.* checked" "$2" || return 0   # it stopped before the rings
+    why=$(kdump -f "$DIR/kt" | awk '
+        $3 == "RET" && $4 == "cap_enter" && $5 == "0" { on[$1] = 1; any = 1; next }
+        ($1 in on) && $3 == "CAP" { print; bad = 1; exit }
+        END { if (!any && !bad) print "no cap_enter that returned 0" }')
+    if [ -n "$why" ]; then
+        echo "FAIL: $1: not in capability mode, or refused there: $why"; fail=1
+    else
+        caprun=$((caprun + 1))
+    fi
+}
 expect_fsck() {   # expect_fsck <exit status> <text in the output> <args...>
     want=$1; text=$2; shift 2
     set +e
-    "$BIN" fsck "$@" > "$DIR/fsck.out" 2>&1
+    $KTRACE "$BIN" fsck "$@" > "$DIR/fsck.out" 2>&1
     got=$?
     set -e
     if [ "$got" -ne "$want" ] || ! grep -qF -- "$text" "$DIR/fsck.out"; then
@@ -61,6 +83,7 @@ expect_fsck() {   # expect_fsck <exit status> <text in the output> <args...>
     else
         echo "ok   budyk fsck $* -> $got ($text)"
     fi
+    cap_check "budyk fsck $*" "$DIR/fsck.out"
 }
 # write_idx is the little-endian u64 at offset 28 of a ring's header.
 widx() {   # widx <ring> [new value]: print it, or set it
@@ -216,7 +239,8 @@ mv "$DIR/agree/tier2.ring" "$DIR/agree/swap"
 mv "$DIR/agree/tier3.ring" "$DIR/agree/tier2.ring"
 mv "$DIR/agree/swap" "$DIR/agree/tier3.ring"
 st=0
-"$BIN" fsck "$DIR/agree" > "$DIR/agree.out" 2>&1 || st=$?
+$KTRACE "$BIN" fsck "$DIR/agree" > "$DIR/agree.out" 2>&1 || st=$?
+cap_check "budyk fsck (a ring the daemon would refuse)" "$DIR/agree.out"
 if [ "$st" = 4 ] && grep -q "tier2.ring: written for tier 3, opened as tier 2" "$DIR/agree.out"; then
     echo "ok   fsck: a ring under another tier's name is a problem (exit 4)"
 else
@@ -225,7 +249,8 @@ fi
 cp "$DIR/config.yaml" "$DIR/size.yaml"
 printf 'storage: { tier1_max_mb: 7 }\n' >> "$DIR/size.yaml"
 st=0
-"$BIN" fsck --config "$DIR/size.yaml" > "$DIR/size.out" 2>&1 || st=$?
+$KTRACE "$BIN" fsck --config "$DIR/size.yaml" > "$DIR/size.out" 2>&1 || st=$?
+cap_check "budyk fsck --config (another size)" "$DIR/size.out"
 if [ "$st" = 4 ] && grep -q "tier1.ring: holds .* records, budyk serve opens it for .* (this config)" "$DIR/size.out"; then
     echo "ok   fsck --config: a ring of another size than the config's is a problem (exit 4)"
 else
@@ -235,7 +260,8 @@ mkdir "$DIR/fifo"
 mkfifo "$DIR/fifo/tier1.ring"
 ln -s "$DIR/data/tier2.ring" "$DIR/fifo/tier2.ring"
 st=0
-timeout 10 "$BIN" fsck "$DIR/fifo" > "$DIR/fifo.out" 2>&1 || st=$?
+timeout 10 $KTRACE "$BIN" fsck "$DIR/fifo" > "$DIR/fifo.out" 2>&1 || st=$?
+cap_check "budyk fsck (a FIFO and a link)" "$DIR/fifo.out"
 if [ "$st" = 4 ] && grep -q "tier1.ring: .*not a regular file" "$DIR/fifo.out" &&
    grep -q "tier2.ring: .*symbolic link" "$DIR/fifo.out"; then
     echo "ok   fsck: a FIFO and a symbolic link under a ring's name are refused, not opened"
@@ -243,6 +269,13 @@ else
     echo "FAIL: fsck on a FIFO and a link: exit $st: $(cat "$DIR/fifo.out")"; fail=1
 fi
 
+if [ -n "$KTRACE" ]; then
+    if [ "$caprun" -ge 10 ]; then
+        echo "ok   $caprun fsck runs read the rings in capability mode, nothing refused there"
+    else
+        echo "FAIL: only $caprun fsck runs were seen in capability mode"; fail=1
+    fi
+fi
 if grep -qE 'ERROR: (Address|Leak)Sanitizer|ThreadSanitizer|runtime error:' "$DIR/log" "$DIR/fsck.out"; then
     echo "FAIL: sanitizer report"; fail=1
 fi

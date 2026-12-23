@@ -209,14 +209,30 @@ int main() {
         assert(entries(tmp) == 0);                     // all four unlinked
         assert(::access("PWNED", F_OK) != 0 && ::access("PWNED2", F_OK) != 0);
 
+        // llm_request(): the same request, the reply as it came, its
+        // rules not yet taken out (suggest-rules reads them in capability
+        // mode).
+        std::string body;
+        assert(llm_request("SECRET_KEY", "summary", &body, &why) == 0);
+        assert(contains(body, "\"stop_reason\"") && contains(body, "\"text\""));
+        std::string rules;
+        assert(llm_rules_from_reply(body, &rules, &why) == 0 && rules == out);
+        assert(entries(tmp) == 0);
+        assert(llm_request("", "summary", &body, &why) == -1);
+        assert(llm_request("k", "summary", nullptr) == -1);
+
         set_mode("fail");
         assert(suggest_rules_llm("SECRET_KEY", "summary", &out, &why) == -4);
+        assert(llm_request("SECRET_KEY", "summary", &body, &why) == -4);
         assert(contains(why, "status 6") && contains(why, "Could not resolve host"));
         assert(entries(tmp) == 0);
 
         set_mode("apierr");
         assert(suggest_rules_llm("SECRET_KEY", "summary", &out, &why) == -5);
         assert(contains(why, "authentication_error"));
+        assert(llm_request("SECRET_KEY", "summary", &body, &why) == 0);   // the reply, as it came
+        assert(contains(body, "authentication_error"));
+        assert(llm_rules_from_reply(body, &rules, &why) == -5);
 
         // A reply cut off at max_tokens is refused: it ends mid-rule, and
         // was written out as it was.

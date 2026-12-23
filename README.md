@@ -135,6 +135,9 @@ single dashboard that combines servers isn't part of budyk yet.
 - **Prometheus export:** `GET /metrics` serves every reading in
   Prometheus's text format, each core, disk, interface, filesystem,
   pool and jail labelled; a scrape does not wake collection.
+- **Capability mode (FreeBSD):** `fsck`, `suggest-rules` and the TUI
+  read rings, an LLM's reply and the daemon's replies in capsicum's
+  capability mode: no path, connection or program within reach.
 - **Incident response:** a file-change watcher (`/etc/sudoers`,
   `/etc/passwd`, …) and `freeze()` / `unfreeze()` to pause a runaway
   process. Both are off by default.
@@ -901,6 +904,23 @@ How the token is checked:
 
 Other versions and systems aren't tested. NetBSD and OpenBSD have no
 collector yet.
+
+### Capability mode on FreeBSD
+
+`budyk fsck`, `budyk suggest-rules` and `budyk tui` read what comes
+from outside in capability mode, `capsicum(4)`: a ring file budyk's
+user wrote (`fsck` is often run as root), an LLM's reply, the daemon's
+replies. Each opens what it needs first (the data directory, the
+`--output` file or its directory, the terminal, and for the TUI a
+helper process that makes its connections), limits those descriptors
+to what it does with them (the data directory to reading its files, and
+writing them for `fsck --repair`; the terminal without the ioctl that
+pushes characters into its input), then enters capability mode: from
+there on it opens no file by a path, makes no connection and runs no
+program. With `suggest-rules --ai` the rings are read before the
+request (`curl` is a program), and only the reply after. A command that
+cannot enter capability mode says so and exits. The daemon does not run
+in it: its collectors read sysctls, jails and mount points by name.
 
 ## License
 

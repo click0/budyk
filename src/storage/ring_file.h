@@ -20,6 +20,17 @@ public:
     /// and advance_write_index() fail. Same checks and codes as open().
     int  open_read_only(const char* path, uint8_t tier, uint32_t record_size,
                         uint64_t capacity);
+    /// open_read_only() of `name` in the directory `dirfd` (AT_FDCWD:
+    /// the working directory): fsck and suggest-rules in capability mode,
+    /// which reach the data_dir by its descriptor alone.
+    int  open_read_only_at(int dirfd, const char* name, uint8_t tier, uint32_t record_size,
+                           uint64_t capacity);
+    /// open() of a ring that is there, `name` in the directory `dirfd`:
+    /// nothing is made (no O_CREAT, which capability mode allows only to
+    /// a descriptor with the right to make files): an empty file is -6
+    /// and a blank header -8, not a ring made anew. `fsck --repair`.
+    int  open_existing_at(int dirfd, const char* name, uint8_t tier, uint32_t record_size,
+                          uint64_t capacity);
     void close();
     int  append(const void* record, size_t len);
     /// fsync(2) of the ring through its own descriptor: 0 or -errno.
@@ -72,6 +83,8 @@ public:
     /// match record size x capacity. open() makes the first two of those
     /// anew (-16: and the records after it are counted in on start).
     static int read_header(const char* path, Header* out, int* err);
+    /// read_header() of `name` in the directory `dirfd`.
+    static int read_header_at(int dirfd, const char* name, Header* out, int* err);
 
     /// Why the last open() failed. describe() turns an open() return
     /// code into words; last_errno() is the errno of the failed syscall
@@ -85,8 +98,10 @@ public:
     int                last_errno() const;
 
 private:
-    int  open_impl(const char* path, uint8_t tier, uint32_t record_size,
-                   uint64_t capacity, bool read_only);
+    /// What open(), open_read_only() and their _at forms do: `path` in
+    /// the directory `dirfd`, made when `create` (open() alone).
+    int  open_impl(int dirfd, const char* path, uint8_t tier, uint32_t record_size,
+                   uint64_t capacity, bool read_only, bool create);
     /// The timestamp at the head of the record at `logical`, read as it
     /// lies (no CRC check; not counted in reads()).
     bool raw_ts(uint64_t logical, uint64_t* ts) const;
