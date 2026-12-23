@@ -242,6 +242,20 @@ int main(int argc, char** argv) {
         assert(lo.web_min_send_rate_kib == 256);              // out of range: the default
     }
 
+    // 7a-quinquies. web.metrics.token_file: a path, none by default; a
+    //               key the section does not know is reported.
+    {
+        Config c;
+        assert(c.web_metrics_token_file[0] == '\0');
+        assert(config_load_string("web:\n  metrics:\n    token_file: /etc/budyk/metrics.token\n", &c) == 0);
+        assert(std::strcmp(c.web_metrics_token_file, "/etc/budyk/metrics.token") == 0);
+        Config u;
+        int rc = -1;
+        const std::string err = stderr_of("web: { metrics: { token: x } }\n", &u, &rc);
+        assert(rc == 0 && err.find("web.metrics.token") != std::string::npos);
+        assert(u.web_metrics_token_file[0] == '\0');
+    }
+
     // 7a-bis. rules.persist_state + state_path parse; defaults are
     //         persist=true, empty path (derived from data_dir later).
     {

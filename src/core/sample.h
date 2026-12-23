@@ -270,4 +270,9 @@ struct Sample {
 /// s->groups: what a sample says about a group it did not collect.
 void clear_groups(Sample* s, uint32_t groups);
 
+/// Copies the groups in `groups` (MetricGroup bits) from `src` into
+/// `*dst` and adds them to dst->groups; the others are left as they are.
+/// The timestamp, level and flags are not copied.
+void copy_groups(Sample* dst, const Sample& src, uint32_t groups);
+
 } // namespace budyk

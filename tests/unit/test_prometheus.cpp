@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// The Prometheus export: the text format, each group's and list's newest
+// reading and its age, the label escapes, the scraper's token.
+#include "core/metric_set.h"
+#include "web/prometheus.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cassert>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace budyk;
+
+namespace {
+
+constexpr uint64_t kSec = 1000000000ULL;
+
+bool has(const std::string& text, const std::string& line) {
+    return text.find("\n" + line + "\n") != std::string::npos ||
+           text.compare(0, line.size() + 1, line + "\n") == 0;
+}
+
+bool mentions(const std::string& text, const std::string& what) {
+    return text.find(what) != std::string::npos;
+}
+
+// The format as Prometheus reads it: each family's HELP and TYPE before
+// its samples, its samples together, a name of [a-zA-Z_:][a-zA-Z0-9_:]*,
+// labels of `name="value"` with only \\ \" \n escaped, no series twice,
+// no byte that is not UTF-8 (checked by the escapes' own test).
+void validate(const std::string& text) {
+    assert(!text.empty() && text.back() == '\n');
+    std::set<std::string> families, series;
+    std::string current;
+    size_t at = 0;
+    while (at < text.size()) {
+        const size_t nl = text.find('\n', at);
+        assert(nl != std::string::npos);
+        const std::string line = text.substr(at, nl - at);
+        at = nl + 1;
+        assert(!line.empty());
+        if (line.compare(0, 7, "# HELP ") == 0) {
+            const std::string name = line.substr(7, line.find(' ', 7) - 7);
+            assert(families.insert(name).second);   // a family once
+            current = name;
+            continue;
+        }
+        if (line.compare(0, 7, "# TYPE ") == 0) {
+            const std::string rest = line.substr(7);
+            assert(rest == current + " gauge" || rest == current + " counter");
+            continue;
+        }
+        assert(line[0] != '#');
+        size_t i = 0;
+        const auto name_char = [](char c, bool first) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' ||
+                   (!first && c >= '0' && c <= '9');
+        };
+        while (i < line.size() && name_char(line[i], i == 0)) ++i;
+        const std::string name = line.substr(0, i);
+        assert(!name.empty() && name == current);   // in its family's run
+        std::string labels;
+        if (i < line.size() && line[i] == '{') {
+            const size_t open = i++;
+            for (;;) {
+                const size_t k = i;
+                while (i < line.size() && name_char(line[i], i == k)) ++i;
+                assert(i > k && line[i] == '=' && line[i + 1] == '"');
+                i += 2;
+                while (line[i] != '"') {
+                    assert(line[i] != '\n');
+                    if (line[i] == '\\') {
+                        assert(line[i + 1] == '\\' || line[i + 1] == '"' || line[i + 1] == 'n');
+                        ++i;
+                    }
+                    ++i;
+                }
+                ++i;
+                if (line[i] == ',') { ++i; continue; }
+                assert(line[i] == '}');
+                break;
+            }
+            labels = line.substr(open, i + 1 - open);
+            ++i;
+        }
+        assert(line[i] == ' ');
+        const std::string value = line.substr(i + 1);
+        assert(!value.empty() && value.find(' ') == std::string::npos);
+        if (value != "NaN" && value != "+Inf" && value != "-Inf") {
+            char* end = nullptr;
+            std::strtod(value.c_str(), &end);
+            assert(end != nullptr && *end == '\0');
+        }
+        assert(series.insert(name + labels).second);   // no series twice
+    }
+}
+
+std::string write_file(const std::string& content) {
+    char path[] = "/tmp/budyk_token_XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd >= 0);
+    assert(write(fd, content.data(), content.size()) == static_cast<ssize_t>(content.size()));
+    close(fd);
+    return path;
+}
+
+} // namespace
+
+int main() {
+    // 1. Label values: valid UTF-8, \ " and a newline escaped, nothing else.
+    {
+        assert(prom_label_escape("eth0") == "eth0");
+        assert(prom_label_escape("a\"b\\c\nd\te") == "a\\\"b\\\\c\\nd\te");
+        assert(prom_label_escape("x\xffy") == "x\xef\xbf\xbdy");          // U+FFFD
+        assert(prom_label_escape("\xd0\xb1\xd1\x83") == "\xd0\xb1\xd1\x83");   // UTF-8 passes
+        assert(prom_label_escape("") == "");
+    }
+
+    // 2. The token in the Authorization header: Bearer in any case, the
+    //    token whole, nothing for an empty token.
+    {
+        const std::string t = "0123456789abcdef0123";
+        assert(bearer_matches("Bearer " + t, t));
+        assert(bearer_matches("bearer " + t, t));
+        assert(bearer_matches("BEARER   " + t, t));
+        assert(!bearer_matches("Bearer " + t + "x", t));
+        assert(!bearer_matches("Bearer " + t.substr(0, t.size() - 1), t));
+        assert(!bearer_matches("Bearer 1123456789abcdef0123", t));
+        assert(!bearer_matches("Basic " + t, t));
+        assert(!bearer_matches("Bearer", t));
+        assert(!bearer_matches("", t));
+        assert(!bearer_matches("Bearer ", ""));
+        assert(!bearer_matches("Bearer x", ""));
+        assert(!bearer_matches(t, t));
+    }
+
+    // 3. The token file: the first line, blanks at its ends gone; 16 bytes
+    //    at least, printable ASCII; at most 4 KiB; a regular file.
+    {
+        std::string tok, why;
+        std::string p = write_file("  abcdef0123456789abcdef \r\nsecond line\n");
+        assert(load_metrics_token(p.c_str(), &tok, &why) == 0 && tok == "abcdef0123456789abcdef");
+        unlink(p.c_str());
+
+        tok = "kept";
+        p = write_file("short-token\n");
+        assert(load_metrics_token(p.c_str(), &tok, &why) == -EINVAL);
+        assert(mentions(why, "11 bytes") && mentions(why, "16 or more") && tok == "kept");
+        unlink(p.c_str());
+
+        p = write_file("abcdef0123456789 abcdef\n");
+        assert(load_metrics_token(p.c_str(), &tok, &why) == -EINVAL && mentions(why, "printable ASCII"));
+        unlink(p.c_str());
+
+        p = write_file("abcdef0123456789\xc3\xa9xyz\n");
+        assert(load_metrics_token(p.c_str(), &tok, &why) == -EINVAL);
+        unlink(p.c_str());
+
+        p = write_file(std::string(4097, 'a'));
+        assert(load_metrics_token(p.c_str(), &tok, &why) == -EFBIG && mentions(why, "4 KiB"));
+        unlink(p.c_str());
+
+        p = write_file(std::string(4096, 'a'));
+        assert(load_metrics_token(p.c_str(), &tok, &why) == 0 && tok.size() == 4096);
+        unlink(p.c_str());
+
+        p = write_file("");
+        assert(load_metrics_token(p.c_str(), &tok, &why) == -EINVAL && mentions(why, "0 bytes"));
+        unlink(p.c_str());
+
+        assert(load_metrics_token("/nonexistent/budyk.token", &tok, &why) == -ENOENT);
+        assert(load_metrics_token("/", &tok, &why) == -EINVAL && why == "not a regular file");
+        assert(load_metrics_token(nullptr, &tok, &why) == -EINVAL);
+    }
+
+    // 4. A reading is served for twice the slowest level's interval.
+    {
+        assert(metrics_max_age_ns(300, 30, 1, 0) == 600 * kSec);
+        assert(metrics_max_age_ns(300, 30, 1, 1800 * 1000) == 3600 * kSec);
+        assert(metrics_max_age_ns(10, 30, 1, 500) == 60 * kSec);
+        assert(metrics_max_age_ns(0, 0, 0, 0) == 0);
+    }
+
+    // 5. Nothing read yet: the build only, valid.
+    {
+        MetricsSnapshot m;
+        MetricsInfo info;
+        info.version = "1.2.3";
+        const std::string t = prometheus_text(m, info);
+        validate(t);
+        assert(has(t, "budyk_build_info{version=\"1.2.3\"} 1"));
+        assert(!mentions(t, "budyk_collection_level") && !mentions(t, "budyk_last_read"));
+        assert(!mentions(t, "budyk_cpu"));
+    }
+
+    auto d = std::make_unique<budyk_detail_c>();
+    MetricsSnapshot m;
+
+    // 6. A tick of cpu, mem, fs, clock, zfs (not on this host) and the
+    //    jails, with their lists: each in the text, as read.
+    {
+        Sample s{};
+        s.timestamp_nanos = 100 * kSec + 250 * 1000000ULL;
+        s.level = Level::L2;
+        s.groups = kGroupCpu | kGroupMem | kGroupFs | kGroupClock | kGroupZfs | kGroupJails;
+        s.baseline = kGroupDisk;   // a baseline is not a reading
+        s.cpu = CpuStats{12.5, 4, 8, 3, 1, 0.5, 0, 87.5};
+        s.mem = MemStats{8589934592ULL, 4294967296ULL, 50};
+        s.fs.present = true; s.fs.count = 2; s.fs.max_used_percent = 91;
+        s.clock.present = true; s.clock.offset_ms = 1500; s.clock.max_error_ms = 20; s.clock.synced = true;
+        s.zfs.present = false;
+        s.jails.present = true; s.jails.count = 1; s.jails.cpu_percent = 33.5;
+        s.disk.read_bytes_per_sec = 999;
+
+        d->collected = kDetailCores | kDetailMounts | kDetailJails | kDetailPools;
+        d->ncores = 2;
+        d->cores[0] = budyk_core_c{10, 5, 3, 1, 1, 0, 90, 0};
+        d->cores[1] = budyk_core_c{20, 10, 6, 2, 2, 0, 80, 3};   // cpu3: cpu1, cpu2 offline
+        d->nmounts = 2;
+        d->mounts[0] = budyk_mount_c{};
+        std::strcpy(d->mounts[0].mount, "/");
+        std::strcpy(d->mounts[0].type, "ext4");
+        std::strcpy(d->mounts[0].device, "/dev/sda1");
+        d->mounts[0].total_bytes = 1000; d->mounts[0].used_percent = 91;
+        d->mounts[1] = budyk_mount_c{};
+        std::strcpy(d->mounts[1].mount, "/mnt/a \"b\"\\c");
+        std::strcpy(d->mounts[1].type, "nfs");
+        std::strcpy(d->mounts[1].device, "srv:/x");
+        d->njails = 1;
+        d->jails[0] = budyk_jail_c{};
+        std::strcpy(d->jails[0].name, "www");
+        std::strcpy(d->jails[0].hostname, "www.example");
+        std::strcpy(d->jails[0].path, "/jails/www");
+        d->jails[0].jid = 7; d->jails[0].vnet = 1; d->jails[0].processes = 12;
+        d->jails[0].cpu_percent = 33.5; d->jails[0].rss_bytes = 1048576;
+        d->npools = 0;
+        // Lists the tick did not collect are not taken, whatever they hold.
+        d->ndisks = 1;
+        std::strcpy(d->disks[0].name, "sda");
+        m.update(s, d.get());
+
+        MetricsInfo info;
+        info.version = "1.2.3";
+        info.max_age_ns = 600 * kSec;
+        info.now_ns = 110 * kSec;
+        const std::string t = prometheus_text(m, info);
+        validate(t);
+        assert(has(t, "budyk_collection_level 2"));
+        assert(has(t, "budyk_last_read_timestamp_seconds{group=\"cpu\"} 100.250"));
+        assert(has(t, "budyk_last_read_timestamp_seconds{group=\"cpu.cores\"} 100.250"));
+        assert(!mentions(t, "{group=\"disk\"}") && !mentions(t, "{group=\"disk.devices\"}"));
+        assert(!mentions(t, "budyk_disk"));
+        assert(has(t, "budyk_cpu_usage_percent 12.5"));
+        assert(has(t, "budyk_cpu_mode_percent{mode=\"user\"} 8"));
+        assert(has(t, "budyk_cpu_mode_percent{mode=\"idle\"} 87.5"));
+        assert(has(t, "budyk_cpus 4"));
+        assert(has(t, "budyk_cpu_core_usage_percent{cpu=\"0\"} 10"));
+        assert(has(t, "budyk_cpu_core_usage_percent{cpu=\"3\"} 20"));
+        assert(has(t, "budyk_cpu_core_mode_percent{cpu=\"3\",mode=\"system\"} 6"));
+        assert(has(t, "budyk_memory_total_bytes 8589934592"));
+        assert(has(t, "budyk_memory_available_percent 50"));
+        assert(!mentions(t, "budyk_swap") && !mentions(t, "budyk_load1"));
+        assert(has(t, "budyk_filesystems 2"));
+        assert(has(t, "budyk_filesystem_size_bytes{mountpoint=\"/\",fstype=\"ext4\",device=\"/dev/sda1\"} 1000"));
+        assert(has(t, "budyk_filesystem_used_bytes{mountpoint=\"/mnt/a \\\"b\\\"\\\\c\",fstype=\"nfs\",device=\"srv:/x\"} 0"));
+        assert(has(t, "budyk_clock_offset_seconds 1.5"));
+        assert(has(t, "budyk_clock_max_error_seconds 0.02"));
+        assert(has(t, "budyk_clock_synced 1"));
+        // ZFS read, not on this host: said, and nothing else of it.
+        assert(has(t, "budyk_group_present{group=\"zfs\"} 0"));
+        assert(has(t, "budyk_group_present{group=\"jails\"} 1"));
+        assert(!mentions(t, "budyk_zfs_"));
+        assert(has(t, "budyk_jails 1"));
+        assert(has(t, "budyk_jail_info{jail=\"www\",jid=\"7\",hostname=\"www.example\",path=\"/jails/www\",vnet=\"1\"} 1"));
+        assert(has(t, "budyk_jail_cpu_percent{jail=\"www\"} 33.5"));
+        assert(has(t, "budyk_jail_resident_bytes{jail=\"www\"} 1048576"));
+        assert(has(t, "budyk_jail_processes{jail=\"www\"} 12"));
+        // The pools list read, empty: no family at all.
+        assert(!mentions(t, "budyk_zfs_pool_"));
+        // A family's samples follow its HELP and TYPE.
+        assert(mentions(t, "# HELP budyk_cpu_usage_percent ") &&
+               mentions(t, "# TYPE budyk_cpu_usage_percent gauge\nbudyk_cpu_usage_percent 12.5\n"));
+        assert(mentions(t, "# TYPE budyk_self_cpu_seconds_total counter") == false);   // self not read
+    }
+
+    // 7. A later tick of mem alone, no lists: cpu and the lists are still
+    //    served as they were read, until they are older than the age.
+    {
+        Sample s{};
+        s.timestamp_nanos = 400 * kSec;
+        s.level = Level::L1;
+        s.groups = kGroupMem | kGroupSelf;
+        s.mem = MemStats{8589934592ULL, 1073741824ULL, 12.5};
+        s.self_.peak_rss_bytes = 5000000; s.self_.cpu_user_seconds = 1.25; s.self_.cpu_system_seconds = 0.5;
+        d->collected = 0;
+        m.update(s, d.get());
+
+        MetricsInfo info;
+        info.max_age_ns = 600 * kSec;
+        info.now_ns = 401 * kSec;
+        std::string t = prometheus_text(m, info);
+        validate(t);
+        assert(has(t, "budyk_collection_level 1"));
+        assert(has(t, "budyk_memory_available_percent 12.5"));
+        assert(has(t, "budyk_cpu_usage_percent 12.5"));                       // 301 s old: served
+        assert(has(t, "budyk_cpu_core_usage_percent{cpu=\"0\"} 10"));
+        assert(has(t, "budyk_last_read_timestamp_seconds{group=\"mem\"} 400.000"));
+        assert(has(t, "budyk_last_read_timestamp_seconds{group=\"cpu\"} 100.250"));
+        assert(has(t, "budyk_self_peak_resident_bytes 5000000"));
+        assert(!mentions(t, "budyk_self_resident_bytes "));                    // 0: not read (FreeBSD)
+        assert(has(t, "budyk_self_cpu_seconds_total{mode=\"user\"} 1.25"));
+        assert(mentions(t, "# TYPE budyk_self_cpu_seconds_total counter"));
+
+        // 701 s on: cpu (600.75 s old) and its lists are left out, their
+        // timestamps kept; mem (301 s) stays.
+        info.now_ns = 701 * kSec;
+        t = prometheus_text(m, info);
+        validate(t);
+        assert(!mentions(t, "budyk_cpu_usage_percent") && !mentions(t, "budyk_cpu_core_"));
+        assert(!mentions(t, "budyk_filesystem_size_bytes") && !mentions(t, "budyk_jail_info"));
+        assert(!mentions(t, "budyk_group_present{group=\"zfs\"}"));
+        assert(has(t, "budyk_last_read_timestamp_seconds{group=\"cpu\"} 100.250"));
+        assert(has(t, "budyk_last_read_timestamp_seconds{group=\"jails.list\"} 100.250"));
+        assert(has(t, "budyk_memory_available_percent 12.5"));
+
+        // No age: everything ever read is served.
+        info.max_age_ns = 0;
+        t = prometheus_text(m, info);
+        assert(has(t, "budyk_cpu_usage_percent 12.5"));
+        // A clock stepped back (now before the reading): served.
+        info.max_age_ns = 600 * kSec;
+        info.now_ns = 50 * kSec;
+        t = prometheus_text(m, info);
+        assert(has(t, "budyk_cpu_usage_percent 12.5"));
+    }
+
+    // 8. A list read again replaces the old one whole; two names that
+    //    are one after the UTF-8 repair are one series; a pool's state;
+    //    NaN and the infinities as the format writes them.
+    {
+        Sample s{};
+        s.timestamp_nanos = 800 * kSec;
+        s.level = static_cast<Level>(kFirstCustomLevel);
+        s.groups = kGroupCpu | kGroupZfs | kGroupDisk;
+        s.cpu.total_percent = std::numeric_limits<double>::quiet_NaN();
+        s.cpu.user_percent = std::numeric_limits<double>::infinity();
+        s.cpu.system_percent = -std::numeric_limits<double>::infinity();
+        s.zfs.present = true; s.zfs.pools = 2; s.zfs.pools_unhealthy = 1; s.zfs.arc_size = 123;
+        d->collected = kDetailCores | kDetailDisks | kDetailPools;
+        d->ncores = 1;
+        d->cores[0] = budyk_core_c{55, 0, 0, 0, 0, 0, 45, 5};
+        d->ndisks = 3;
+        d->disks[0] = budyk_disk_dev_c{};
+        std::strcpy(d->disks[0].name, "bad\xff");
+        d->disks[0].busy_percent = 1;
+        d->disks[1] = budyk_disk_dev_c{};
+        std::strcpy(d->disks[1].name, "bad\xfe");
+        d->disks[1].busy_percent = 2;
+        d->disks[2] = budyk_disk_dev_c{};
+        std::strcpy(d->disks[2].name, "nvme0n1");
+        d->disks[2].read_bytes_per_sec = 4096;
+        d->npools = 2;
+        std::strcpy(d->pools[0].name, "tank");
+        std::strcpy(d->pools[0].state, "DEGRADED");
+        std::strcpy(d->pools[1].name, "my.pool");
+        std::strcpy(d->pools[1].state, "ONLINE");
+        m.update(s, d.get());
+
+        MetricsInfo info;
+        info.max_age_ns = 600 * kSec;
+        info.now_ns = 800 * kSec;
+        const std::string t = prometheus_text(m, info);
+        validate(t);
+        assert(has(t, "budyk_collection_level 4"));
+        assert(has(t, "budyk_cpu_usage_percent NaN"));
+        assert(has(t, "budyk_cpu_mode_percent{mode=\"user\"} +Inf"));
+        assert(has(t, "budyk_cpu_mode_percent{mode=\"system\"} -Inf"));
+        assert(has(t, "budyk_cpu_core_usage_percent{cpu=\"5\"} 55"));
+        assert(!mentions(t, "{cpu=\"0\"}"));                       // the list replaced whole
+        assert(has(t, "budyk_disk_device_busy_percent{device=\"bad\xef\xbf\xbd\"} 1"));
+        assert(!mentions(t, "budyk_disk_device_busy_percent{device=\"bad\xef\xbf\xbd\"} 2"));
+        assert(has(t, "budyk_disk_device_read_bytes_per_second{device=\"nvme0n1\"} 4096"));
+        assert(has(t, "budyk_zfs_arc_size_bytes 123"));
+        assert(has(t, "budyk_zfs_pools_unhealthy 1"));
+        assert(has(t, "budyk_zfs_pool_state{pool=\"tank\",state=\"DEGRADED\"} 1"));
+        assert(has(t, "budyk_zfs_pool_online{pool=\"tank\"} 0"));
+        assert(has(t, "budyk_zfs_pool_online{pool=\"my.pool\"} 1"));
+        assert(has(t, "budyk_group_present{group=\"zfs\"} 1"));
+        // The disk group's totals, read: none for a disk group whose
+        // count is 0 but the gauges.
+        assert(has(t, "budyk_disks 0"));
+    }
+
+    // 9. Every group and the most of each list: valid, and of a size
+    //    the HTTP thread sends in well under its bounds.
+    {
+        MetricsSnapshot big;
+        Sample s{};
+        s.timestamp_nanos = 5 * kSec;
+        s.groups = kGroupsAll;
+        s.entropy.present = s.thermal.present = s.tcp.present = s.udp.present = true;
+        s.icmp.present = s.fs.present = s.clock.present = s.cgroup.present = true;
+        s.zfs.present = s.jails.present = true;
+        s.self_.rss_bytes = 1;
+        d->collected = kDetailAll;
+        d->ncores = BUDYK_MAX_CORES;
+        for (uint32_t i = 0; i < BUDYK_MAX_CORES; ++i) d->cores[i] = budyk_core_c{1, 1, 1, 1, 1, 1, 1, i};
+        d->ndisks = d->nifaces = d->nmounts = d->npools = d->njails = BUDYK_MAX_ENTITIES;
+        for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+            const std::string n = "e" + std::to_string(i);
+            d->disks[i] = budyk_disk_dev_c{};
+            std::snprintf(d->disks[i].name, sizeof(d->disks[i].name), "%s", n.c_str());
+            d->ifaces[i] = budyk_iface_c{};
+            std::snprintf(d->ifaces[i].name, sizeof(d->ifaces[i].name), "%s", n.c_str());
+            d->mounts[i] = budyk_mount_c{};
+            std::memset(d->mounts[i].mount, 'm', 255);
+            d->mounts[i].mount[255] = '\0';
+            std::snprintf(d->mounts[i].mount + 240, 16, "%s", n.c_str());
+            d->pools[i] = budyk_pool_c{};
+            std::snprintf(d->pools[i].name, sizeof(d->pools[i].name), "%s", n.c_str());
+            std::strcpy(d->pools[i].state, "ONLINE");
+            d->jails[i] = budyk_jail_c{};
+            std::snprintf(d->jails[i].name, sizeof(d->jails[i].name), "%s", n.c_str());
+        }
+        big.update(s, d.get());
+        MetricsInfo info;
+        info.now_ns = 5 * kSec;
+        const std::string t = prometheus_text(big, info);
+        validate(t);
+        assert(has(t, "budyk_cpu_core_usage_percent{cpu=\"1023\"} 1"));
+        assert(has(t, "budyk_network_interface_up{interface=\"e255\"} 0"));
+        assert(has(t, "budyk_self_resident_bytes 1"));
+        assert(has(t, "budyk_entropy_available_bits 0"));
+        assert(has(t, "budyk_cgroup_cpu_limited 0"));
+        assert(has(t, "budyk_file_watch_paths 0"));
+        assert(has(t, "budyk_uptime_seconds 0"));
+        assert(has(t, "budyk_tcp_established 0") && has(t, "budyk_udp_no_port_per_second 0"));
+        assert(has(t, "budyk_icmp_in_dest_unreachable_per_second 0"));
+        assert(has(t, "budyk_temperature_sensors 0") && has(t, "budyk_load15 0"));
+        assert(has(t, "budyk_swap_used_percent 0") && has(t, "budyk_processes{state=\"zombie\"} 0"));
+        assert(t.size() < 4u * 1024 * 1024);
+        std::printf("full exposition: %zu bytes\n", t.size());
+    }
+
+    std::printf("test_prometheus: PASS\n");
+    return 0;
+}

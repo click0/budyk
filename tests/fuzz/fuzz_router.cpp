@@ -2,8 +2,9 @@
 // The daemon's routes on a request off the wire: the bytes parsed as the
 // server parses them (http_take_head()), then handed to the router. Two
 // daemons: one with no password (every route reached) and one with a
-// password (the login, the session cookie, the Host and Origin checks);
-// the first byte picks one and the peer's address. The password's hash
+// password (the login, the session cookie, the Host and Origin checks,
+// /metrics's token in the Authorization header); the first byte picks
+// one and the peer's address. The password's hash
 // is not one Argon2 can use, so a login fails at once: the fuzzer is
 // after the JSON, the cookie, the headers, the query.
 
@@ -38,6 +39,7 @@ struct Daemon {
     WebSocketHub           ws;
     Scheduler              sched;
     std::atomic<uint64_t>  last_poll{0};
+    MetricsSnapshot        metrics;
     HttpHandler            handler;
 
     explicit Daemon(bool auth) : sched(cfg.scheduler) {
@@ -61,6 +63,7 @@ struct Daemon {
             s.groups = kGroupsAll;
             hot.push(s);
             (void)tm.store(s);
+            metrics.update(s, nullptr);
         }
         alerts.push_back(AlertEvent{1, "warning", "disk", "almost \"full\""});
         RouterDeps d;
@@ -71,6 +74,8 @@ struct Daemon {
         d.wake = [] {};
         d.version = "0.0.0-fuzz";
         d.hostname = "db1";
+        d.metrics = &metrics;
+        if (auth) d.metrics_token = "fuzz-token-0123456789";
         handler = make_router(d);
     }
 };

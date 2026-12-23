@@ -177,6 +177,21 @@ serves them
 the dashboard's history charts one device from them, and a click on
 the chart lists the top processes at that time.
 .PP
+.B GET /metrics
+serves the newest readings in Prometheus's text format: every group's
+totals, and each core, disk, interface, filesystem, ZFS pool and jail
+as a labelled series.
+.B budyk_last_read_timestamp_seconds
+says when each group and list was last read. A scrape collects nothing
+and does not raise the level, so an idle budyk serves its L1 readings.
+A reading not taken again for twice the slowest level's interval is
+left out. With a password on, or with
+.B web.metrics.token_file
+set, a scraper sends the token in that file
+.RB ( "Authorization: Bearer" );
+the file is read at start, and a token under 16 bytes stops
+.BR serve .
+.PP
 Each level reads its own set of metrics,
 \fBcollection.\fIlevel\fB.metrics\fR:
 .B minimal

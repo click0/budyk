@@ -1,0 +1,598 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#include "web/prometheus.h"
+
+#include "core/json_text.h"
+#include "core/metric_set.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cinttypes>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <set>
+#include <utility>
+
+namespace budyk {
+
+namespace {
+
+int bit_index(uint32_t bit) {
+    int i = 0;
+    while (bit > 1u) { bit >>= 1; ++i; }
+    return i;
+}
+
+std::string num(double v) {
+    if (std::isnan(v)) return "NaN";
+    if (std::isinf(v)) return v > 0 ? "+Inf" : "-Inf";
+    char b[40];
+    std::snprintf(b, sizeof(b), "%.15g", v);
+    return b;
+}
+
+std::string num(uint64_t v) { return std::to_string(v); }
+
+// Seconds since the epoch, to the millisecond.
+std::string seconds(uint64_t ns) {
+    char b[48];
+    std::snprintf(b, sizeof(b), "%" PRIu64 ".%03" PRIu64, ns / 1000000000u,
+                  (ns / 1000000u) % 1000u);
+    return b;
+}
+
+std::string label(const char* key, const std::string& value) {
+    std::string out(key);
+    out.append("=\"");
+    out.append(prom_label_escape(value));
+    out.push_back('"');
+    return out;
+}
+
+struct Out {
+    std::string s;
+
+    // A family's header: the samples of one name go together, after it.
+    void family(const char* name, const char* type, const char* help) {
+        s.append("# HELP ").append(name).append(" ").append(help).append("\n");
+        s.append("# TYPE ").append(name).append(" ").append(type).append("\n");
+    }
+    void sample(const char* name, const std::string& labels, const std::string& value) {
+        s.append(name);
+        if (!labels.empty()) s.append("{").append(labels).append("}");
+        s.append(" ").append(value).append("\n");
+    }
+    // A family of one unlabelled sample.
+    void gauge(const char* name, const char* help, const std::string& value) {
+        family(name, "gauge", help);
+        sample(name, "", value);
+    }
+};
+
+// The entities of a list, each with its labels, a name met twice (two
+// names that differ only in bytes that are not UTF-8) once: Prometheus
+// refuses a whole scrape with a repeated series.
+template <class T, class L>
+std::vector<std::pair<std::string, const T*>> rows_of(const std::vector<T>& v, L labels_of) {
+    std::vector<std::pair<std::string, const T*>> rows;
+    std::set<std::string> seen;
+    rows.reserve(v.size());
+    for (const T& x : v) {
+        std::string l = labels_of(x);
+        if (!seen.insert(l).second) continue;
+        rows.emplace_back(std::move(l), &x);
+    }
+    return rows;
+}
+
+// One family over a list's rows.
+template <class T, class V>
+void per_row(Out& o, const char* name, const char* help,
+             const std::vector<std::pair<std::string, const T*>>& rows, V value_of) {
+    if (rows.empty()) return;
+    o.family(name, "gauge", help);
+    for (const auto& r : rows) o.sample(name, r.first, value_of(*r.second));
+}
+
+} // namespace
+
+void MetricsSnapshot::update(const Sample& s, const budyk_detail_c* d) {
+    const uint32_t groups = s.groups & kGroupsAll;
+    copy_groups(&latest, s, groups);
+    for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) {
+        if ((groups & bit) != 0) group_ns[bit_index(bit)] = s.timestamp_nanos;
+    }
+    level    = static_cast<uint8_t>(s.level);
+    level_ns = s.timestamp_nanos;
+    if (d == nullptr) return;
+    const auto take = [&](uint32_t bit, auto& dst, const auto* src, uint32_t n) {
+        if ((d->collected & bit) == 0) return;
+        dst.assign(src, src + n);
+        list_ns[bit_index(bit)] = s.timestamp_nanos;
+    };
+    take(kDetailCores,      cores,  d->cores,  d->ncores);
+    take(kDetailDisks,      disks,  d->disks,  d->ndisks);
+    take(kDetailInterfaces, ifaces, d->ifaces, d->nifaces);
+    take(kDetailMounts,     mounts, d->mounts, d->nmounts);
+    take(kDetailPools,      pools,  d->pools,  d->npools);
+    take(kDetailJails,      jails,  d->jails,  d->njails);
+}
+
+const char* prometheus_content_type() { return "text/plain; version=0.0.4; charset=utf-8"; }
+
+std::string prom_label_escape(const std::string& s) {
+    const std::string u = utf8_sanitize(s);
+    std::string out;
+    out.reserve(u.size() + 8);
+    for (const char c : u) {
+        if (c == '\\')      out.append("\\\\");
+        else if (c == '"')  out.append("\\\"");
+        else if (c == '\n') out.append("\\n");
+        else                out.push_back(c);
+    }
+    return out;
+}
+
+uint64_t metrics_max_age_ns(int l1_sec, int l2_sec, int l3_sec, int max_custom_ms) {
+    uint64_t ms = 0;
+    for (const int sec : {l1_sec, l2_sec, l3_sec}) {
+        if (sec > 0 && static_cast<uint64_t>(sec) * 1000u > ms) ms = static_cast<uint64_t>(sec) * 1000u;
+    }
+    if (max_custom_ms > 0 && static_cast<uint64_t>(max_custom_ms) > ms) {
+        ms = static_cast<uint64_t>(max_custom_ms);
+    }
+    return 2u * ms * 1000000u;
+}
+
+std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
+    Out o;
+    o.s.reserve(16384 + m.cores.size() * 900 + (m.disks.size() + m.ifaces.size()) * 600 +
+                m.mounts.size() * 1500 + m.pools.size() * 300 + m.jails.size() * 1200);
+    const auto fresh = [&](uint64_t ts) {
+        return ts != 0 && (info.max_age_ns == 0 || info.now_ns <= ts ||
+                           info.now_ns - ts <= info.max_age_ns);
+    };
+    const Sample& s = m.latest;
+    const auto has = [&](uint32_t bit) {
+        return (s.groups & bit) != 0 && fresh(m.group_ns[bit_index(bit)]);
+    };
+    const auto list = [&](uint32_t bit) { return fresh(m.list_ns[bit_index(bit)]); };
+
+    o.family("budyk_build_info", "gauge", "The budyk that serves these metrics.");
+    o.sample("budyk_build_info", label("version", info.version != nullptr ? info.version : ""), "1");
+    if (m.level_ns != 0) {
+        o.gauge("budyk_collection_level",
+                "The newest tick's level: 1 L1, 2 L2, 3 L3, 4 and up a custom level (/api/levels).",
+                num(static_cast<uint64_t>(m.level)));
+    }
+
+    // When each group and list was last read, those left out included:
+    // time() minus it is a reading's age.
+    bool any = false;
+    for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) any = any || m.group_ns[bit_index(bit)] != 0;
+    for (uint32_t bit = 1; bit <= kDetailAll; bit <<= 1) any = any || m.list_ns[bit_index(bit)] != 0;
+    if (any) {
+        o.family("budyk_last_read_timestamp_seconds", "gauge",
+                 "When budyk last read a group or a list (a scrape reads nothing). One not "
+                 "read for twice the slowest level's interval is left out of this scrape.");
+        for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) {
+            const uint64_t ts = m.group_ns[bit_index(bit)];
+            if (ts != 0) o.sample("budyk_last_read_timestamp_seconds",
+                                  label("group", metric_group_name(bit)), seconds(ts));
+        }
+        for (uint32_t bit = 1; bit <= kDetailAll; bit <<= 1) {
+            const uint64_t ts = m.list_ns[bit_index(bit)];
+            if (ts != 0) o.sample("budyk_last_read_timestamp_seconds",
+                                  label("group", metric_detail_name(bit)), seconds(ts));
+        }
+    }
+
+    // Whether the host has the thing a group reads (a filesystem, ZFS,
+    // jails, ...): 0 is a reading too, not a failure.
+    {
+        const std::pair<uint32_t, bool> present[] = {
+            {kGroupEntropy, s.entropy.present}, {kGroupThermal, s.thermal.present},
+            {kGroupTcp, s.tcp.present},         {kGroupUdp, s.udp.present},
+            {kGroupIcmp, s.icmp.present},       {kGroupFs, s.fs.present},
+            {kGroupClock, s.clock.present},     {kGroupCgroup, s.cgroup.present},
+            {kGroupZfs, s.zfs.present},         {kGroupJails, s.jails.present},
+        };
+        bool head = false;
+        for (const auto& p : present) {
+            if (!has(p.first)) continue;
+            if (!head) {
+                o.family("budyk_group_present", "gauge",
+                         "1 if the host has what the group reads (ZFS, jails, a cgroup, ...).");
+                head = true;
+            }
+            o.sample("budyk_group_present", label("group", metric_group_name(p.first)),
+                     p.second ? "1" : "0");
+        }
+    }
+
+    if (has(kGroupCpu)) {
+        o.gauge("budyk_cpu_usage_percent", "CPU time busy, of all CPUs, over the last interval.",
+                num(s.cpu.total_percent));
+        o.family("budyk_cpu_mode_percent", "gauge",
+                 "CPU time in each mode, of all CPUs, over the last interval.");
+        const std::pair<const char*, double> modes[] = {
+            {"user", s.cpu.user_percent},     {"system", s.cpu.system_percent},
+            {"iowait", s.cpu.iowait_percent}, {"irq", s.cpu.irq_percent},
+            {"steal", s.cpu.steal_percent},   {"idle", s.cpu.idle_percent},
+        };
+        for (const auto& md : modes) o.sample("budyk_cpu_mode_percent", label("mode", md.first), num(md.second));
+        o.gauge("budyk_cpus", "CPUs online.", num(static_cast<uint64_t>(s.cpu.count)));
+    }
+    if (list(kDetailCores)) {
+        const auto rows = rows_of(m.cores, [](const budyk_core_c& c) {
+            return label("cpu", std::to_string(c.id));
+        });
+        per_row(o, "budyk_cpu_core_usage_percent", "A CPU's time busy over the last interval.", rows,
+                [](const budyk_core_c& c) { return num(c.total_percent); });
+        if (!rows.empty()) {
+            o.family("budyk_cpu_core_mode_percent", "gauge",
+                     "A CPU's time in each mode over the last interval.");
+            for (const auto& r : rows) {
+                const budyk_core_c& c = *r.second;
+                const std::pair<const char*, double> modes[] = {
+                    {"user", c.user_percent},     {"system", c.system_percent},
+                    {"iowait", c.iowait_percent}, {"irq", c.irq_percent},
+                    {"steal", c.steal_percent},   {"idle", c.idle_percent},
+                };
+                for (const auto& md : modes) {
+                    o.sample("budyk_cpu_core_mode_percent", r.first + "," + label("mode", md.first),
+                             num(md.second));
+                }
+            }
+        }
+    }
+
+    if (has(kGroupMem)) {
+        o.gauge("budyk_memory_total_bytes", "Physical memory.", num(s.mem.total));
+        o.gauge("budyk_memory_available_bytes",
+                "Memory available to new work without swapping.", num(s.mem.available));
+        o.gauge("budyk_memory_available_percent", "Of the total.", num(s.mem.available_percent));
+    }
+    if (has(kGroupSwap)) {
+        o.gauge("budyk_swap_total_bytes", "Swap space.", num(s.swap.total));
+        o.gauge("budyk_swap_used_bytes", "Swap in use.", num(s.swap.used));
+        o.gauge("budyk_swap_used_percent", "Of the total.", num(s.swap.used_percent));
+    }
+    if (has(kGroupLoad)) {
+        o.gauge("budyk_load1", "Load average over 1 minute.", num(s.load.avg_1m));
+        o.gauge("budyk_load5", "Load average over 5 minutes.", num(s.load.avg_5m));
+        o.gauge("budyk_load15", "Load average over 15 minutes.", num(s.load.avg_15m));
+    }
+    if (has(kGroupUptime)) {
+        o.gauge("budyk_uptime_seconds", "Time since the host booted.", num(s.uptime_seconds));
+    }
+
+    if (has(kGroupDisk)) {
+        o.gauge("budyk_disk_read_bytes_per_second", "Bytes read from the disks, all together.",
+                num(s.disk.read_bytes_per_sec));
+        o.gauge("budyk_disk_write_bytes_per_second", "Bytes written to the disks, all together.",
+                num(s.disk.write_bytes_per_sec));
+        o.gauge("budyk_disks", "Whole disks counted.", num(static_cast<uint64_t>(s.disk.device_count)));
+    }
+    if (list(kDetailDisks)) {
+        const auto rows = rows_of(m.disks, [](const budyk_disk_dev_c& x) {
+            return label("device", x.name);
+        });
+        per_row(o, "budyk_disk_device_read_bytes_per_second", "Bytes read from the disk.", rows,
+                [](const budyk_disk_dev_c& x) { return num(x.read_bytes_per_sec); });
+        per_row(o, "budyk_disk_device_write_bytes_per_second", "Bytes written to the disk.", rows,
+                [](const budyk_disk_dev_c& x) { return num(x.write_bytes_per_sec); });
+        per_row(o, "budyk_disk_device_reads_per_second", "Reads the disk completed.", rows,
+                [](const budyk_disk_dev_c& x) { return num(x.reads_per_sec); });
+        per_row(o, "budyk_disk_device_writes_per_second", "Writes the disk completed.", rows,
+                [](const budyk_disk_dev_c& x) { return num(x.writes_per_sec); });
+        per_row(o, "budyk_disk_device_busy_percent", "Time the disk had I/O in flight.", rows,
+                [](const budyk_disk_dev_c& x) { return num(x.busy_percent); });
+    }
+
+    if (has(kGroupNet)) {
+        o.gauge("budyk_network_receive_bytes_per_second",
+                "Bytes received by the devices' interfaces, all together.", num(s.net.rx_bytes_per_sec));
+        o.gauge("budyk_network_transmit_bytes_per_second",
+                "Bytes sent by the devices' interfaces, all together.", num(s.net.tx_bytes_per_sec));
+        o.gauge("budyk_network_interfaces", "Interfaces counted.",
+                num(static_cast<uint64_t>(s.net.interface_count)));
+    }
+    if (list(kDetailInterfaces)) {
+        const auto rows = rows_of(m.ifaces, [](const budyk_iface_c& x) {
+            return label("interface", x.name);
+        });
+        per_row(o, "budyk_network_interface_receive_bytes_per_second", "Bytes received.", rows,
+                [](const budyk_iface_c& x) { return num(x.rx_bytes_per_sec); });
+        per_row(o, "budyk_network_interface_transmit_bytes_per_second", "Bytes sent.", rows,
+                [](const budyk_iface_c& x) { return num(x.tx_bytes_per_sec); });
+        per_row(o, "budyk_network_interface_receive_packets_per_second", "Packets received.", rows,
+                [](const budyk_iface_c& x) { return num(x.rx_packets_per_sec); });
+        per_row(o, "budyk_network_interface_transmit_packets_per_second", "Packets sent.", rows,
+                [](const budyk_iface_c& x) { return num(x.tx_packets_per_sec); });
+        per_row(o, "budyk_network_interface_receive_errors_per_second", "Receive errors.", rows,
+                [](const budyk_iface_c& x) { return num(x.rx_errors_per_sec); });
+        per_row(o, "budyk_network_interface_transmit_errors_per_second", "Send errors.", rows,
+                [](const budyk_iface_c& x) { return num(x.tx_errors_per_sec); });
+        per_row(o, "budyk_network_interface_receive_drops_per_second", "Packets dropped on receipt.",
+                rows, [](const budyk_iface_c& x) { return num(x.rx_drops_per_sec); });
+        per_row(o, "budyk_network_interface_up", "1 if the interface is up.", rows,
+                [](const budyk_iface_c& x) { return std::string(x.up != 0 ? "1" : "0"); });
+    }
+
+    if (has(kGroupProc)) {
+        o.family("budyk_processes", "gauge", "Processes in each state (kernel threads as sleeping).");
+        const std::pair<const char*, uint32_t> states[] = {
+            {"running", s.proc.running}, {"sleeping", s.proc.sleeping}, {"blocked", s.proc.blocked},
+            {"stopped", s.proc.stopped}, {"zombie", s.proc.zombie},
+        };
+        for (const auto& st : states) {
+            o.sample("budyk_processes", label("state", st.first), num(static_cast<uint64_t>(st.second)));
+        }
+        o.gauge("budyk_processes_total", "Processes.", num(static_cast<uint64_t>(s.proc.total)));
+        o.gauge("budyk_threads", "Threads.", num(static_cast<uint64_t>(s.proc.threads)));
+    }
+
+    if (has(kGroupEntropy) && s.entropy.present) {
+        o.gauge("budyk_entropy_available_bits", "The kernel's entropy pool.",
+                num(static_cast<uint64_t>(s.entropy.available_bits)));
+    }
+    if (has(kGroupSelf)) {
+        if (s.self_.rss_bytes != 0) {
+            o.gauge("budyk_self_resident_bytes", "budyk's own resident memory.", num(s.self_.rss_bytes));
+        }
+        o.gauge("budyk_self_peak_resident_bytes", "budyk's own resident memory at its largest.",
+                num(s.self_.peak_rss_bytes));
+        o.family("budyk_self_cpu_seconds_total", "counter", "budyk's own CPU time.");
+        o.sample("budyk_self_cpu_seconds_total", label("mode", "user"), num(s.self_.cpu_user_seconds));
+        o.sample("budyk_self_cpu_seconds_total", label("mode", "system"), num(s.self_.cpu_system_seconds));
+    }
+    if (has(kGroupThermal) && s.thermal.present) {
+        o.gauge("budyk_temperature_max_celsius", "The hottest sensor.", num(s.thermal.max_celsius));
+        o.gauge("budyk_temperature_sensors", "Sensors read.",
+                num(static_cast<uint64_t>(s.thermal.sensor_count)));
+    }
+    if (has(kGroupFileWatch)) {
+        o.gauge("budyk_file_watch_paths", "Paths under watch.",
+                num(static_cast<uint64_t>(s.file_watch.watched_count)));
+        o.gauge("budyk_file_watch_changed_paths", "Watched paths that changed in the last tick.",
+                num(static_cast<uint64_t>(s.file_watch.events_this_tick)));
+    }
+
+    if (has(kGroupTcp) && s.tcp.present) {
+        o.gauge("budyk_tcp_established", "TCP connections established.",
+                num(static_cast<uint64_t>(s.tcp.established)));
+        o.gauge("budyk_tcp_time_wait", "TCP connections in TIME_WAIT.",
+                num(static_cast<uint64_t>(s.tcp.time_wait)));
+        o.gauge("budyk_tcp_active_opens_per_second", "Connections opened from here.",
+                num(s.tcp.active_opens_per_sec));
+        o.gauge("budyk_tcp_passive_opens_per_second", "Connections accepted.",
+                num(s.tcp.passive_opens_per_sec));
+        o.gauge("budyk_tcp_retransmits_per_second", "Segments retransmitted.",
+                num(s.tcp.retransmits_per_sec));
+        o.gauge("budyk_tcp_in_segments_per_second", "Segments received.", num(s.tcp.in_segments_per_sec));
+        o.gauge("budyk_tcp_out_segments_per_second", "Segments sent.", num(s.tcp.out_segments_per_sec));
+        o.gauge("budyk_tcp_in_errors_per_second", "Segments received in error.",
+                num(s.tcp.in_errors_per_sec));
+    }
+    if (has(kGroupUdp) && s.udp.present) {
+        o.gauge("budyk_udp_in_datagrams_per_second", "Datagrams delivered.", num(s.udp.in_datagrams_per_sec));
+        o.gauge("budyk_udp_out_datagrams_per_second", "Datagrams sent.", num(s.udp.out_datagrams_per_sec));
+        o.gauge("budyk_udp_no_port_per_second", "Datagrams to a port nobody listens on.",
+                num(s.udp.no_port_per_sec));
+        o.gauge("budyk_udp_in_errors_per_second", "Datagrams received in error.", num(s.udp.in_errors_per_sec));
+    }
+    if (has(kGroupIcmp) && s.icmp.present) {
+        o.gauge("budyk_icmp_in_messages_per_second", "ICMP messages received.", num(s.icmp.in_msgs_per_sec));
+        o.gauge("budyk_icmp_out_messages_per_second", "ICMP messages sent.", num(s.icmp.out_msgs_per_sec));
+        o.gauge("budyk_icmp_in_errors_per_second", "ICMP messages received malformed.",
+                num(s.icmp.in_errors_per_sec));
+        o.gauge("budyk_icmp_in_dest_unreachable_per_second", "Destination unreachable received.",
+                num(s.icmp.in_dest_unreachs_per_sec));
+    }
+
+    if (has(kGroupFs) && s.fs.present) {
+        o.gauge("budyk_filesystems", "Filesystems counted.", num(static_cast<uint64_t>(s.fs.count)));
+        o.gauge("budyk_filesystem_max_used_percent", "The fullest filesystem's space used.",
+                num(s.fs.max_used_percent));
+        o.gauge("budyk_filesystem_max_inodes_used_percent", "The fullest filesystem's inodes used.",
+                num(s.fs.max_inodes_used_percent));
+    }
+    if (list(kDetailMounts)) {
+        const auto rows = rows_of(m.mounts, [](const budyk_mount_c& x) {
+            return label("mountpoint", x.mount) + "," + label("fstype", x.type) + "," +
+                   label("device", x.device);
+        });
+        per_row(o, "budyk_filesystem_size_bytes", "The filesystem's size.", rows,
+                [](const budyk_mount_c& x) { return num(x.total_bytes); });
+        per_row(o, "budyk_filesystem_used_bytes", "Space in use.", rows,
+                [](const budyk_mount_c& x) { return num(x.used_bytes); });
+        per_row(o, "budyk_filesystem_avail_bytes", "Space free to unprivileged users, as df.", rows,
+                [](const budyk_mount_c& x) { return num(x.avail_bytes); });
+        per_row(o, "budyk_filesystem_used_percent", "Space used, as df.", rows,
+                [](const budyk_mount_c& x) { return num(x.used_percent); });
+        per_row(o, "budyk_filesystem_inodes", "Inodes.", rows,
+                [](const budyk_mount_c& x) { return num(x.inodes_total); });
+        per_row(o, "budyk_filesystem_inodes_used", "Inodes in use.", rows,
+                [](const budyk_mount_c& x) { return num(x.inodes_used); });
+        per_row(o, "budyk_filesystem_inodes_used_percent", "Inodes used.", rows,
+                [](const budyk_mount_c& x) { return num(x.inodes_used_percent); });
+    }
+
+    if (has(kGroupClock) && s.clock.present) {
+        o.gauge("budyk_clock_offset_seconds", "The clock's offset the kernel estimates.",
+                num(s.clock.offset_ms / 1000.0));
+        o.gauge("budyk_clock_max_error_seconds", "The kernel's maximum error of the clock.",
+                num(s.clock.max_error_ms / 1000.0));
+        o.gauge("budyk_clock_synced", "1 if the clock is synchronised (maximum error under 16 s).",
+                s.clock.synced ? "1" : "0");
+    }
+
+    if (has(kGroupCgroup) && s.cgroup.present) {
+        const CgroupStats& c = s.cgroup;
+        o.gauge("budyk_cgroup_memory_limit_bytes", "budyk's cgroup's memory limit (the host's if none is lower).",
+                num(c.memory_limit));
+        o.gauge("budyk_cgroup_memory_used_bytes", "Memory the cgroup uses, inactive page cache left out.",
+                num(c.memory_used));
+        o.gauge("budyk_cgroup_memory_available_bytes", "The limit less what is used.",
+                num(c.memory_available));
+        o.gauge("budyk_cgroup_memory_available_percent", "Of the limit.", num(c.memory_available_percent));
+        o.gauge("budyk_cgroup_cpu_limit_cpus", "The cgroup's CPU limit (the host's CPUs if none is lower).",
+                num(c.cpu_limit));
+        o.gauge("budyk_cgroup_cpu_percent", "The cgroup's CPU time, of its limit, over the last interval.",
+                num(c.cpu_percent));
+        o.gauge("budyk_cgroup_cpu_throttled_percent", "Of the quota's periods, those throttled.",
+                num(c.cpu_throttled_percent));
+        o.gauge("budyk_cgroup_oom_kills", "Processes the OOM killer ended in the cgroup over the last interval.",
+                num(static_cast<uint64_t>(c.oom_kills)));
+        o.gauge("budyk_cgroup_memory_limited", "1 if a memory limit is below the host's memory.",
+                c.memory_limited ? "1" : "0");
+        o.gauge("budyk_cgroup_cpu_limited", "1 if a CPU limit is below the host's CPUs.",
+                c.cpu_limited ? "1" : "0");
+    }
+
+    if (has(kGroupZfs) && s.zfs.present) {
+        const ZfsStats& z = s.zfs;
+        o.gauge("budyk_zfs_arc_size_bytes", "Bytes the ARC holds.", num(z.arc_size));
+        o.gauge("budyk_zfs_arc_target_bytes", "Bytes the ARC is aiming at.", num(z.arc_target));
+        o.gauge("budyk_zfs_arc_min_bytes", "Bytes the ARC is not shrunk below.", num(z.arc_min));
+        o.gauge("budyk_zfs_arc_max_bytes", "Bytes the ARC may grow to.", num(z.arc_max));
+        o.gauge("budyk_zfs_arc_hits_per_second", "Lookups the ARC answered.", num(z.arc_hits_per_sec));
+        o.gauge("budyk_zfs_arc_misses_per_second", "Lookups that went to the disks.",
+                num(z.arc_misses_per_sec));
+        o.gauge("budyk_zfs_arc_hit_percent", "Of the lookups over the last interval (100 with none).",
+                num(z.arc_hit_percent));
+        o.gauge("budyk_zfs_l2arc_size_bytes", "Bytes the L2ARC holds.", num(z.l2_size));
+        o.gauge("budyk_zfs_l2arc_hits_per_second", "Lookups the L2ARC answered.", num(z.l2_hits_per_sec));
+        o.gauge("budyk_zfs_l2arc_misses_per_second", "Lookups the L2ARC missed.", num(z.l2_misses_per_sec));
+        o.gauge("budyk_zfs_pools", "Imported pools.", num(static_cast<uint64_t>(z.pools)));
+        o.gauge("budyk_zfs_pools_unhealthy", "Pools whose state is not ONLINE.",
+                num(static_cast<uint64_t>(z.pools_unhealthy)));
+    }
+    if (list(kDetailPools)) {
+        const auto rows = rows_of(m.pools, [](const budyk_pool_c& x) { return label("pool", x.name); });
+        if (!rows.empty()) {
+            o.family("budyk_zfs_pool_state", "gauge", "A pool's state, in the label: always 1.");
+            for (const auto& r : rows) {
+                o.sample("budyk_zfs_pool_state", r.first + "," + label("state", r.second->state), "1");
+            }
+        }
+        per_row(o, "budyk_zfs_pool_online", "1 if the pool is ONLINE.", rows, [](const budyk_pool_c& x) {
+            return std::string(std::strcmp(x.state, "ONLINE") == 0 ? "1" : "0");
+        });
+    }
+
+    if (has(kGroupJails) && s.jails.present) {
+        const JailsStats& j = s.jails;
+        o.gauge("budyk_jails", "Jails, a dying one left out.", num(static_cast<uint64_t>(j.count)));
+        o.gauge("budyk_jails_vnet", "Jails with a network stack of their own.",
+                num(static_cast<uint64_t>(j.vnet)));
+        o.gauge("budyk_jails_processes", "Processes in a jail.", num(static_cast<uint64_t>(j.processes)));
+        o.gauge("budyk_jails_cpu_percent", "The jails' CPU time, of the host's CPUs, over the last interval.",
+                num(j.cpu_percent));
+        o.gauge("budyk_jails_resident_bytes", "The jails' resident memory, summed.", num(j.rss_bytes));
+    }
+    if (list(kDetailJails)) {
+        const auto rows = rows_of(m.jails, [](const budyk_jail_c& x) { return label("jail", x.name); });
+        if (!rows.empty()) {
+            o.family("budyk_jail_info", "gauge", "A jail's jid, hostname, path and VNET: always 1.");
+            for (const auto& r : rows) {
+                const budyk_jail_c& x = *r.second;
+                o.sample("budyk_jail_info",
+                         r.first + "," + label("jid", std::to_string(x.jid)) + "," +
+                             label("hostname", x.hostname) + "," + label("path", x.path) + "," +
+                             label("vnet", x.vnet != 0 ? "1" : "0"),
+                         "1");
+            }
+        }
+        per_row(o, "budyk_jail_cpu_percent", "A jail's CPU time, of the host's CPUs, over the last interval.",
+                rows, [](const budyk_jail_c& x) { return num(x.cpu_percent); });
+        per_row(o, "budyk_jail_resident_bytes", "A jail's resident memory.", rows,
+                [](const budyk_jail_c& x) { return num(x.rss_bytes); });
+        per_row(o, "budyk_jail_processes", "A jail's processes.", rows,
+                [](const budyk_jail_c& x) { return num(static_cast<uint64_t>(x.processes)); });
+    }
+    return o.s;
+}
+
+int load_metrics_token(const char* path, std::string* token, std::string* why) {
+    if (path == nullptr || token == nullptr) return -EINVAL;
+    const auto fail = [why](int rc, const std::string& w) {
+        if (why != nullptr) *why = w;
+        return rc;
+    };
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        const int e = errno;
+        return fail(-e, std::strerror(e));
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) {
+        const int e = errno;
+        ::close(fd);
+        return fail(-e, std::strerror(e));
+    }
+    if (!S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return fail(-EINVAL, "not a regular file");
+    }
+    char buf[4097];
+    size_t got = 0;
+    while (got < sizeof(buf)) {
+        const ssize_t n = ::read(fd, buf + got, sizeof(buf) - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            const int e = errno;
+            ::close(fd);
+            return fail(-e, std::strerror(e));
+        }
+        if (n == 0) break;
+        got += static_cast<size_t>(n);
+    }
+    ::close(fd);
+    if (got > 4096) return fail(-EFBIG, "over 4 KiB: a token is one line");
+    std::string t(buf, got);
+    const size_t nl = t.find('\n');
+    if (nl != std::string::npos) t.resize(nl);
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    while (!t.empty() && blank(t.back())) t.pop_back();
+    size_t start = 0;
+    while (start < t.size() && blank(t[start])) ++start;
+    t.erase(0, start);
+    for (const char c : t) {
+        if (c < 0x21 || c > 0x7e) {
+            return fail(-EINVAL, "a byte outside printable ASCII, or a blank inside the token");
+        }
+    }
+    if (t.size() < 16) {
+        return fail(-EINVAL, "the token is " + std::to_string(t.size()) +
+                                 " bytes; it takes 16 or more (openssl rand -hex 32)");
+    }
+    *token = t;
+    return 0;
+}
+
+bool bearer_matches(const std::string& authorization, const std::string& token) {
+    if (token.empty() || authorization.size() < 7) return false;
+    static const char kScheme[] = "bearer ";
+    for (size_t i = 0; i < 7; ++i) {
+        char c = authorization[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != kScheme[i]) return false;
+    }
+    size_t at = 7;
+    while (at < authorization.size() && authorization[at] == ' ') ++at;
+    const size_t n = authorization.size() - at;
+    // The length is no secret; the bytes are compared all the way.
+    unsigned char diff = n == token.size() ? 0 : 1;
+    for (size_t i = 0; i < token.size(); ++i) {
+        const unsigned char a = i < n ? static_cast<unsigned char>(authorization[at + i]) : 0;
+        diff = static_cast<unsigned char>(diff | (a ^ static_cast<unsigned char>(token[i])));
+    }
+    return diff == 0;
+}
+
+} // namespace budyk

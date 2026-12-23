@@ -345,8 +345,9 @@ const KeySpec kFileWatchKeys[]  = {{"enabled"}, {"paths"}, {nullptr}};
 const KeySpec kSecurityKeys[]   = {{"file_watch", kFileWatchKeys}, {nullptr}};
 const KeySpec kAuthKeys[]       = {{"enabled"}, {"password_hash"}, {"persist_sessions"},
                                    {"max_login_failures"}, {"login_window"}, {nullptr}};
+const KeySpec kMetricsKeys[]    = {{"token_file"}, {nullptr}};
 const KeySpec kWebKeys[]        = {{"allowed_hosts"}, {"trusted_proxies"}, {"min_send_rate"},
-                                   {"auth", kAuthKeys},
+                                   {"auth", kAuthKeys}, {"metrics", kMetricsKeys},
                                    {nullptr}};
 const KeySpec kRootKeys[]       = {{"listen"}, {"port"}, {"data_dir"},
                                    {"collection", kCollectionKeys},
@@ -809,6 +810,10 @@ int parse_document(yaml_parser_t* parser, Config* out, std::string* error) {
         }
         out->web_trusted_proxies.swap(proxies);
         apply_int     (&doc, web, "min_send_rate", &out->web_min_send_rate_kib, "web.min_send_rate");
+        if (auto* metrics = yaml_find_key(&doc, web, "metrics")) {
+            apply_str(&doc, metrics, "token_file", out->web_metrics_token_file,
+                      sizeof(out->web_metrics_token_file), "web.metrics.token_file");
+        }
     }
 
     yaml_document_delete(&doc);

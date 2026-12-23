@@ -136,6 +136,10 @@ budyk serve (один процес на сервер)
   cooldown переживають перезапуск.
 - **Канали сповіщень:** ntfy, Discord, Telegram, e-mail через SMTP,
   SMS через Twilio.
+- **Експорт для Prometheus:** `GET /metrics` віддає кожне показання в
+  текстовому форматі Prometheus, з мітками для кожного ядра, диска,
+  інтерфейсу, файлової системи, пулу і jail; запит від scraper'а не
+  будить збирання.
 - **Реагування на інциденти:** стеження за змінами файлів
   (`/etc/sudoers`, `/etc/passwd`, …) і `freeze()` / `unfreeze()`, щоб
   призупинити процес, що вийшов з-під контролю. Обидві функції вимкнені
@@ -824,8 +828,79 @@ alert channel(s)» лічить лише канали, які можуть на�
 | `GET` | `/api/alerts` | так | останні 100 сповіщень (лише в пам'яті), від давніших: `ts`, `severity`, `rule`, `message`; нові також надходять через `/api/ws` як `{"alerts":[...]}` |
 | `GET` | `/api/levels` | так | усі рівні: `id` (значення поля `level` у вибірці), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false для L1 і L2 у режимі on-demand), `metrics` (його набір, іменами) |
 | `GET` | `/api/ws` | так | живий потік через WebSocket |
+| `GET` | `/metrics` | токен | найновіші показання в текстовому форматі Prometheus (нижче) |
 
 Стовпець «Вхід» діє лише тоді, коли `web.auth.enabled` має значення `true`.
+
+### Prometheus
+
+`GET /metrics` віддає те, що budyk прочитав останнім, у текстовому
+форматі Prometheus (версія 0.0.4):
+- **Підсумки:** усіх груп, як-от `budyk_cpu_usage_percent`,
+  `budyk_memory_available_bytes`, `budyk_disk_read_bytes_per_second` і
+  `budyk_zfs_pools_unhealthy`.
+- **Списки:** кожне ядро, диск, інтерфейс, файлова система, пул ZFS і
+  jail, окремим рядом із мітками:
+  `budyk_disk_device_busy_percent{device="sda"}`,
+  `budyk_filesystem_used_percent{mountpoint="/",fstype="ext4",device="/dev/sda1"}`,
+  `budyk_jail_cpu_percent{jail="www"}`.
+
+Топ процесів не віддається: їхні pid з'являються і зникають.
+
+**Запит від scraper'а не є клієнтом.** Він не будить збирання, не
+підіймає рівень і не вважається клієнтом, що дивиться: йому віддають
+найновіше показання кожної групи.
+- **Коли прочитано:** `budyk_last_read_timestamp_seconds{group="cpu"}`
+  каже, коли budyk востаннє прочитав кожну групу і кожен список, тож
+  `time() - budyk_last_read_timestamp_seconds` — вік показання.
+- **Що віддає budyk без навантаження:** у типовому режимі adaptive він
+  читає підсумки раз на 5 хвилин (L1), а списки — лише поки працює L2
+  чи L3.
+- **Під інтервал scraper'а:** задайте `collection.l1.interval` (і
+  `l1.metrics: full` для списків) рівним інтервалу scrape або
+  `collection.mode: always`.
+- **Застарілі показання:** група чи список, не прочитані вдвічі довше за
+  інтервал найповільнішого рівня, не віддаються, тож їхні ряди в
+  Prometheus закінчуються. Лишається тільки мітка часу.
+- **Чого на хості немає:** `budyk_group_present{group="zfs"}` дорівнює 0
+  на хості без ZFS, jail чи cgroup.
+
+Без пароля `/metrics` відкритий, як і решта API. З `web.auth.enabled`
+Prometheus не може увійти, тож він надсилає токен: покладіть випадковий
+токен у файл, який можуть читати лише користувач budyk і Prometheus, і
+вкажіть цей файл у конфігурації.
+
+```sh
+openssl rand -hex 32 > /usr/local/etc/budyk/metrics.token
+chmod 600 /usr/local/etc/budyk/metrics.token
+```
+
+```yaml
+web:
+  metrics:
+    token_file: /usr/local/etc/budyk/metrics.token
+```
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: budyk
+    authorization:
+      credentials_file: /etc/prometheus/budyk.token
+    static_configs:
+      - targets: ["db1.example:8080"]
+```
+
+Як перевіряється токен:
+- **Коли він потрібен:** якщо файл токена задано, scraper'у потрібен
+  токен навіть без пароля. Сесію браузера, що увійшов, теж пускають.
+- **Що він відкриває:** лише `/metrics`.
+- **Довжина:** щонайменше 16 байтів друкованого ASCII.
+- **Коли читається:** один раз, на старті; новий токен — після
+  перезапуску.
+- **Поганий файл:** файл, який serve не може прочитати, або надто короткий
+  токен зупиняють serve з поясненням причини. Про файл, відкритий для
+  групи чи інших, serve попереджає.
 
 ## Сигнали
 

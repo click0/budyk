@@ -190,7 +190,17 @@ the code still differ, the code wins and this file says how.
 - **Web:** hand-written HTTP/1.1 + WebSocket (RFC 6455) server in `src/web`;
   a request's head is read by `http_take_head()` (`src/web/http_parse.h`),
   apart from the socket, so a fuzz target reaches it; the SPA is a string
-  literal in `src/web/spa.cpp`.
+  literal in `src/web/spa.cpp`. `GET /metrics` is the Prometheus text
+  format (`src/web/prometheus.cpp`) of `MetricsSnapshot`: each group's
+  and list's newest reading (`copy_groups()`, the top processes left
+  out), updated by the tick under the hot buffer's lock and copied for
+  a scrape, which collects nothing, wakes nothing and is no client.
+  `budyk_last_read_timestamp_seconds` says when each was read; one not
+  read for twice the slowest level's interval is left out
+  (`metrics_max_age_ns()`). A scraper sends `web.metrics.token_file`'s
+  token (`bearer_matches()`, constant time), read once at start (16
+  bytes at least, or serve stops); without one, /metrics is open where
+  the API is and refused with a password on; a session is let in.
 - **TUI:** ncurses; polls `/api/samples` once a second.
 - **Alerts:** every alert is logged, queued by `LuaEngine::raise_alert()`
   for the serve loop (WebSocket frame `{"alerts":[...]}`, the last 100 for
@@ -307,7 +317,7 @@ src/rules/         — Lua 5.4 engine, sandbox, bindings, alerts, exec, freeze, 
 src/security/      — file watcher (inotify / kqueue) feeding the `files` Lua global
 src/ai/            — rule suggestions (Tier A: local stats; Tier B: LLM via curl)
 src/web/           — HTTP + WebSocket server, auth (Argon2id), sessions, login
-                     throttle, JSON, embedded SPA
+                     throttle, JSON, embedded SPA, the Prometheus text (prometheus)
 src/tui/           — ncurses terminal UI
 src/config/        — YAML config loader (libyaml)
 src/daemon/        — the daemon: serve.cpp (loop, signals, reload, shutdown),
@@ -380,6 +390,9 @@ tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two
 tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one VNET)
                                          # against jls(8) and ps(1), a busy loop's CPU,
                                          # a rule's alert, the history; Linux: present false
+tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
+                                         # the API; scrapes leave an idle budyk at L1;
+                                         # the token with a password, too short a token
 tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, its write
                                          # errors and --window; the TUI against a silent
                                          # daemon, behind an idle client, a slow reply

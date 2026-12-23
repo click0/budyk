@@ -7,6 +7,7 @@
 #include "storage/detail_store.h"
 #include "storage/tier_manager.h"
 #include "web/login_limiter.h"
+#include "web/prometheus.h"
 #include "web/server.h"
 #include "web/session.h"
 #include "web/ws_hub.h"
@@ -59,13 +60,21 @@ struct RouterDeps {
     /// hub takes the socket: the handshake and the catch-up frame.
     int                    io_timeout_ms = 5000;
     size_t                 min_send_rate = 256 * 1024;
+    /// Each group's and list's newest reading, under hot_mtx, for
+    /// `/metrics` (404 without it).
+    const MetricsSnapshot* metrics      = nullptr;
+    /// The scraper's token (web.metrics.token_file); empty: none.
+    std::string            metrics_token;
+    /// A reading older than this is left out of /metrics
+    /// (metrics_max_age_ns()); 0: none is.
+    uint64_t               metrics_max_age_ns = 0;
 };
 
 /// How many alerts the daemon keeps for /api/alerts (RAM only).
 constexpr size_t kRecentAlerts = 100;
 
-/// The daemon's HTTP routes: the SPA, /api/health, auth, samples, range,
-/// detail, levels, alerts and the WebSocket upgrade.
+/// The daemon's HTTP routes: the SPA, /api/health, /metrics, auth,
+/// samples, range, detail, levels, alerts and the WebSocket upgrade.
 HttpHandler make_router(const RouterDeps& deps);
 
 /// The session cookie's name, one per budyk: `budyk_session_` and a

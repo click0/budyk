@@ -178,6 +178,23 @@ int main() {
         clear_groups(&s, kGroupsAll);
         assert(s.groups == 0 && s.mem.total == 0 && s.clock.offset_ms == 0.0);
         clear_groups(nullptr, kGroupsAll);
+
+        // 6. copy_groups() copies exactly the groups named and adds them
+        //    to `groups`; the rest, the timestamp and the level stay.
+        for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) {
+            Sample d{};
+            d.timestamp_nanos = 3; d.level = Level::L1; d.groups = kGroupMem;
+            copy_groups(&d, full, bit);
+            assert(d.groups == (kGroupMem | bit));
+            assert(d.timestamp_nanos == 3 && d.level == Level::L1);
+            for (uint32_t other = 1; other <= kGroupsAll; other <<= 1) {
+                assert(value(d, other) == (other == bit ? value(full, other) : 0.0));
+            }
+        }
+        Sample d{};
+        copy_groups(&d, full, kGroupsAll | (1u << 31));   // a bit past the groups: not added
+        assert(d.groups == kGroupsAll && d.jails.count == 9 && d.timestamp_nanos == 0);
+        copy_groups(nullptr, full, kGroupsAll);
     }
 
     std::printf("test_metric_set: PASS\n");

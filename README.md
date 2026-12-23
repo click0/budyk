@@ -132,6 +132,9 @@ single dashboard that combines servers isn't part of budyk yet.
 - **Rules:** Lua `watch()` rules or a simple YAML form, reloaded on
   `SIGHUP` without a restart. Cooldowns survive restarts.
 - **Alert channels:** ntfy, Discord, Telegram, SMTP e-mail, Twilio SMS.
+- **Prometheus export:** `GET /metrics` serves every reading in
+  Prometheus's text format, each core, disk, interface, filesystem,
+  pool and jail labelled; a scrape does not wake collection.
 - **Incident response:** a file-change watcher (`/etc/sudoers`,
   `/etc/passwd`, …) and `freeze()` / `unfreeze()` to pause a runaway
   process. Both are off by default.
@@ -810,8 +813,77 @@ line's "registered N alert channel(s)" counts channels that can send.
 | `GET` | `/api/alerts` | yes | the latest 100 alerts (RAM only), oldest first: `ts`, `severity`, `rule`, `message`; new ones also come over `/api/ws` as `{"alerts":[...]}` |
 | `GET` | `/api/levels` | yes | every level: `id` (the value of a sample's `level`), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false for L1 and L2 in on-demand mode), `metrics` (its set, by name) |
 | `GET` | `/api/ws` | yes | WebSocket live stream |
+| `GET` | `/metrics` | token | the newest readings in Prometheus's text format (below) |
 
 "Auth" applies only when `web.auth.enabled` is `true`.
+
+### Prometheus
+
+`GET /metrics` serves what budyk read last in Prometheus's text format
+(version 0.0.4):
+- **Totals:** every group's, such as `budyk_cpu_usage_percent`,
+  `budyk_memory_available_bytes`, `budyk_disk_read_bytes_per_second`
+  and `budyk_zfs_pools_unhealthy`.
+- **Lists:** each core, disk, interface, filesystem, ZFS pool and jail,
+  as a labelled series: `budyk_disk_device_busy_percent{device="sda"}`,
+  `budyk_filesystem_used_percent{mountpoint="/",fstype="ext4",device="/dev/sda1"}`,
+  `budyk_jail_cpu_percent{jail="www"}`.
+
+The top processes are left out, because their pids come and go.
+
+**A scrape is not a client.** It does not wake collection, raise the
+level or count as a watching client: it is served each group's newest
+reading.
+- **When each was read:** `budyk_last_read_timestamp_seconds{group="cpu"}`
+  says when budyk last read each group and each list, so
+  `time() - budyk_last_read_timestamp_seconds` is a reading's age.
+- **What an idle budyk serves:** one in the default adaptive mode reads
+  its totals every 5 minutes (L1) and its lists only while L2 or L3
+  runs.
+- **For a scraper's cadence:** set `collection.l1.interval` (and
+  `l1.metrics: full` for the lists) to the scrape interval, or
+  `collection.mode: always`.
+- **Stale readings:** a group or list not read for twice the slowest
+  level's interval is left out, so its series end in Prometheus. Only its
+  timestamp stays.
+- **Absent things:** `budyk_group_present{group="zfs"}` is 0 on a host
+  without ZFS, jails or a cgroup.
+
+Without a password, `/metrics` is open, as the rest of the API is. With
+`web.auth.enabled`, Prometheus cannot log in, so it sends a token: put a
+random one in a file that only budyk's user and Prometheus can read, and
+name the file in the config.
+
+```sh
+openssl rand -hex 32 > /usr/local/etc/budyk/metrics.token
+chmod 600 /usr/local/etc/budyk/metrics.token
+```
+
+```yaml
+web:
+  metrics:
+    token_file: /usr/local/etc/budyk/metrics.token
+```
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: budyk
+    authorization:
+      credentials_file: /etc/prometheus/budyk.token
+    static_configs:
+      - targets: ["db1.example:8080"]
+```
+
+How the token is checked:
+- **Which requests need it:** with a token file set, a scrape needs the
+  token even without a password. A logged-in browser's session is let
+  in too.
+- **What it opens:** `/metrics` only.
+- **Length:** it must be 16 bytes or more of printable ASCII.
+- **When it is read:** once, at start; a new token takes a restart.
+- **A bad file:** a file serve cannot read, or a token too short, stops
+  serve with the reason. A file open to group or others is warned about.
 
 ## Signals
 

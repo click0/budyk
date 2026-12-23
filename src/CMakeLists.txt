@@ -146,6 +146,7 @@ add_library(budyk_web STATIC
     web/ws_hub.cpp
     web/auth.cpp
     web/json.cpp
+    web/prometheus.cpp
     web/http_util.cpp
     web/session.cpp
     web/login_limiter.cpp
