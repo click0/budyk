@@ -412,6 +412,10 @@ int main() {
             std::snprintf(pr.name, sizeof(pr.name), "budyk");
             pr.state = 'R';
             t.procs.push_back(pr);
+            budyk_pool_c pl{};
+            std::snprintf(pl.name, sizeof(pl.name), "my.pool");
+            std::snprintf(pl.state, sizeof(pl.state), ts == 1003 ? "DEGRADED" : "ONLINE");
+            t.pools.push_back(pl);
             return t;
         };
         for (uint64_t ts = 1000; ts < 1010; ++ts) assert(w.ds.store(tick(ts, ts == 1009)) == 0);
@@ -427,6 +431,11 @@ int main() {
         assert(r.status == 200 && has(r.body, "\"count\":2") && has(r.body, "my disk"));
         r = w.handler(get("/api/detail?kind=fs.mounts,proc.top,&name=budyk&level=L2"));   // the rules' names
         assert(r.status == 200 && has(r.body, "\"count\":10") && has(r.body, "\"pid\":42"));
+        r = w.handler(get("/api/detail?kind=pools&name=my.pool&since=1003&until=1003"));
+        assert(r.status == 200 && has(r.body, "\"count\":1") && !has(r.body, "\"sda\"") &&
+               has(r.body, "\"pools\":[{\"name\":\"my.pool\",\"state\":\"DEGRADED\"}]"));
+        r = w.handler(get("/api/detail?kind=zfs.pools&limit=1"));                  // the rules' name
+        assert(r.status == 200 && has(r.body, "\"state\":\"ONLINE\"") && has(r.body, "\"processes\":[]"));
         r = w.handler(get("/api/detail?kind=processes&until=1004&limit=1"));
         assert(r.status == 200 && has(r.body, "\"count\":1,\"ticks\":[{\"ts\":1004,"));
         r = w.handler(get("/api/detail?name=nothing"));
@@ -434,7 +443,7 @@ int main() {
         r = w.handler(get("/api/detail?level=L1"));
         assert(r.status == 200 && has(r.body, "\"count\":0"));
         r = w.handler(get("/api/detail?kind=disks,bogus"));
-        assert(r.status == 400 && has(r.body, "unknown kind 'bogus'"));
+        assert(r.status == 400 && has(r.body, "unknown kind 'bogus'") && has(r.body, "processes, pools)"));
         r = w.handler(get("/api/detail?kind=%22%3C"));                     // escaped in the reply
         assert(r.status == 400 && has(r.body, "unknown kind '\\\"<'"));
         r = w.handler(get("/api/detail?level=L3"));

@@ -361,8 +361,8 @@ oldest live record, the ring is in time order and a query finds the
 end of its window by a binary search; otherwise it walks from the
 newest record.
 
-The per-entity detail (each core, disk, interface, filesystem and the
-top processes, §2.1) has two rings of its own beside `tier2.ring` and
+The per-entity detail (each core, disk, interface, filesystem, ZFS pool
+and the top processes, §2.1) has two rings of its own beside `tier2.ring` and
 `tier3.ring`: `tier2-detail.ring` (tier 0x42) at the L2 cadence and
 `tier3-detail.ring` (0x43) at the L1 cadence, `storage.tier2_detail_max_mb`
 (100) and `tier3_detail_max_mb` (50), 0 leaving the ring out. A tick of
@@ -370,8 +370,9 @@ L2 or L1 stores the lists its metric set collects (L1's `standard` has
 none, so an idle host writes no detail); the ticks of L3 and the custom
 levels, and L2's into the L1 ring, are folded per interval as the totals
 are (§3.4.1): per entity the mean of the rates and percentages, the
-fullest a filesystem was, a process's mean CPU and largest RSS, and the
-top 10 processes by each, as the live list. The header is the same;
+fullest a filesystem was, the worst state a pool was in (not ONLINE at
+any tick: so; DEGRADED giving way to the rest), a process's mean CPU and
+largest RSS, and the top 10 processes by each, as the live list. The header is the same;
 the records are 1024 bytes, a tick taking as many as its rows need,
 each with the tick's timestamp (a row is never split):
 
@@ -393,12 +394,14 @@ Detail record (1024 B):
                      bytes; f32 used %; u64 inodes total, used; f32 inodes %
   kind 5  process    i32 pid; str name; u8 state; u32 threads; f32 CPU %;
                      u64 RSS bytes
+  kind 6  pool       str name; str state (ONLINE, DEGRADED, ...)
   (str: u8 length, the bytes)
 ```
 
 A reader skips a kind it does not know and the bytes after the fields it
 knows, so a later version adds kinds and appends fields without a new
-record size. `GET /api/detail` serves them (by kind, by an entity's
+record size: the pools came that way, and a budyk of before them skips
+their rows. `GET /api/detail` serves them (by kind, by an entity's
 name, by level or both rings merged as `/api/range?level=all`), and
 `budyk fsck` checks them as the other rings.
 

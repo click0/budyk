@@ -217,11 +217,11 @@ std::string cookie_attrs(const HttpRequest& req) {
 }
 
 // GET /api/detail: the per-entity history (DetailStore).
-//   kind   cores, disks, interfaces, filesystems, processes (or the rules'
-//          names: cpu.cores, disk.devices, net.interfaces, fs.mounts,
-//          proc.top), comma-separated; all when absent
+//   kind   cores, disks, interfaces, filesystems, processes, pools (or
+//          the rules' names: cpu.cores, disk.devices, net.interfaces,
+//          fs.mounts, proc.top, zfs.pools), comma-separated; all when absent
 //   name   one entity: a core's number, a disk's or interface's name, a
-//          mount point, a process's name (percent-encoded)
+//          mount point, a process's or a pool's name (percent-encoded)
 //   since, until  ns, as /api/range (until 0: now)
 //   level  all (default: both rings, as /api/range?level=all), L2, L1
 //   limit  ticks, spread over the window, the newest in (default 300,
@@ -243,7 +243,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
     const std::string kind = url_decode(query_str(query, "kind"));
     static const struct { const char* key; uint32_t bit; } kKinds[] = {
         {"cores", kDetailCores}, {"disks", kDetailDisks}, {"interfaces", kDetailInterfaces},
-        {"filesystems", kDetailMounts}, {"processes", kDetailProcesses},
+        {"filesystems", kDetailMounts}, {"processes", kDetailProcesses}, {"pools", kDetailPools},
     };
     size_t p = 0;
     while (p < kind.size()) {
@@ -257,7 +257,8 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
             if (k == e.key || k == metric_detail_name(e.bit)) bit = e.bit;
         }
         if (bit == 0) {
-            return bad(400, "unknown kind '" + k + "' (cores, disks, interfaces, filesystems, processes)");
+            return bad(400, "unknown kind '" + k +
+                            "' (cores, disks, interfaces, filesystems, processes, pools)");
         }
         kinds |= bit;
     }
@@ -327,6 +328,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         l.ifaces = t.ifaces.data(); l.nifaces = t.ifaces.size();
         l.mounts = t.mounts.data(); l.nmounts = t.mounts.size();
         l.procs  = t.procs.data();  l.nprocs  = t.procs.size();
+        l.pools  = t.pools.data();  l.npools  = t.pools.size();
         append_detail_lists(&body, l);
         body.push_back('}');
     }

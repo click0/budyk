@@ -94,7 +94,7 @@ page itself. The page:
 - loads the history chart from `/api/range?level=all` (every level's
   ring, merged and thinned to fit) and refreshes it every minute; with a
   device chosen above the chart (a core, a disk, an interface, a
-  filesystem), from `/api/detail`. A click on the chart lists the top
+  filesystem, a ZFS pool), from `/api/detail`. A click on the chart lists the top
   processes at that time.
 
 Opening the WebSocket wakes the loop, so the level moves to L3 and
@@ -749,8 +749,8 @@ second daemon: `budyk serve` locks `budyk.lock` in the data directory.
 
 ### The per-entity history
 
-Each core, disk, interface and filesystem, and the top processes, are
-kept in two rings of their own: `tier2-detail.ring` at the L2 cadence
+Each core, disk, interface, filesystem and ZFS pool, and the top
+processes, are kept in two rings of their own: `tier2-detail.ring` at the L2 cadence
 and `tier3-detail.ring` at the L1 cadence (`storage.tier2_detail_max_mb`,
 100, and `tier3_detail_max_mb`, 50; 0 leaves a ring out). A tick stores
 the lists its [metric set](#what-each-level-collects) reads: L2 and L3
@@ -759,7 +759,8 @@ none and the history has the stretches when a dashboard was open, an
 anomaly raised the level, or a level set to read them ran. L3 and the
 custom levels are folded into one tick per L2 and per L1 interval: per
 entity the mean of its rates and percentages, the fullest a filesystem
-was, and the top 10 processes by mean CPU and by largest RSS. Records
+was, the worst state a pool was in, and the top 10 processes by mean CPU
+and by largest RSS. Records
 are 1 KiB; a tick of a small server takes three or four, so 100 MiB
 holds about a week of its L2 ticks.
 
@@ -801,7 +802,7 @@ line's "registered N alert channel(s)" counts channels that can send.
 | `POST` | `/api/auth/logout` | no | clears the session |
 | `GET` | `/api/samples` | yes | the newest 300 samples of the in-memory buffer (the catch-up's size); `?last=N` the newest N, up to the buffer |
 | `GET` | `/api/range` | yes | stored history: `since`, `until` (nanoseconds since the epoch), `limit` (up to 5000), and either `level` (`L1`–`L3`, a custom level's name, or `all` for every level merged and thinned over the window) or `tier` (`1` = L3 samples, `2` = L2, `3` = L1) |
-| `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, comma-separated, or the rules' names), `name` (one entity: a core's number, a disk's or interface's name, a mount point, a process's name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
+| `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, comma-separated, or the rules' names), `name` (one entity: a core's number, a disk's or interface's name, a mount point, a process's or a pool's name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
 | `GET` | `/api/alerts` | yes | the latest 100 alerts (RAM only), oldest first: `ts`, `severity`, `rule`, `message`; new ones also come over `/api/ws` as `{"alerts":[...]}` |
 | `GET` | `/api/levels` | yes | every level: `id` (the value of a sample's `level`), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false for L1 and L2 in on-demand mode), `metrics` (its set, by name) |
 | `GET` | `/api/ws` | yes | WebSocket live stream |

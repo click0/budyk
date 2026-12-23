@@ -25,10 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   groups are: the sizes and rates averaged, the hit percentage of the
   window's lookups, the unhealthy pools the most at once), the TUI and
   the dashboard: a row and a pools table where ZFS is loaded, and an
-  ARC hit % chart. Linux reads `/proc/spl/kstat/zfs`; FreeBSD the
-  `kstat.zfs` sysctls, each pool's state found by walking them, as
-  `sysctl -a` does not list it (a dot in a pool's name is `%25` there,
-  read back as the dot).
+  ARC hit % chart. Each pool's state is kept in the per-entity history
+  too (`/api/detail?kind=pools`; a fold keeps the worst state of its
+  window, so a pool DEGRADED for a moment is so in the L1 history), and
+  the dashboard charts a pool there. Linux reads `/proc/spl/kstat/zfs`;
+  FreeBSD the `kstat.zfs` sysctls, each pool's state found by walking
+  them, as `sysctl -a` does not list it (a dot in a pool's name is `%25`
+  there, read back as the dot).
   `tests/smoke/zfs.sh` checks it against `zpool(8)`: a mirror of two
   files, DEGRADED with one offline, a rule's alert, ONLINE again.
 

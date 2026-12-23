@@ -7,8 +7,11 @@
 #   - every imported pool is in zfs.pools with zpool(8)'s health, and the
 #     counts are theirs; the ARC's limits are the kernel's;
 #   - with one file offline the pool is DEGRADED, pools_unhealthy counts
-#     it, and a rule on zfs.pools["budyk.t<pid>"] raises its alert;
-#   - online again, it is ONLINE again; exported, it is gone.
+#     it, and a rule on zfs.pools["budyk.t<pid>"] raises its alert; the
+#     pool's history (/api/detail, the L3 ticks folded per L2 interval)
+#     has it DEGRADED;
+#   - online again, it is ONLINE again, in its history too; exported, it
+#     is gone.
 # Needs root or sudo without a password, and ZFS: Linux's zfsutils-linux
 # and zfs module, FreeBSD's zfs.ko (loaded if it is not); anywhere else
 # it says so and passes.
@@ -68,6 +71,7 @@ listen: 127.0.0.1
 port: $PORT
 collection:
   mode: always
+  l2: { interval: 2 }
   l3: { interval: 1 }
 rules:
   path: $DIR/rules.lua
@@ -147,6 +151,31 @@ EOF
 echo "== $POOL created"
 check ONLINE
 
+# history STATE: a folded L2 tick of the pool's history from after now
+# has it in STATE, and only the pool asked for.
+history() {
+    python3 - "$PORT" "$POOL" "$1" <<'EOF'
+import json, sys, time, urllib.parse, urllib.request
+
+port, pool, want = sys.argv[1:4]
+url = "http://127.0.0.1:%s/api/detail?level=L2&kind=pools&name=%s&since=%d" % (
+    port, urllib.parse.quote(pool, safe=""), int(time.time() * 1e9))
+start = time.time()
+last = None
+while time.time() - start < 15:
+    d = json.loads(urllib.request.urlopen(url, timeout=5).read())
+    for t in d["ticks"]:
+        if t.get("folded") and [p["name"] for p in t["pools"]] == [pool]:
+            last = t["pools"][0]["state"]
+            if last == want:
+                print("ok   the pool's L2 history has it %s" % want)
+                sys.exit(0)
+    time.sleep(0.5)
+print("FAIL: no folded L2 tick of %s %s in 15 s; the last: %s" % (pool, want, last))
+sys.exit(1)
+EOF
+}
+
 echo "== $DIR/b offline"
 $SUDO zpool offline "$POOL" "$DIR/b"
 check DEGRADED
@@ -157,10 +186,12 @@ until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"pool_degrad
     sleep 0.2
 done
 echo "ok   the rule on zfs.pools['$POOL'] raised its alert"
+history DEGRADED
 
 echo "== $DIR/b online"
 $SUDO zpool online "$POOL" "$DIR/b"
 check ONLINE
+history ONLINE
 
 echo "== $POOL exported"
 $SUDO zpool export "$POOL"

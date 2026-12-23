@@ -483,8 +483,8 @@ const RANGES = {
 let histMetric = "cpu";
 let histRange  = "6h";
 
-// One device's history (/api/detail): a core, a disk, an interface or a
-// filesystem, each with metrics of its own. The keys are the lists'
+// One device's history (/api/detail): a core, a disk, an interface, a
+// filesystem or a ZFS pool, each with metrics of its own. The keys are the lists'
 // names in the detail JSON; `id` is an entry's name in its list, `live`
 // the list's name in "collected".
 const pct  = v => v.toFixed(0) + "%";
@@ -503,6 +503,10 @@ const ENTITIES = {
   filesystems: { label: "filesystem", live: "fs.mounts", id: e => e.mount,
                  metrics: { used:   { label: "used %",   pick: e => e.used_percent, fmt: pct },
                             inodes: { label: "inodes %", pick: e => e.inodes_used_percent, fmt: pct } } },
+  // 1 while the pool was not ONLINE (a fold: at any tick of its window).
+  pools:       { label: "pool", live: "zfs.pools", id: e => e.name,
+                 metrics: { health: { label: "not ONLINE", pick: e => e.state === "ONLINE" ? 0 : 1,
+                                      fmt: v => v >= 0.5 ? "not ONLINE" : "ONLINE" } } },
 };
 // "" the totals, else "<list>:<name>" (a list's name has no colon).
 let histEntity = "";

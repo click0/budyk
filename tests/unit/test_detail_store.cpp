@@ -128,6 +128,13 @@ budyk_process_c proc(int32_t pid, const char* name, double cpu, uint64_t rss, ch
     return p;
 }
 
+budyk_pool_c pool(const char* name, const char* state) {
+    budyk_pool_c p{};
+    std::snprintf(p.name, sizeof(p.name), "%s", name);
+    std::snprintf(p.state, sizeof(p.state), "%s", state);
+    return p;
+}
+
 DetailTick full_tick(uint64_t ts, Level level, double cpu = 30) {
     DetailTick t;
     t.timestamp_nanos = ts;
@@ -465,6 +472,91 @@ DetailTick disk_tick(uint64_t ts, Level level, uint64_t v) {
     t.disks.push_back(disk("sda", v, 0, 0));
     t.cores.push_back(core(0, 1));
     return t;
+}
+
+void test_pools() {
+    // The codec: each pool's name and state, by kind and by name; a
+    // reader of the first format, which knew no pools, gets the rest.
+    DetailTick t = full_tick(7, Level::L2);
+    t.pools = {pool("back.up 2", "DEGRADED"), pool("tank", "ONLINE")};
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(recs.data(), recs.size(), &d) == 0);
+    assert(d.rows() == 12 && d.pools.size() == 2);
+    assert(std::strcmp(d.pools[0].name, "back.up 2") == 0 && std::strcmp(d.pools[0].state, "DEGRADED") == 0);
+    assert(std::strcmp(d.pools[1].name, "tank") == 0 && std::strcmp(d.pools[1].state, "ONLINE") == 0);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailPools) == 0);
+    assert(d.rows() == 2 && d.pools.size() == 2);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll, "tank") == 0);
+    assert(d.rows() == 1 && std::strcmp(d.pools[0].state, "ONLINE") == 0);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll & ~kDetailPools) == 0);
+    assert(d.rows() == 10 && d.pools.empty());
+
+    // A name of 255 bytes and a state of 15, whole; a row that ends in
+    // the state's length byte is cut short.
+    budyk_pool_c big{};
+    std::memset(big.name, 'p', sizeof(big.name) - 1);
+    std::memcpy(big.state, "ABCDEFGHIJKLMNO", 15);
+    DetailTick l;
+    l.timestamp_nanos = 1;
+    l.level = Level::L1;
+    l.pools = {big};
+    recs.clear();
+    assert(detail_encode(l, &recs, &n) == 0 && n == 1);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d) == 0);
+    assert(std::strlen(d.pools[0].name) == 255 && std::strcmp(d.pools[0].state, "ABCDEFGHIJKLMNO") == 0);
+    uint8_t* row = recs.data() + kRecordHeaderSize + 3;
+    assert(row[0] == static_cast<uint8_t>(DetailKind::Pool) && (row[1] | row[2] << 8) == 1 + 255 + 1 + 15);
+    row[1] = 0;                            // 256: the state left out
+    row[2] = 1;
+    recrc(recs.data(), recs.size());
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d) == -6 && d.pools.empty());
+
+    // detail_tick_from(): the pools when this tick read them.
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    std::memset(c.get(), 0, sizeof(*c));
+    c->npools = 2;
+    c->pools[0] = pool("a", "ONLINE");
+    c->pools[1] = pool("b", "FAULTED");
+    c->collected = kDetailMounts;
+    DetailTick f;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.pools.empty());
+    c->collected = kDetailPools;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.pools.size() == 2 && std::strcmp(f.pools[1].state, "FAULTED") == 0);
+    c->npools = 9999;
+    detail_tick_from(*c, kDetailPools, &f);
+    assert(f.pools.size() == BUDYK_MAX_ENTITIES);
+
+    // The fold: each pool's worst state in the window, the last of
+    // those as bad; a pool gone or come in the window is in it; by name.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    a.pools = {pool("tank", "ONLINE"), pool("back", "DEGRADED"), pool("gone", "ONLINE")};
+    b.pools = {pool("tank", "DEGRADED"), pool("back", "FAULTED"), pool("new", "UNAVAIL")};
+    e.pools = {pool("tank", "ONLINE"), pool("back", "DEGRADED"), pool("new", "SUSPENDED")};
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.folded && out.timestamp_nanos == 3);
+    assert(out.pools.size() == 4);
+    assert(std::strcmp(out.pools[0].name, "back") == 0 && std::strcmp(out.pools[0].state, "FAULTED") == 0);
+    assert(std::strcmp(out.pools[1].name, "gone") == 0 && std::strcmp(out.pools[1].state, "ONLINE") == 0);
+    assert(std::strcmp(out.pools[2].name, "new") == 0 && std::strcmp(out.pools[2].state, "SUSPENDED") == 0);
+    assert(std::strcmp(out.pools[3].name, "tank") == 0 && std::strcmp(out.pools[3].state, "DEGRADED") == 0);
+    agg.add(a);                            // a new window: the last one's states gone
+    assert(agg.fold(&out) && out.pools.size() == 3 && std::strcmp(out.pools[0].state, "DEGRADED") == 0);
 }
 
 void test_store_off_and_args() {
@@ -894,6 +986,7 @@ int main() {
     test_codec_filters();
     test_codec_damage();
     test_aggregator();
+    test_pools();
     test_store_off_and_args();
     test_store_and_query();
     test_store_multi_record_ticks();
