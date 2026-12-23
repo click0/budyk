@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.19] — 2026-12-23
+
+Jails, Prometheus, capability mode and the dashboard's rule
+suggestions. The new `jails` group reads FreeBSD's jails and what
+their processes use, for the rules, the API, the TUI, the dashboard
+and the per-entity history (`tests/smoke/jails.sh` holds it to
+`jls(8)` and `ps(1)`). `GET /metrics` serves the newest readings in
+Prometheus's text format, a scrape collecting nothing, with a token
+file for a scraper. On FreeBSD `fsck`, `suggest-rules` and `tui` read
+what comes from outside in capsicum's capability mode. The dashboard
+offers the local rule suggestions one by one to accept, edit and copy,
+from `budyk suggest-rules --json`, which the daemon runs as a child.
+The records grow to 734 bytes (codec v12): rings of 0.8.18 and older
+are converted when the daemon starts, and a 0.8.18 daemon does not
+open them after that. The libraries are unchanged (libyaml 0.2.7, Lua
+5.4.8, Argon2 20190702, from budyk-static-deps 1.0.1).
+
 ### Added
 
 - **The `jails` group: FreeBSD's jails and what they use.** A jail host
@@ -3213,6 +3230,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.19]: https://github.com/click0/budyk/releases/tag/v0.8.19
 [0.8.18]: https://github.com/click0/budyk/releases/tag/v0.8.18
 [0.8.17]: https://github.com/click0/budyk/releases/tag/v0.8.17
 [0.8.16]: https://github.com/click0/budyk/releases/tag/v0.8.16
