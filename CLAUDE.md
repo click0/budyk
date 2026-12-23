@@ -166,8 +166,8 @@ the code still differ, the code wins and this file says how.
   in order there: `count_unindexed()` and the reader allow them). An L2
   or L1 tick stores the lists it collected (L1's `standard`: none, so an
   idle host writes nothing); finer ticks are folded by
-  `DetailAggregator` (means, the fullest filesystem, the top processes
-  by mean CPU and largest RSS), driven in `DetailStore::store()` as
+  `DetailAggregator` (means, the fullest filesystem, a pool's worst
+  state, the top processes by mean CPU and largest RSS), driven in `DetailStore::store()` as
   `TierManager::store()` drives its folds, right after it in the tick;
   raw L3 lists are not kept. `/api/detail` (kind, name percent-decoded,
   level L2 / L1 / all) keeps to some 10 000 rows: the newest tick's rows

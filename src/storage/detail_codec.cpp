@@ -21,6 +21,7 @@ uint32_t kind_bit(uint8_t kind) {
         case DetailKind::Interface: return kDetailInterfaces;
         case DetailKind::Mount:     return kDetailMounts;
         case DetailKind::Process:   return kDetailProcesses;
+        case DetailKind::Pool:      return kDetailPools;
     }
     return 0;
 }
@@ -128,6 +129,10 @@ void body_of(const budyk_process_c& p, Body* b) {
     b->f32(p.cpu_percent);
     b->u64(p.rss_bytes);
 }
+void body_of(const budyk_pool_c& p, Body* b) {
+    b->str(p.name, sizeof(p.name));
+    b->str(p.state, sizeof(p.state));
+}
 
 // Records of one tick, built one after another in *out.
 class Packer {
@@ -193,7 +198,8 @@ private:
 bool DetailTick::empty() const { return rows() == 0; }
 
 size_t DetailTick::rows() const {
-    return cores.size() + disks.size() + ifaces.size() + mounts.size() + procs.size();
+    return cores.size() + disks.size() + ifaces.size() + mounts.size() + procs.size() +
+           pools.size();
 }
 
 void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) {
@@ -202,7 +208,7 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
         dst->assign(src, src + (n < cap ? n : cap));
     };
     out->cores.clear(); out->disks.clear(); out->ifaces.clear();
-    out->mounts.clear(); out->procs.clear();
+    out->mounts.clear(); out->procs.clear(); out->pools.clear();
     if ((have & kDetailCores) != 0)      take(&out->cores,  d.cores,  d.ncores,  BUDYK_MAX_CORES);
     if ((have & kDetailDisks) != 0)      take(&out->disks,  d.disks,  d.ndisks,  BUDYK_MAX_ENTITIES);
     if ((have & kDetailInterfaces) != 0) take(&out->ifaces, d.ifaces, d.nifaces, BUDYK_MAX_ENTITIES);
@@ -210,6 +216,7 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
     if ((have & kDetailProcesses) != 0) {
         take(&out->procs, d.procs, d.nprocs, 2 * BUDYK_TOP_EACH);
     }
+    if ((have & kDetailPools) != 0)      take(&out->pools,  d.pools,  d.npools,  BUDYK_MAX_ENTITIES);
 }
 
 int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* records) {
@@ -220,6 +227,7 @@ int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* record
     pk.add(DetailKind::Interface, t.ifaces);
     pk.add(DetailKind::Mount,     t.mounts);
     pk.add(DetailKind::Process,   t.procs);
+    pk.add(DetailKind::Pool,      t.pools);
     *records = pk.finish_all();
     return 0;
 }
@@ -321,6 +329,14 @@ int detail_decode(const void* buf, size_t len, DetailTick* out, uint32_t kinds,
                 x.rss_bytes   = in.u64();
                 if (!in.ok) return -6;
                 if (name.empty() || name == x.name) out->procs.push_back(x);
+                break;
+            }
+            case DetailKind::Pool: {
+                budyk_pool_c x{};
+                in.str(x.name, sizeof(x.name));
+                in.str(x.state, sizeof(x.state));
+                if (!in.ok) return -6;
+                if (name.empty() || name == x.name) out->pools.push_back(x);
                 break;
             }
         }

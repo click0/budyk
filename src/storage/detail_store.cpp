@@ -88,6 +88,7 @@ public:
             t->ifaces.insert(t->ifaces.end(), part.ifaces.begin(), part.ifaces.end());
             t->mounts.insert(t->mounts.end(), part.mounts.begin(), part.mounts.end());
             t->procs.insert(t->procs.end(), part.procs.begin(), part.procs.end());
+            t->pools.insert(t->pools.end(), part.pools.begin(), part.pools.end());
             *ok = true;
         }
         return k;

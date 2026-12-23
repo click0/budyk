@@ -85,6 +85,7 @@ void one_record(const uint8_t* p, size_t n) {
         back.ifaces.insert(back.ifaces.end(), part.ifaces.begin(), part.ifaces.end());
         back.mounts.insert(back.mounts.end(), part.mounts.begin(), part.mounts.end());
         back.procs.insert(back.procs.end(), part.procs.begin(), part.procs.end());
+        back.pools.insert(back.pools.end(), part.pools.begin(), part.pools.end());
     }
     assert(back.rows() == t.rows());
     for (size_t i = 0; i < t.disks.size(); ++i) {
@@ -94,6 +95,10 @@ void one_record(const uint8_t* p, size_t n) {
     for (size_t i = 0; i < t.mounts.size(); ++i) {
         assert(std::strcmp(back.mounts[i].mount, t.mounts[i].mount) == 0);
         assert(back.mounts[i].used_bytes == t.mounts[i].used_bytes);
+    }
+    for (size_t i = 0; i < t.pools.size(); ++i) {
+        assert(std::strcmp(back.pools[i].name, t.pools[i].name) == 0);
+        assert(std::strcmp(back.pools[i].state, t.pools[i].state) == 0);
     }
 }
 

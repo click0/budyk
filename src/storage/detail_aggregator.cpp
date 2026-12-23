@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace budyk {
 
@@ -22,6 +23,14 @@ std::string proc_key(const budyk_process_c& p) {
     return std::to_string(p.pid) + '/' + p.name;
 }
 
+// How bad a pool's state is: ONLINE, DEGRADED (redundancy lost), any
+// other (FAULTED, UNAVAIL, SUSPENDED, REMOVED, OFFLINE: data out of reach).
+int pool_rank(const char* state) {
+    if (std::strcmp(state, "ONLINE") == 0) return 0;
+    if (std::strcmp(state, "DEGRADED") == 0) return 1;
+    return 2;
+}
+
 } // namespace
 
 DetailAggregator::DetailAggregator(Level out_level) : out_level_(out_level) {}
@@ -34,8 +43,9 @@ void DetailAggregator::reset() {
     n_ = 0;
     first_ts_ = last_ts_ = 0;
     proc_ticks_ = 0;
-    cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear();
+    cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear(); pools_.clear();
     core_at_.clear(); disk_at_.clear(); iface_at_.clear(); mount_at_.clear(); proc_at_.clear();
+    pool_at_.clear();
 }
 
 void DetailAggregator::add(const DetailTick& t) {
@@ -123,6 +133,17 @@ void DetailAggregator::add(const DetailTick& t) {
         a.rss_max = std::max(a.rss_max, p.rss_bytes);
         a.threads_max = std::max(a.threads_max, p.threads);
     }
+    for (const auto& p : t.pools) {
+        const int rank = pool_rank(p.state);
+        auto it = pool_at_.find(p.name);
+        if (it == pool_at_.end()) {
+            pool_at_.emplace(p.name, pools_.size());
+            pools_.push_back(PoolAcc{p, rank});
+            continue;
+        }
+        PoolAcc& a = pools_[it->second];
+        if (rank >= a.rank) a = PoolAcc{p, rank};
+    }
 }
 
 bool DetailAggregator::fold(DetailTick* out) {
@@ -166,6 +187,10 @@ bool DetailAggregator::fold(DetailTick* out) {
         out->ifaces.push_back(x);
     }
     for (const auto& a : mounts_) out->mounts.push_back(a.m);
+    for (const auto& a : pools_) out->pools.push_back(a.p);
+    std::sort(out->pools.begin(), out->pools.end(), [](const budyk_pool_c& x, const budyk_pool_c& y) {
+        return std::strcmp(x.name, y.name) < 0;
+    });
 
     // The top by the window's mean CPU and by RSS, as the live list.
     std::vector<budyk_process_c> all;
