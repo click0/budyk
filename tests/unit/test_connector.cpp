@@ -21,6 +21,9 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef BUDYK_FREEBSD
+#include <sys/procctl.h>
+#endif
 
 using namespace budyk;
 
@@ -132,13 +135,20 @@ int main() {
 
 #ifdef BUDYK_FREEBSD
     // 5. In capability mode: the caller's own connect() is refused, the
-    //    helper's connection still comes.
+    //    helper's connection still comes, and stop() makes no call the
+    //    mode refuses (wait4 was one: PROC_TRAPCAP_CTL makes any a
+    //    SIGTRAP). The helper, its socket closed, ends and init reaps it.
     std::fflush(nullptr);
+    int hp[2];
+    assert(::pipe2(hp, O_CLOEXEC) == 0);
     const pid_t child = ::fork();
     assert(child >= 0);
     if (child == 0) {
+        ::close(hp[0]);
         Connector c;
         assert(c.start(addr) == 0);
+        const pid_t helper = c.pid();
+        assert(::write(hp[1], &helper, sizeof(helper)) == static_cast<ssize_t>(sizeof(helper)));
         bool entered = false;
         assert(sandbox_enter(&entered) == 0 && entered);
         const int s = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -147,13 +157,26 @@ int main() {
         assert(::connect(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 &&
                errno == ECAPMODE);
         ::close(s);
+        int trap = PROC_TRAPCAP_CTL_ENABLE;
+        assert(::procctl(P_PID, ::getpid(), PROC_TRAPCAP_CTL, &trap) == 0);
         round_trip(&c, l);
         c.stop();
+        assert(c.pid() == -1);
         ::_exit(0);
     }
+    ::close(hp[1]);
+    pid_t helper = -1;
+    assert(::read(hp[0], &helper, sizeof(helper)) == static_cast<ssize_t>(sizeof(helper)));
+    ::close(hp[0]);
     int st = 0;
     assert(::waitpid(child, &st, 0) == child);
     assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    bool gone = false;
+    for (int i = 0; i < 500 && !gone; ++i) {
+        gone = ::kill(helper, 0) != 0 && errno == ESRCH;
+        if (!gone) ::usleep(10 * 1000);
+    }
+    assert(gone);
 #endif
 
     ::close(l);

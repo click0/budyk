@@ -783,6 +783,7 @@ if pid == 0:
     os.execv(binary, [binary, "tui", "--port", str(port)])
 out = b""
 answer_at = None                                 # when to answer the prompt
+prompted = False
 end = time.time() + 6
 while time.time() < end:
     if answer_at is not None and time.time() >= answer_at:
@@ -790,10 +791,13 @@ while time.time() < end:
         answer_at = None
     try:
         if select.select([fd], [], [], 0.1)[0]:
-            chunk = os.read(fd, 65536)
-            if b"password:" in chunk and not out:  # the prompt, once
+            out += os.read(fd, 65536)
+            # The prompt, once; on FreeBSD what the screen made and put
+            # aside (newterm(), endwin()) wrote comes before it, maybe in
+            # a read of its own.
+            if b"password:" in out and not prompted:
+                prompted = True
                 answer_at = time.time() + 0.5
-            out += chunk
     except OSError:
         break
 logins = count["login"]

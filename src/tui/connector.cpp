@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "tui/connector.h"
 
+#include "util/sandbox.h"
+
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -136,7 +138,9 @@ void Connector::stop() {
         ::close(sock_);
         sock_ = -1;
     }
-    if (pid_ > 0) {
+    // wait4(2) is refused in capability mode (FreeBSD): the helper, its
+    // socket closed, ends on its own, and init reaps it after the TUI.
+    if (pid_ > 0 && !sandbox_active()) {
         while (::waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
     }
     pid_ = -1;

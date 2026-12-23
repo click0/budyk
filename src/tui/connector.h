@@ -33,7 +33,9 @@ public:
     /// The helper's pid, -1 when there is none.
     pid_t pid() const { return pid_; }
 
-    /// Ends the helper (it exits when its socket closes) and waits for it.
+    /// Ends the helper (it exits when its socket closes) and waits for it;
+    /// in capability mode, where wait4(2) is refused, it is left to init,
+    /// which reaps it once this process has ended.
     void stop();
 
 private:
