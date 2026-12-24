@@ -129,6 +129,25 @@ const char* severity_color(AlertSeverity s) {
     return "16753920";
 }
 
+// Slack's attachment colour: Discord's, as #rrggbb.
+const char* slack_color(AlertSeverity s) {
+    switch (s) {
+        case AlertSeverity::Info:     return "#3498db";
+        case AlertSeverity::Warning:  return "#ffa500";
+        case AlertSeverity::Critical: return "#e74c3c";
+    }
+    return "#ffa500";
+}
+
+// The first bytes of `s`, valid UTF-8, up to `max` of them, cut before
+// a character that does not fit whole.
+std::string cut_utf8(const std::string& s, size_t max) {
+    if (s.size() <= max) return s;
+    size_t n = max;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+    return s.substr(0, n);
+}
+
 const char* ntfy_priority(AlertSeverity s) {
     // ntfy.sh priority header: 1..5 (default 3).
     switch (s) {
@@ -492,6 +511,106 @@ std::string discord_payload(AlertSeverity sev, const std::string& rule_name,
     return out;
 }
 
+std::string slack_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (const char c : s) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;";  break;
+            case '>': out += "&gt;";  break;
+            default:  out += c;       break;
+        }
+    }
+    return out;
+}
+
+std::string slack_payload(AlertSeverity sev, const std::string& rule_name,
+                          const std::string& message) {
+    std::string out;
+    out.reserve(message.size() + rule_name.size() + 96);
+    out += "{\"text\":\"[";
+    out += severity_name(sev);
+    out += "] ";
+    out += json_escape(slack_escape(rule_name));
+    out += '"';
+    if (!message.empty()) {
+        out += ",\"attachments\":[{\"color\":\"";
+        out += slack_color(sev);
+        out += "\",\"text\":\"";
+        out += json_escape(slack_escape(message));
+        out += "\"}]";
+    }
+    out += '}';
+    return out;
+}
+
+std::string webhook_payload(AlertSeverity sev, const std::string& host, int64_t time_s,
+                            const std::string& rule_name,
+                            const std::string& message) {
+    std::string out;
+    out.reserve(message.size() + rule_name.size() + host.size() + 112);
+    out += "{\"source\":\"budyk\",\"host\":\"";
+    out += json_escape(host);
+    out += "\",\"time\":";
+    out += std::to_string(time_s);
+    out += ",\"severity\":\"";
+    out += severity_name(sev);
+    out += "\",\"rule\":\"";
+    out += json_escape(rule_name);
+    out += "\",\"message\":\"";
+    out += json_escape(message);
+    out += "\"}";
+    return out;
+}
+
+std::string pagerduty_payload(AlertSeverity sev, const std::string& routing_key,
+                              const std::string& host, int64_t time_s,
+                              const std::string& rule_name,
+                              const std::string& message) {
+    // The summary and the dedup key are cut as PagerDuty limits them
+    // (1024 and 255): an event over either is refused (400), and the
+    // incident never opened. The cut is between characters: the text is
+    // made UTF-8 first, so json_escape() has nothing more to replace.
+    std::string summary = std::string("[") + severity_name(sev) + "] " + rule_name;
+    if (!message.empty()) summary += ": " + message;
+    const std::string source = host.empty() ? std::string("budyk") : host;
+    char stamp[32] = "";
+    {
+        const auto t = static_cast<std::time_t>(time_s);
+        std::tm tm_utc{};
+        if (::gmtime_r(&t, &tm_utc) != nullptr) {
+            std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
+        }
+    }
+    std::string out;
+    out.reserve(summary.size() + message.size() + rule_name.size() + 320);
+    out += "{\"routing_key\":\"";
+    out += json_escape(routing_key);
+    out += "\",\"event_action\":\"trigger\",\"dedup_key\":\"";
+    out += json_escape(cut_utf8(utf8_sanitize("budyk:" + source + ":" + rule_name), 255));
+    out += "\",\"client\":\"budyk\",\"payload\":{\"summary\":\"";
+    out += json_escape(cut_utf8(utf8_sanitize(summary), 1024));
+    out += "\",\"source\":\"";
+    out += json_escape(source);
+    out += "\",\"severity\":\"";
+    out += severity_name(sev);              // PagerDuty's names: info, warning, critical
+    out += '"';
+    if (stamp[0] != '\0') {
+        out += ",\"timestamp\":\"";
+        out += stamp;
+        out += '"';
+    }
+    out += ",\"class\":\"";
+    out += json_escape(rule_name);
+    out += "\",\"custom_details\":{\"rule\":\"";
+    out += json_escape(rule_name);
+    out += "\",\"message\":\"";
+    out += json_escape(message);
+    out += "\"}}}";
+    return out;
+}
+
 namespace {
 
 // Is this channel configured well enough to send to? The same checks
@@ -544,17 +663,45 @@ bool channel_complete(const AlertChannel& ch) {
         }
         return true;
     }
+    if (ch.type == "slack" || ch.type == "webhook") {
+        if (ch.url.empty()) {
+            std::fprintf(stderr, "budyk alert: %s channel '%s' missing url\n",
+                         ch.type.c_str(), ch.name.c_str());
+            return false;
+        }
+        return true;
+    }
+    if (ch.type == "pagerduty") {
+        if (ch.token.empty()) {
+            std::fprintf(stderr, "budyk alert: pagerduty channel '%s' missing token\n",
+                         ch.name.c_str());
+            return false;
+        }
+        return true;
+    }
     std::fprintf(stderr,
         "budyk alert: unknown channel type '%s' on '%s'\n",
         ch.type.c_str(), ch.name.c_str());
     return false;
 }
 
+// What one alert is, as the worker sends it: the dispatcher's host and
+// the time it was raised with the rule's own.
+struct Raised {
+    AlertSeverity sev;
+    std::string   rule;
+    std::string   message;
+    std::string   host;
+    int64_t       time_s;
+};
+
 // One channel, one alert. Runs on the worker thread. True when the
 // channel took the message; otherwise `why` is for the log.
-bool send_one(const AlertChannel& ch, AlertSeverity sev,
-              const std::string& rule_name, const std::string& message,
+bool send_one(const AlertChannel& ch, const Raised& a,
               const std::atomic<bool>* cancel, std::string* why) {
+    const AlertSeverity sev       = a.sev;
+    const std::string&  rule_name = a.rule;
+    const std::string&  message   = a.message;
     if (ch.type == "ntfy") {
         // ntfy.sh: POST to <base>/<topic>, body = message,
         // headers: Title, Priority, Tags.
@@ -597,6 +744,27 @@ bool send_one(const AlertChannel& ch, AlertSeverity sev,
         return curl_post(ch.url.c_str(), ch.token, twilio_form(ch.from, ch.topic, rule_name, message),
                          {"Content-Type: application/x-www-form-urlencoded"}, cancel, why);
     }
+    if (ch.type == "slack") {
+        // The webhook URL is the credential, in the -K file as Discord's.
+        return curl_post(ch.url.c_str(), "", slack_payload(sev, rule_name, message),
+                         {"Content-Type: application/json"}, cancel, why);
+    }
+    if (ch.type == "webhook") {
+        // The token in the header file, 0600 as the others: not in argv.
+        std::vector<std::string> headers = {"Content-Type: application/json"};
+        if (!ch.token.empty()) headers.push_back("Authorization: Bearer " + header_value(ch.token));
+        return curl_post(ch.url.c_str(), "",
+                         webhook_payload(sev, a.host, a.time_s, rule_name, message),
+                         headers, cancel, why);
+    }
+    if (ch.type == "pagerduty") {
+        // The routing key is in the body, a 0600 file as the others.
+        const char* url = ch.url.empty() ? "https://events.pagerduty.com/v2/enqueue"
+                                         : ch.url.c_str();
+        return curl_post(url, "",
+                         pagerduty_payload(sev, ch.token, a.host, a.time_s, rule_name, message),
+                         {"Content-Type: application/json"}, cancel, why);
+    }
     *why = "unknown channel type";
     return false;
 }
@@ -606,6 +774,8 @@ bool send_one(const AlertChannel& ch, AlertSeverity sev,
 void AlertDispatcher::add_channel(AlertChannel ch) {
     channels_.emplace_back(std::move(ch));
 }
+
+void AlertDispatcher::set_host(std::string host) { host_ = std::move(host); }
 
 size_t AlertDispatcher::channel_count() const { return channels_.size(); }
 
@@ -634,8 +804,9 @@ int AlertDispatcher::dispatch(AlertSeverity sev,
     const int queued = static_cast<int>(targets.size());
 
     // The job owns copies of everything it needs; the tick moves on.
+    Raised raised{sev, rule_name, message, host_, static_cast<int64_t>(std::time(nullptr))};
     const bool ok = worker_.post(
-        [this, chs = std::move(targets), sev, rule_name, message]
+        [this, chs = std::move(targets), a = std::move(raised)]
         (const std::atomic<bool>& cancel) {
             for (const auto& ch : chs) {
                 if (cancel.load()) {               // shutting down
@@ -643,7 +814,7 @@ int AlertDispatcher::dispatch(AlertSeverity sev,
                     continue;
                 }
                 std::string why;
-                if (send_one(ch, sev, rule_name, message, &cancel, &why)) {
+                if (send_one(ch, a, &cancel, &why)) {
                     delivered_.fetch_add(1);
                 } else {
                     failed_.fetch_add(1);

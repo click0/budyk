@@ -135,7 +135,7 @@ budyk serve (один процес на сервер)
   перезавантажуються за сигналом `SIGHUP` без перезапуску. Лічильники
   cooldown переживають перезапуск.
 - **Канали сповіщень:** ntfy, Discord, Telegram, e-mail через SMTP,
-  SMS через Twilio.
+  SMS через Twilio, Slack, PagerDuty і власний вебхук (JSON).
 - **Експорт для Prometheus:** `GET /metrics` віддає кожне показання в
   текстовому форматі Prometheus, з мітками для кожного ядра, диска,
   інтерфейсу, файлової системи, пулу і jail; запит від scraper'а не
@@ -826,6 +826,9 @@ disk_full: ...`), надходить на відкриті панелі (там 
 | `telegram` | Telegram Bot API (чат, група або канал) |
 | `smtp` | e-mail через SMTP / SMTPS (`smtp://` із `token` вимагає STARTTLS) |
 | `twilio` | SMS через Twilio |
+| `slack` | вхідний вебхук Slack (і Mattermost) |
+| `webhook` | один JSON-об'єкт на вашу адресу: `source`, `host`, `time`, `severity`, `rule`, `message`; з `token` — як bearer |
+| `pagerduty` | подія PagerDuty Events API v2, один інцидент на правило й хост (`dedup_key` `budyk:<host>:<rule>`) |
 
 Які поля потрібні кожному типу, див. у
 [`config.example.yaml`](config.example.yaml). Канал невідомого типу або

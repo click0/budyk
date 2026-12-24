@@ -589,6 +589,13 @@ int cmd_serve(int argc, char* argv[], const char* version) {
         e.set_level_names(std::move(names));
         return 0;
     };
+    // This host's name: in /api/health, and in the alerts of the channels
+    // that say where one came from (a webhook's, PagerDuty's).
+    std::string hostname;
+    {
+        char name[256] = "";
+        if (::gethostname(name, sizeof(name) - 1) == 0) hostname = name;
+    }
     // `checked`: the rules text a reload's probe loaded, else the file is
     // read here (at start).
     auto setup_engine = [&](const char* restore_path, bool register_channels,
@@ -630,6 +637,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
         // see register_channels note above: the dispatcher survives the
         // reload swap, so re-adding here would duplicate every channel.
         if (register_channels) {
+            engine.alerts().set_host(hostname);
             for (const auto& src : cfg.alert_channels) {
                 budyk::AlertChannel ch;
                 ch.name  = src.name;
@@ -777,10 +785,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             cfg.scheduler.l1_interval_sec, cfg.scheduler.l2_interval_sec,
             cfg.scheduler.l3_interval_sec, custom_ms);
     }
-    {
-        char name[256] = "";
-        if (::gethostname(name, sizeof(name) - 1) == 0) deps.hostname = name;
-    }
+    deps.hostname = hostname;
     // The dashboard's rule suggestions: `budyk suggest-rules --json`, this
     // binary, with this config (by its full path).
     std::unique_ptr<budyk::RuleSuggester> suggester;

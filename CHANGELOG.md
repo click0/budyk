@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Alert channels: Slack, a webhook and PagerDuty.** An alert reached
+  ntfy, Discord, Telegram, a mail or an SMS; a team on Slack, a
+  pipeline of its own or PagerDuty's on-call had none of them. Three
+  channel types are new under `alerts.channels`:
+  - `slack`: an incoming webhook's `url` (Mattermost reads the same
+    body): "[severity] rule" as the text, the message beneath it in the
+    severity's colour. `&`, `<` and `>` are sent escaped, as Slack asks,
+    so a `<!channel>` in a process name or a mount point notifies
+    nobody.
+  - `webhook`: one JSON object posted to `url`, `{"source":"budyk",
+    "host":...,"time":...,"severity":...,"rule":...,"message":...}`,
+    `time` when the alert was raised; a `token`, when given, goes as
+    `Authorization: Bearer <token>`.
+  - `pagerduty`: an Events API v2 `trigger` event with the
+    integration's routing key as `token` (a `url` for the EU region's
+    endpoint). The host is the event's `source`, and its `dedup_key` is
+    `budyk:<host>:<rule>`: one rule's alerts on one host are one
+    incident until it is resolved. The summary is cut to PagerDuty's
+    1024 characters and the whole message kept in `custom_details`.
+
+  As the others, they go out through `curl(1)` from the alerts' thread,
+  their URL, token and routing key in 0600 files, none on curl's
+  command line. `tests/smoke/serve.sh` sends the daemon's alerts to the
+  three, a stand-in on a port of its own.
+
 ## [0.8.19] — 2026-12-23
 
 Jails, Prometheus, capability mode and the dashboard's rule

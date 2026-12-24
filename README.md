@@ -131,7 +131,8 @@ single dashboard that combines servers isn't part of budyk yet.
   everything; or `collection.mode: always` / `on-demand`.
 - **Rules:** Lua `watch()` rules or a simple YAML form, reloaded on
   `SIGHUP` without a restart. Cooldowns survive restarts.
-- **Alert channels:** ntfy, Discord, Telegram, SMTP e-mail, Twilio SMS.
+- **Alert channels:** ntfy, Discord, Telegram, SMTP e-mail, Twilio SMS,
+  Slack, PagerDuty and a webhook of your own (JSON).
 - **Prometheus export:** `GET /metrics` serves every reading in
   Prometheus's text format, each core, disk, interface, filesystem,
   pool and jail labelled; a scrape does not wake collection.
@@ -810,6 +811,9 @@ dropped and logged until it drains.
 | `telegram` | Telegram Bot API (chat, group or channel) |
 | `smtp` | E-mail through an SMTP / SMTPS relay (`smtp://` with a `token` requires STARTTLS) |
 | `twilio` | SMS through Twilio |
+| `slack` | Slack incoming webhook (Mattermost's too) |
+| `webhook` | one JSON object to a URL of your own: `source`, `host`, `time`, `severity`, `rule`, `message`; with a `token`, as a bearer |
+| `pagerduty` | a PagerDuty Events API v2 event, one incident per rule and host (`dedup_key` `budyk:<host>:<rule>`) |
 
 See [`config.example.yaml`](config.example.yaml) for the fields each type
 needs. A channel of an unknown type, or without a field its type needs,

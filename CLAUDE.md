@@ -234,8 +234,12 @@ the code still differ, the code wins and this file says how.
   every call is 0 and does nothing (`sandbox_supported()`).
 - **Alerts:** every alert is logged, queued by `LuaEngine::raise_alert()`
   for the serve loop (WebSocket frame `{"alerts":[...]}`, the last 100 for
-  `/api/alerts`) and sent to ntfy / Discord / Telegram / SMTP / Twilio
-  through `curl(1)` from a worker thread.
+  `/api/alerts`) and sent to ntfy / Discord / Telegram / SMTP / Twilio /
+  Slack / a webhook / PagerDuty through `curl(1)` from a worker thread
+  (a URL, token or routing key in 0600 files, never in curl's argv). The
+  webhook's `host` and PagerDuty's `source` are `AlertDispatcher::set_host()`'s,
+  gethostname() at start; Slack's text has `&`, `<`, `>` escaped
+  (`slack_escape()`: a `<!channel>` in a process name).
 - **Rules (on top of spec §3.6):** `cooldown` defaults to `for_ticks`
   ticks; `when()` returning nothing is false (nil skips, as in §3.6.5);
   `action` may be a list (`{ alert, escalate, exec(...) }`); `exec()` in the
@@ -392,7 +396,8 @@ cmake -B build                           # Release unless -DCMAKE_BUILD_TYPE say
 cmake --build build -j
 ctest --test-dir build                   # unit tests
 tests/smoke/serve.sh build/src/budyk     # HTTP, WS, SIGHUP, close-on-exec (fds watched 3 s),
-                                         # /api/suggest's child on the daemon's rings
+                                         # /api/suggest's child on the daemon's rings, the
+                                         # alerts sent to a webhook, Slack and PagerDuty stand-in
 tests/smoke/crash.sh build/src/budyk     # SIGKILL + restart, at most one record lost
 tests/smoke/warm_grace.sh build/src/budyk  # hot buffer emptied after warm_grace
 tests/smoke/escalate.sh build/src/budyk  # a sustained anomaly escalates L2 to L3

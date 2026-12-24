@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 #include <thread>
 #include <vector>
@@ -299,6 +300,106 @@ int main() {
         assert(ok == 0);
     }
 
+    // 12b. slack_payload — "[sev] rule" as the text, the message in an
+    //      attachment of the severity's colour. `&`, `<` and `>` are
+    //      escaped as Slack asks: a `<!channel>` in a process name or a
+    //      mount point (anyone's bytes) notified the whole channel, a
+    //      `<https://x|y>` showed someone's link.
+    {
+        assert(slack_payload(AlertSeverity::Warning, "high_cpu", "cpu.total_percent > 95") ==
+               "{\"text\":\"[warning] high_cpu\",\"attachments\":[{\"color\":\"#ffa500\","
+               "\"text\":\"cpu.total_percent &gt; 95\"}]}");
+        assert(slack_payload(AlertSeverity::Critical, "alarm", "") ==
+               "{\"text\":\"[critical] alarm\"}");                 // no message: no attachment
+        assert(contains(slack_payload(AlertSeverity::Info, "r", "m"), "\"color\":\"#3498db\""));
+        const std::string evil = slack_payload(AlertSeverity::Critical, "proc <!here>",
+                                               "<!channel> <@U123> <https://x.example|y> a&b\n\"q\"");
+        assert(contains(evil, "\"text\":\"[critical] proc &lt;!here&gt;\""));
+        assert(contains(evil, "\"text\":\"&lt;!channel&gt; &lt;@U123&gt; "
+                              "&lt;https://x.example|y&gt; a&amp;b\\n\\\"q\\\"\""));
+        assert(!contains(evil, "<") && !contains(evil, ">"));
+        assert(slack_escape("a<b>&c") == "a&lt;b&gt;&amp;c");
+        // Bytes that are not UTF-8 are U+FFFD, as every JSON string is.
+        assert(contains(slack_payload(AlertSeverity::Info, "r", "x\xFFy"), "x\\ufffdy"));
+    }
+
+    // 12c. webhook_payload — one JSON object: who, when, what.
+    {
+        assert(webhook_payload(AlertSeverity::Critical, "web1", 1766534400, "disk_full",
+                               "/var 97% full\n\"x\"") ==
+               "{\"source\":\"budyk\",\"host\":\"web1\",\"time\":1766534400,"
+               "\"severity\":\"critical\",\"rule\":\"disk_full\","
+               "\"message\":\"/var 97% full\\n\\\"x\\\"\"}");
+        assert(contains(webhook_payload(AlertSeverity::Info, "", 0, "r", ""),
+                        "\"host\":\"\",\"time\":0,\"severity\":\"info\""));
+    }
+
+    // 12d. pagerduty_payload — an Events API v2 trigger: the routing key,
+    //      a dedup key of host and rule (one incident per rule and host
+    //      until it is resolved), and the payload PagerDuty requires
+    //      (summary, source, severity). Over PagerDuty's limits (a
+    //      summary of 1024, a dedup key of 255) the event is refused and
+    //      no incident opens: both are cut, between characters.
+    {
+        const std::string p = pagerduty_payload(AlertSeverity::Warning, "R0UT1NG", "web1",
+                                                1766534400, "high_load", "load_1m=12.0");
+        assert(p == "{\"routing_key\":\"R0UT1NG\",\"event_action\":\"trigger\","
+                    "\"dedup_key\":\"budyk:web1:high_load\",\"client\":\"budyk\","
+                    "\"payload\":{\"summary\":\"[warning] high_load: load_1m=12.0\","
+                    "\"source\":\"web1\",\"severity\":\"warning\","
+                    "\"timestamp\":\"2025-12-24T00:00:00Z\",\"class\":\"high_load\","
+                    "\"custom_details\":{\"rule\":\"high_load\",\"message\":\"load_1m=12.0\"}}}");
+        // No host: "budyk" is the source, as PagerDuty needs one.
+        const std::string nohost = pagerduty_payload(AlertSeverity::Critical, "k", "", 0, "r", "");
+        assert(contains(nohost, "\"dedup_key\":\"budyk:budyk:r\""));
+        assert(contains(nohost, "\"summary\":\"[critical] r\",\"source\":\"budyk\",\"severity\":\"critical\""));
+        assert(contains(nohost, "\"timestamp\":\"1970-01-01T00:00:00Z\""));
+        // A message of 3000 two-byte characters: the summary is cut to
+        // 1024 bytes or less, whole characters; custom_details has it all.
+        std::string msg;
+        for (int i = 0; i < 3000; ++i) msg += "\xD0\xB1";
+        std::string rule;
+        for (int i = 0; i < 200; ++i) rule += "\xD0\xB4";   // 400 bytes
+        const std::string big = pagerduty_payload(AlertSeverity::Info, "k", "host", 0, rule, msg);
+        auto field = [&](const char* key) {
+            const std::string k = std::string("\"") + key + "\":\"";
+            const size_t at = big.find(k);
+            assert(at != std::string::npos);
+            const size_t from = at + k.size();
+            return big.substr(from, big.find('"', from) - from);
+        };
+        const std::string summary = field("summary"), dedup = field("dedup_key");
+        assert(summary.size() <= 1024 && summary.size() >= 1022);
+        assert(summary.compare(0, 9, "[info] \xD0\xB4") == 0);
+        assert((static_cast<unsigned char>(summary.back()) & 0xC0) == 0x80);   // ends a character
+        assert(dedup.size() <= 255 && dedup.size() >= 254);
+        assert(dedup.compare(0, 11, "budyk:host:") == 0);
+        assert((dedup.size() - 11) % 2 == 0);                  // whole two-byte characters
+        assert(contains(big, ("\"message\":\"" + msg + "\"").c_str()));
+    }
+
+    // 12e. A slack or webhook channel without its url, a pagerduty one
+    //      without its routing key, is skipped (the loader leaves them
+    //      out; a channel added by other means is checked here).
+    {
+        AlertDispatcher d;
+        for (const char* type : {"slack", "webhook", "pagerduty"}) {
+            AlertChannel ch;
+            ch.name = type;
+            ch.type = type;
+            if (std::string(type) == "pagerduty") ch.url = "https://events.example/v2/enqueue";
+            else ch.token = "t";
+            d.add_channel(std::move(ch));
+        }
+        StderrCapture log;
+        log.begin();
+        assert(d.dispatch(AlertSeverity::Warning, "x", "y") == 0);
+        const std::string text = log.end();
+        assert(contains(text, "slack channel 'slack' missing url"));
+        assert(contains(text, "webhook channel 'webhook' missing url"));
+        assert(contains(text, "pagerduty channel 'pagerduty' missing token"));
+    }
+
     // 13. AlertDispatcher — a channel that is down. First a port that
     //    is closed (127.0.0.1:1): the attempt fails, the dispatcher
     //    does not crash, the count stays as configured. Then a server
@@ -423,11 +524,17 @@ int main() {
                 "    printf 'FILE %%s mode=%%s: ' \"$1\" \"$(stat -c %%a \"$2\" 2>/dev/null || stat -f %%Lp \"$2\")\" >> '%s'\n"
                 "    cat \"$2\" >> '%s'\n"
                 "  fi\n"
+                "  if [ \"$1\" = -H ] || [ \"$1\" = --data-binary ]; then\n"
+                "    f=\"${2#@}\"\n"
+                "    printf 'FILE %%s mode=%%s: ' \"$1\" \"$(stat -c %%a \"$f\" 2>/dev/null || stat -f %%Lp \"$f\")\" >> '%s'\n"
+                "    cat \"$f\" >> '%s'; printf '\\n' >> '%s'\n"
+                "  fi\n"
                 "  if [ \"$1\" = -D ]; then printf 'HTTP/1.1 200 OK\\r\\n\\r\\n' > \"$2\"; fi\n"
                 "  shift\n"
                 "done\n"
                 "exit 0\n",
-                rec.c_str(), rec.c_str(), rec.c_str(), rec.c_str(), rec.c_str());
+                rec.c_str(), rec.c_str(), rec.c_str(), rec.c_str(), rec.c_str(),
+                rec.c_str(), rec.c_str(), rec.c_str());
             std::fclose(f);
             ::chmod(fake.c_str(), 0755);
         }
@@ -465,9 +572,15 @@ int main() {
         relay.name = "relay"; relay.type = "smtp"; relay.url = "smtp://localhost:25";
         relay.from = "a@x"; relay.topic = "b@x";
         d.add_channel(std::move(relay));
-        assert(d.dispatch(AlertSeverity::Info, "r", "m") == 7);
+        // Slack's webhook URL is the credential, as Discord's; a webhook's
+        // bearer token rides in the header file, PagerDuty's routing key
+        // in the body: none of them in argv.
+        add("slack",     "https://hooks.slack.example/services/T0/B0/SLACK_SECRET", "", "", "");
+        add("webhook",   "https://hook.example/in", "", "", "HOOK_SECRET");
+        add("pagerduty", "", "", "", "PD_SECRET");
+        assert(d.dispatch(AlertSeverity::Info, "r", "m") == 10);
         assert(d.flush(30000));
-        assert(d.delivered() == 7);                   // the stand-in exits 0
+        assert(d.delivered() == 10);                  // the stand-in exits 0
 
         std::string record;
         {
@@ -491,6 +604,9 @@ int main() {
         assert(argv_lines.find("WEBHOOK_SECRET")   == std::string::npos);
         assert(argv_lines.find("TWILIO_SECRET")    == std::string::npos);
         assert(argv_lines.find("MAIL_SECRET")      == std::string::npos);
+        assert(argv_lines.find("SLACK_SECRET")     == std::string::npos);
+        assert(argv_lines.find("HOOK_SECRET")      == std::string::npos);
+        assert(argv_lines.find("PD_SECRET")        == std::string::npos);
         assert(argv_lines.find("--url")            == std::string::npos);
         assert(argv_lines.find("https://")         == std::string::npos);
         assert(argv_lines.find("smtps://")         == std::string::npos);
@@ -499,6 +615,10 @@ int main() {
         assert(file_lines.find("url = \"https://discord.example/api/webhooks/WEBHOOK_SECRET?x=\\\"q\\\"\"") != std::string::npos);
         assert(file_lines.find("user = \"AC1:TWILIO_SECRET\"")      != std::string::npos);
         assert(file_lines.find("user = \"mailuser:MAIL_SECRET\"")   != std::string::npos);
+        assert(file_lines.find("url = \"https://hooks.slack.example/services/T0/B0/SLACK_SECRET\"") != std::string::npos);
+        assert(file_lines.find("Authorization: Bearer HOOK_SECRET\n") != std::string::npos);
+        assert(file_lines.find("url = \"https://events.pagerduty.com/v2/enqueue\"") != std::string::npos);
+        assert(file_lines.find("{\"routing_key\":\"PD_SECRET\",") != std::string::npos);
         assert(argv_lines.find("--netrc-file") == std::string::npos);
         // The body as it is: -d @file drops its line breaks.
         assert(argv_lines.find(" [-d] ") == std::string::npos);
@@ -599,7 +719,7 @@ int main() {
 
         std::vector<std::string> requests;
         std::thread server([&] {
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < 6; ++i) {
                 const int c = ::accept(lfd, nullptr, nullptr);
                 if (c < 0) return;
                 std::string req;
@@ -620,8 +740,14 @@ int main() {
                 const char bad[] = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n"
                                    "Content-Length: 73\r\nConnection: close\r\n\r\n"
                                    "{\"ok\":false,\"error_code\":400,\"description\":\"Bad Request: chat not found\"}";
+                // PagerDuty answers 202 Accepted: a success as any 2xx is.
+                const char accepted[] = "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\n"
+                                        "Content-Length: 20\r\nConnection: close\r\n\r\n"
+                                        "{\"status\":\"success\"}";
                 if (contains(req, "POST /bot")) {
                     (void)::send(c, bad, sizeof(bad) - 1, MSG_NOSIGNAL);
+                } else if (contains(req, "POST /v2/enqueue")) {
+                    (void)::send(c, accepted, sizeof(accepted) - 1, MSG_NOSIGNAL);
                 } else {
                     (void)::send(c, ok, sizeof(ok) - 1, MSG_NOSIGNAL);
                 }
@@ -641,15 +767,51 @@ int main() {
         AlertChannel tg;
         tg.name = "tg"; tg.type = "telegram"; tg.url = base + "/bot"; tg.topic = "42"; tg.token = "T";
         d.add_channel(std::move(tg));
+        AlertChannel sl;
+        sl.name = "sl"; sl.type = "slack"; sl.url = base + "/services/T/B/X";
+        d.add_channel(std::move(sl));
+        AlertChannel wh;
+        wh.name = "wh"; wh.type = "webhook"; wh.url = base + "/hook"; wh.token = "tok en";
+        d.add_channel(std::move(wh));
+        AlertChannel pd;
+        pd.name = "pd"; pd.type = "pagerduty"; pd.url = base + "/v2/enqueue"; pd.token = "R0UT1NG";
+        d.add_channel(std::move(pd));
+        d.set_host("web1");
         StderrCapture log;
         log.begin();
-        assert(d.dispatch(AlertSeverity::Warning, "disk_full", "/var 97% full\nlargest: log") == 3);
+        const auto before = static_cast<long long>(std::time(nullptr));
+        assert(d.dispatch(AlertSeverity::Warning, "disk_full", "/var 97% full\nlargest: log") == 6);
         assert(d.flush(30000));
+        const auto after = static_cast<long long>(std::time(nullptr));
         const std::string text = log.end();
         server.join();
         ::close(lfd);
-        assert(requests.size() == 3);
-        assert(d.delivered() == 2 && d.failed() == 1);
+        assert(requests.size() == 6);
+        assert(d.delivered() == 5 && d.failed() == 1);
+        // Slack: JSON to the webhook's path, the message's ">" escaped
+        // were there one; the newline as JSON has it.
+        assert(contains(requests[3], "POST /services/T/B/X "));
+        assert(contains(requests[3], "Content-Type: application/json\r\n"));
+        assert(contains(requests[3], "{\"text\":\"[warning] disk_full\",\"attachments\":"
+                                     "[{\"color\":\"#ffa500\",\"text\":\"/var 97% full\\nlargest: log\"}]}"));
+        // The webhook: the token as a bearer, whole (a blank in it too),
+        // the host and the time the alert was raised.
+        assert(contains(requests[4], "POST /hook "));
+        assert(contains(requests[4], "Authorization: Bearer tok en\r\n"));
+        assert(contains(requests[4], "{\"source\":\"budyk\",\"host\":\"web1\",\"time\":"));
+        {
+            const size_t at = requests[4].find("\"time\":");
+            const long long t = std::stoll(requests[4].substr(at + 7));
+            assert(t >= before && t <= after);
+        }
+        // PagerDuty: the routing key in the body, the host as the source;
+        // its 202 is a delivery.
+        assert(contains(requests[5], "POST /v2/enqueue "));
+        assert(contains(requests[5], "{\"routing_key\":\"R0UT1NG\",\"event_action\":\"trigger\","
+                                     "\"dedup_key\":\"budyk:web1:disk_full\""));
+        assert(contains(requests[5], "\"source\":\"web1\",\"severity\":\"warning\""));
+        assert(!contains(text, "channel 'sl'") && !contains(text, "channel 'wh'") &&
+               !contains(text, "channel 'pd'"));
         assert(contains(requests[0], "\r\n\r\n/var 97% full\nlargest: log"));
         assert(contains(requests[1], "Authorization: Basic QUMxOmFiY2QgZWZnaCBpamts\r\n"));
         assert(contains(requests[2], "\"chat_id\":\"42\""));
