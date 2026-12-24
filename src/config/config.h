@@ -98,7 +98,7 @@ struct Config {
     /// copies the fields into a rules::AlertChannel for each entry.
     struct AlertChannelConfig {
         std::string name;
-        std::string type;     ///< ntfy / discord / telegram / smtp / twilio
+        std::string type;     ///< ntfy / discord / telegram / smtp / twilio / slack / webhook / pagerduty
         std::string url;
         std::string topic;
         std::string token;
@@ -111,7 +111,8 @@ struct Config {
 /// what its type needs: ntfy `url` and `topic`, discord `url`, telegram
 /// `token` (or a `url` that replaces the Bot API's) and `topic` (the
 /// chat id), smtp `url`, `from` and `topic`, twilio `url`, `token`,
-/// `from` and `topic`; an unknown type lacks a type. The loader leaves
+/// `from` and `topic`, slack and webhook `url`, pagerduty `token` (the
+/// routing key); an unknown type lacks a type. The loader leaves
 /// such a channel out and says so; the dispatcher asks the same.
 const char* alert_channel_missing(const Config::AlertChannelConfig& ch);
 

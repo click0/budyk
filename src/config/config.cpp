@@ -25,6 +25,10 @@ extern "C" {
 #include <sys/stat.h>
 #include <unistd.h>
 
+// The alert channels' types, for what the loader says of a channel it
+// cannot use.
+#define BUDYK_ALERT_TYPES "ntfy, discord, telegram, smtp, twilio, slack, webhook, pagerduty"
+
 namespace budyk {
 
 const char* alert_channel_missing(const Config::AlertChannelConfig& ch) {
@@ -48,7 +52,12 @@ const char* alert_channel_missing(const Config::AlertChannelConfig& ch) {
              : ch.from.empty()  ? "no from (the sending number)"
              : ch.topic.empty() ? "no topic (the number to text)" : nullptr;
     }
-    return "unknown type (ntfy, discord, telegram, smtp, twilio)";
+    if (t == "slack")   return ch.url.empty() ? "no url (the incoming webhook)" : nullptr;
+    if (t == "webhook") return ch.url.empty() ? "no url (where to post)" : nullptr;
+    if (t == "pagerduty") {
+        return ch.token.empty() ? "no token (the integration's routing key)" : nullptr;
+    }
+    return "unknown type (" BUDYK_ALERT_TYPES ")";
 }
 
 namespace {
@@ -286,7 +295,7 @@ void apply_alert_channels(yaml_document_t* d, const yaml_node_t* m,
         // A channel with no type has nowhere to go: left out, and said so.
         if (ch.type.empty()) {
             std::fprintf(stderr,
-                "budyk config: %s (%s): no type (ntfy, discord, telegram, smtp, twilio); "
+                "budyk config: %s (%s): no type (" BUDYK_ALERT_TYPES "); "
                 "left out\n", where.c_str(), ch.name.empty() ? "?" : ch.name.c_str());
             continue;
         }

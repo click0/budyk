@@ -442,9 +442,9 @@ int main(int argc, char** argv) {
             "      type: Telegram\n"
             "      token: \"12345:AAA\"\n"
             "      topic: \"-100\"\n"
-            "    - name: slack\n"
-            "      type: slack\n"
-            "      url: https://hooks.slack.com/x\n"
+            "    - name: chat\n"
+            "      type: matrix\n"
+            "      url: https://matrix.example/x\n"
             "    - name: tg-no-chat\n"
             "      type: telegram\n"
             "      token: \"12345:AAA\"\n"
@@ -458,23 +458,46 @@ int main(int argc, char** argv) {
             "      type: ntfy\n"
             "      topic: t\n"
             "    - name: d\n"
-            "      type: discord\n";
+            "      type: discord\n"
+            "    - name: s\n"
+            "      type: Slack\n"
+            "    - name: w\n"
+            "      type: webhook\n"
+            "      token: t\n"
+            "    - name: pd\n"
+            "      type: pagerduty\n"
+            "      url: https://events.eu.pagerduty.com/v2/enqueue\n";
         const std::string err = stderr_of(y, &c);
         assert(c.alert_channels.size() == 1);
         assert(c.alert_channels[0].name == "tg");
         assert(c.alert_channels[0].type == "telegram");
-        assert(has(err, "alerts.channels[1] (slack): unknown type (ntfy, discord, telegram, smtp, twilio); left out"));
+        assert(has(err, "alerts.channels[1] (chat): unknown type (ntfy, discord, telegram, smtp, "
+                        "twilio, slack, webhook, pagerduty); left out"));
         assert(has(err, "alerts.channels[2] (tg-no-chat): no topic (the chat id); left out"));
         assert(has(err, "alerts.channels[3] (mail): no from (the sender); left out"));
         assert(has(err, "alerts.channels[4] (sms): no token (\"AccountSID:AuthToken\"); left out"));
         assert(has(err, "alerts.channels[5] (n): no url (the ntfy server); left out"));
         assert(has(err, "alerts.channels[6] (d): no url (the webhook); left out"));
+        assert(has(err, "alerts.channels[7] (s): no url (the incoming webhook); left out"));
+        assert(has(err, "alerts.channels[8] (w): no url (where to post); left out"));
+        assert(has(err, "alerts.channels[9] (pd): no token (the integration's routing key); left out"));
         // A telegram channel with a url of its own needs no token.
         Config c2;
         assert(config_load_string("alerts:\n  channels:\n    - {name: t, type: telegram, "
                                   "url: \"https://tg.example/send\", topic: \"1\"}\n", &c2) == 0);
         assert(c2.alert_channels.size() == 1);
         assert(alert_channel_missing(c2.alert_channels[0]) == nullptr);
+        // Slack and a webhook need only a url (a webhook's token is its
+        // own choice), PagerDuty only the routing key: its url is the
+        // Events API's unless given.
+        Config c3;
+        assert(config_load_string("alerts:\n  channels:\n"
+                                  "    - {name: s, type: slack, url: \"https://hooks.slack.com/x\"}\n"
+                                  "    - {name: w, type: webhook, url: \"https://hook.example/in\"}\n"
+                                  "    - {name: p, type: PagerDuty, token: \"R0UT1NGKEY\"}\n", &c3) == 0);
+        assert(c3.alert_channels.size() == 3);
+        assert(c3.alert_channels[2].type == "pagerduty");
+        for (const auto& ch : c3.alert_channels) assert(alert_channel_missing(ch) == nullptr);
     }
 
     // 9c. A duration is digits with at most one point before its unit:

@@ -17,7 +17,40 @@ BIN=${1:?usage: serve.sh path/to/budyk [port]}
 PORT=${2:-18765}
 DIR=$(mktemp -d)
 BUSY_PID=
-trap 'kill "$PID" $BUSY_PID 2>/dev/null || true; rm -rf "$DIR"' EXIT
+HOOK_PID=
+trap 'kill "$PID" $BUSY_PID $HOOK_PID 2>/dev/null || true; rm -rf "$DIR"' EXIT
+
+# The alert channels' far end: a stand-in for a webhook, Slack and
+# PagerDuty on a port of its own, each request it gets a line of JSON in
+# hooks.jsonl (its path, Authorization and body).
+python3 - "$DIR/hooks.jsonl" "$DIR/hooks.port" > "$DIR/hooks.log" 2>&1 <<'EOF' &
+import http.server, json, os, sys
+rec, portfile = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        with open(rec, "a") as f:
+            f.write(json.dumps({"path": self.path, "auth": self.headers.get("Authorization", ""),
+                                "body": body.decode("utf-8", "replace")}) + "\n")
+        self.send_response(202 if self.path == "/v2/enqueue" else 200)   # PagerDuty's 202
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(portfile + ".tmp", "w") as f:
+    f.write(str(srv.server_address[1]))
+os.rename(portfile + ".tmp", portfile)
+srv.serve_forever()
+EOF
+HOOK_PID=$!
+i=0
+until [ -s "$DIR/hooks.port" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "the alert channels' stand-in did not start: $(cat "$DIR/hooks.log")"; exit 1; }
+    sleep 0.1
+done
+HOOKS=http://127.0.0.1:$(cat "$DIR/hooks.port")
 
 # data_dir does not exist yet: the daemon creates it (mode 0750).
 cat > "$DIR/config.yaml" <<EOF
@@ -30,6 +63,11 @@ collection:
   l3: { interval: 1, grace_period: 2 }
   levels:
     - { name: burst, interval: 0.3, priority: 40, when: "load.avg_1m >= 0", hold: 1, storage_mb: 1 }
+alerts:
+  channels:
+    - { name: hook, type: webhook, url: "$HOOKS/hook", token: "smoke token" }
+    - { name: chat, type: slack, url: "$HOOKS/services/T0/B0/X" }
+    - { name: pd, type: PagerDuty, url: "$HOOKS/v2/enqueue", token: R0UT1NG }
 EOF
 cat > "$DIR/rules.lua" <<'EOF'
 n = 0
@@ -215,6 +253,53 @@ if curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"beat","message
     echo "ok   alerts are logged and kept for /api/alerts"
 else
     echo "FAIL: no beat alert in /api/alerts or in the log"; fail=1
+fi
+# The alert channels: the webhook with its token, Slack and PagerDuty,
+# each sent the beat alert, with this host's name where the channel says
+# where an alert came from. Their sends run on the alerts' thread, so
+# the stand-in's record is waited for.
+if grep -q 'registered 3 alert channel(s)' "$DIR/log" &&
+   python3 - "$DIR/hooks.jsonl" > "$DIR/hooks.out" 2>&1 <<'EOF'; then
+import json, socket, sys, time
+host = socket.gethostname()
+def check(r):
+    b = json.loads(r["body"])
+    if r["path"] == "/hook":
+        return (r["auth"] == "Bearer smoke token" and b["source"] == "budyk" and
+                b["host"] == host and b["rule"] == "beat" and b["severity"] == "critical" and
+                b["message"] == "every other tick" and abs(b["time"] - time.time()) < 600)
+    if r["path"] == "/services/T0/B0/X":
+        return (b["text"] == "[critical] beat" and
+                b["attachments"][0]["text"] == "every other tick")
+    if r["path"] == "/v2/enqueue":
+        p = b["payload"]
+        return (b["routing_key"] == "R0UT1NG" and b["event_action"] == "trigger" and
+                b["dedup_key"] == "budyk:%s:beat" % host and p["source"] == host and
+                p["severity"] == "critical" and p["summary"] == "[critical] beat: every other tick")
+    return False
+end = time.time() + 15
+seen, bad = set(), []
+while time.time() < end and (len(seen) < 3 or bad):
+    seen, bad = set(), []
+    try:
+        lines = open(sys.argv[1]).read().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        r = json.loads(line)
+        (seen.add(r["path"]) if check(r) else bad.append(line))
+    if len(seen) == 3 and not bad:
+        break
+    time.sleep(0.2)
+if len(seen) < 3 or bad:
+    sys.exit("got %s; wrong: %s" % (sorted(seen), bad[:2]))
+EOF
+    echo "ok   the beat alert reached the webhook, Slack and PagerDuty, with the host's name"
+else
+    echo "FAIL: alert channels: $(cat "$DIR/hooks.out")"; grep "budyk alert: channel" "$DIR/log" | head -3; fail=1
+fi
+if grep -q "budyk alert: channel '\(hook\|chat\|pd\)'" "$DIR/log"; then
+    echo "FAIL: a channel's send failed: $(grep -m1 "budyk alert: channel" "$DIR/log")"; fail=1
 fi
 if grep -q '^\[budyk\] tick$' "$DIR/log" && [ ! -s "$DIR/stdout" ]; then
     echo "ok   the rules' log lines go to the daemon's log (stderr)"

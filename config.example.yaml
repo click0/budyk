@@ -246,6 +246,34 @@ rules:
 #       token: "AC...:auth_token"
 #       from:  "+15551234567"
 #       topic: "+15559876543"
+#
+#     # Slack — POST to an incoming webhook's URL (Mattermost's take the
+#     # same body): "[severity] rule" as the text, the message beneath it
+#     # in the severity's colour. `&`, `<` and `>` are sent escaped, so a
+#     # "<!channel>" in a process name notifies nobody.
+#     - name:  ops-slack
+#       type:  slack
+#       url:   "https://hooks.slack.com/services/T000/B000/XXXX"
+#
+#     # Webhook — POST of one JSON object to `url`:
+#     #   {"source":"budyk","host":"web1","time":1766534400,
+#     #    "severity":"critical","rule":"disk_full","message":"..."}
+#     # `time` is when the alert was raised (seconds since the epoch).
+#     # A `token`, when given, goes as "Authorization: Bearer <token>".
+#     - name:  ops-hook
+#       type:  webhook
+#       url:   "https://alerts.example.com/budyk"
+#       token: "s3cret"
+#
+#     # PagerDuty — an Events API v2 "trigger" event; `token` is the
+#     # integration's routing key (a service's Events API v2 integration).
+#     # One rule's alerts on one host are one incident (dedup_key
+#     # "budyk:<host>:<rule>") until it is resolved in PagerDuty. A `url`
+#     # replaces the endpoint (the EU service region's:
+#     # "https://events.eu.pagerduty.com/v2/enqueue").
+#     - name:  ops-pagerduty
+#       type:  pagerduty
+#       token: "R0UTINGKEY0123456789abcdef012345"
 
 # ---- Security ------------------------------------------------------------
 # File-change watcher (inotify on Linux, kqueue on FreeBSD). A change
