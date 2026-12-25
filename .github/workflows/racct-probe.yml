@@ -40,6 +40,7 @@ jobs:
         run: |
           {
           set -x
+          set +e
           uname -a
           sysctl kern.racct.enable kern.features.racct kern.features.rctl || true
           cat /boot/loader.conf || true
@@ -51,6 +52,7 @@ jobs:
       - name: Wait for the VM
         run: |
           set -x
+          set +e
           sleep 30
           printf 'uptime\n' > "$RUNNER_TEMP/t.sh"
           for i in $(seq 1 60); do
@@ -65,16 +67,20 @@ jobs:
         run: |
           {
           set -x
+          set +e
           sysctl kern.racct.enable
           uptime
           sudo jail -c name=probe1 path=/ persist host.hostname=probe1
-          sudo jail -c name=probe.two path=/ persist
+          sudo jail -c name=probe_two path=/ persist
           sudo rctl -a jail:probe1:memoryuse:deny=256m
           sudo rctl -a jail:probe1:memoryuse:deny=1g/process
           sudo rctl -a jail:probe1:pcpu:deny=50
           sudo rctl -a jail:probe1:maxproc:deny=40
           sudo rctl -a jail:probe1:memoryuse:log=128m
-          sudo rctl -a jail:probe.two:vmemoryuse:deny=2g
+          sudo rctl -a jail:probe1:openfiles:sigterm=5000
+          sudo rctl -a jail:probe1:readbps:throttle=10m
+          sudo rctl -a user:root:maxproc:log=10000
+          sudo rctl -a jail:probe_two:vmemoryuse:deny=2g
           sudo jexec probe1 sh -c 'sleep 30 & sleep 30 & true'
           sleep 2
           echo "== rctl (all rules)"
@@ -83,8 +89,8 @@ jobs:
           sudo rctl jail:probe1
           echo "== rctl -u jail:probe1"
           sudo rctl -u jail:probe1
-          echo "== rctl -u jail:probe.two"
-          sudo rctl -u jail:probe.two
+          echo "== rctl -u jail:probe_two"
+          sudo rctl -u jail:probe_two
           echo "== as a user"
           rctl -u jail:probe1 || echo "rc=$?"
           rctl jail:probe1 || echo "rc=$?"
@@ -108,6 +114,6 @@ jobs:
               return 0;
           }
           EOF
-          cc -o /tmp/r /tmp/r.c && sudo /tmp/r && sudo /tmp/r jail:probe.two && sudo /tmp/r jail:probe1 && sudo /tmp/r jail:nosuch: && /tmp/r || true
+          cc -o /tmp/r /tmp/r.c && sudo /tmp/r && sudo /tmp/r jail:probe_two && sudo /tmp/r jail:probe1 && sudo /tmp/r jail:nosuch: && /tmp/r || true
           sudo /tmp/r 'jail:probe1:memoryuse'
           } < /dev/null
