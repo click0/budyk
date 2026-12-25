@@ -1,0 +1,1 @@
+jail:probe_two:vmemoryuse:deny=2147483648,jail:probe1:readbps:throttle=10485760,jail:probe1:openfiles:sigterm=5000,jail:probe1:memoryuse:log=134217728,jail:probe1:maxproc:deny=40,jail:probe1:pcpu:deny=50,jail:probe1:memoryuse:deny=1073741824/process,jail:probe1:memoryuse:deny=268435456,jail:a,b:nthr:deny=3,jail:www:writeiops:deny=0

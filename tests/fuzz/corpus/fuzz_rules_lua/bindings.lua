@@ -20,3 +20,11 @@ watch("dataset", { when = function()
   local h = zfs.datasets["tank/home dir"]
   return h ~= nil and h.write_bytes_per_sec > 1048575 and zfs.write_bytes_per_sec >= 0
 end, action = "log" })
+watch("jail_limit", { when = function()
+  for name, j in pairs(jails.list) do
+    if j.racct and j.memoryuse > 0.8 * j.memoryuse_limit and j.nthr_limit == math.huge then
+      return true
+    end
+  end
+  return jails.list.plain.memoryuse == nil
+end, action = "log" })

@@ -183,6 +183,41 @@ int main() {
         assert(odd[0].pid == LONG_MAX && odd[1].pid == 0 && odd[2].pid == 0 && odd[3].pid == LONG_MAX);
     }
 
+    // 7b. nearest_jail_limit: of the jails with RACCT, the resource whose
+    //     usage is the largest share of its limit; a jail without RACCT
+    //     (null) or without limits does not count; the sample's "jails"
+    //     group (an object) is not the list; a list cut off or
+    //     malformed is none.
+    {
+        const std::string body =
+            "{\"count\":1,\"samples\":[{\"ts\":1,\"jails\":{\"count\":3,\"present\":true}}],"
+            "\"detail\":{\"collected\":[\"jails.list\"],\"processes\":[],"
+            "\"jails\":[{\"jid\":1,\"name\":\"off\",\"vnet\":false,\"racct\":null},"
+            "{\"jid\":2,\"name\":\"w \\\"x\\\"\",\"hostname\":\"a{b}\",\"vnet\":true,"
+            "\"racct\":{\"memoryuse\":200,\"pcpu\":45,\"maxproc\":3,"
+            "\"limits\":{\"memoryuse\":1000,\"pcpu\":50}}},"
+            "{\"jid\":3,\"name\":\"free\",\"racct\":{\"memoryuse\":999999,\"limits\":{}}}],"
+            "\"datasets\":[]}}";
+        JailLimit l;
+        assert(nearest_jail_limit(body, &l));
+        assert(l.jail == "w \"x\"" && l.resource == "pcpu" && l.used == 45.0 && l.limit == 50.0);
+        // No jail with a limit: none.
+        const std::string free_only =
+            "{\"detail\":{\"jails\":[{\"name\":\"a\",\"racct\":{\"nthr\":4,\"limits\":{}}},"
+            "{\"name\":\"b\",\"racct\":null}]}}";
+        assert(!nearest_jail_limit(free_only, &l));
+        // A limit of 0 is no share (a deny=0 rule): skipped.
+        assert(!nearest_jail_limit(
+            "{\"jails\":[{\"name\":\"z\",\"racct\":{\"maxproc\":0,\"limits\":{\"maxproc\":0}}}]}", &l));
+        assert(!nearest_jail_limit(body.substr(0, body.size() - 30), &l));
+        assert(!nearest_jail_limit("{\"jails\":{\"count\":1}}", &l));
+        assert(!nearest_jail_limit("{\"jails\":[]}", &l));
+        assert(!nearest_jail_limit("{\"jails\":[{\"name\":\"a\",\"racct\":{\"nthr\":x}}]}", &l));
+        assert(!nearest_jail_limit("{\"jails\":[{\"name\":\"a\"" , &l));
+        assert(!nearest_jail_limit(std::string("{\"jails\":[{\"x\":") + std::string(100, '[') + "]", &l));
+        assert(!nearest_jail_limit(body, nullptr));
+    }
+
     // 8. health_hostname: the name /api/health gives, unescaped.
     {
         assert(health_hostname("{\"status\":\"ok\",\"version\":\"1\",\"hostname\":\"db-1\"}\n") == "db-1");

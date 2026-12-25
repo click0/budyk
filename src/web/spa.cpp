@@ -56,6 +56,7 @@ h1 button:hover { border-color: var(--muted); }
 .detail h2 { font-size: .95rem; font-weight: 600; margin: 1rem 0 .5rem 0; }
 .cores { display:grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap:.35rem 1.2rem; }
 .cores .core { display:grid; grid-template-columns: 1.6rem 1fr 2.6rem; gap:.3rem; align-items:center; font-size:.8rem; }
+.lim { display:grid; grid-template-columns: auto 4rem auto; gap:.3rem; align-items:center; }
 .detail table { width:100%; border-collapse: collapse; font-size:.85rem; font-variant-numeric: tabular-nums; }
 .detail th { color: var(--muted); font-weight: 400; text-align: right; padding:.2rem .5rem; }
 .detail td { text-align: right; padding:.2rem .5rem; border-top: 1px solid var(--bar); }
@@ -181,7 +182,7 @@ h1 button:hover { border-color: var(--muted); }
     </div>
     <div class="hidden" id="jailsBox">
       <h2>Jails</h2>
-      <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>path</th></tr></thead>
+      <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>nearest limit</th><th>path</th></tr></thead>
         <tbody id="jailList"></tbody></table>
     </div>
   </div>
@@ -578,7 +579,12 @@ const ENTITIES = {
                                       fmt: v => v >= 0.5 ? "not ONLINE" : "ONLINE" } } },
   jails:       { label: "jail", live: "jails.list", id: e => e.name,
                  metrics: { cpu: { label: "CPU %", pick: e => e.cpu_percent, fmt: v => v.toFixed(1) + "%" },
-                            rss: { label: "RSS",   pick: e => e.rss_bytes, fmt: v => fmtBytes(v) } } },
+                            rss: { label: "RSS",   pick: e => e.rss_bytes, fmt: v => fmtBytes(v) },
+                            // RACCT's, where it was read (a gap where not).
+                            mem: { label: "memoryuse", pick: e => e.racct ? e.racct.memoryuse : null,
+                                   fmt: v => fmtBytes(v) },
+                            io:  { label: "I/O B/s", pick: e => e.racct ? e.racct.readbps + e.racct.writebps : null,
+                                   fmt: rate } } },
   datasets:    { label: "dataset", live: "zfs.datasets", id: e => e.name,
                  metrics: { io:  { label: "B/s",   pick: e => e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
                             ops: { label: "ops/s", pick: e => e.reads_per_sec + e.writes_per_sec,
@@ -1119,8 +1125,40 @@ function renderDetail(d) {
     cell(tr, (x.cpu_percent ?? 0).toFixed(1) + "%");
     cell(tr, fmtBytes(x.rss_bytes ?? 0));
     cell(tr, String(x.processes ?? 0));
+    const lim = nearestLimit(x.racct);
+    if (lim) {
+      const div = document.createElement("div");
+      div.className = "lim";
+      const n = document.createElement("span");
+      n.textContent = lim.resource;
+      const v = document.createElement("span");
+      v.textContent = `${racctAmount(lim.resource, lim.used)} of ${racctAmount(lim.resource, lim.limit)}`;
+      div.append(n, miniBar(lim.used / lim.limit * 100, 80, 95), v);
+      cell(tr, div);
+    } else {
+      // No RACCT (off, or budyk not root), or no limit on the jail.
+      cell(tr, x.racct ? "no limit" : "--", "muted");
+    }
     cell(tr, x.path || "", "muted");
   });
+}
+
+// A jail's RACCT resource nearest its limit: the largest share of one.
+function nearestLimit(r) {
+  if (!r || !r.limits) return null;
+  let best = null;
+  for (const [res, limit] of Object.entries(r.limits)) {
+    if (!(limit > 0) || typeof r[res] !== "number") continue;
+    if (!best || r[res] / limit > best.used / best.limit) best = { resource: res, used: r[res], limit };
+  }
+  return best;
+}
+// An amount of RACCT resource `res`, in its unit.
+function racctAmount(res, v) {
+  if (["memoryuse", "vmemoryuse", "swapuse"].includes(res)) return fmtBytes(v);
+  if (res === "readbps" || res === "writebps") return fmtBytes(v) + "/s";
+  if (res === "pcpu") return v.toFixed(0) + "%";
+  return String(v);
 }
 
 // Alerts the rules raised: the latest from /api/alerts when the page

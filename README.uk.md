@@ -114,7 +114,8 @@ budyk serve (один процес на сервер)
   станами, TCP, UDP і ICMP, заповнення файлових систем (місце та inode),
   синхронізація годинника, ентропія, температура, аптайм, ліміти cgroup
   контейнера, ZFS (ARC, L2ARC, стан кожного пулу, I/O кожного датасету), jails FreeBSD
-  (кожен jail і CPU та пам'ять його процесів), а також власні
+  (кожен jail, CPU та пам'ять його процесів, а з RACCT — його
+  використання проти лімітів rctl(8)), а також власні
   CPU та RSS budyk; кожне ядро, диск, інтерфейс, файлова система й
   найактивніші процеси за CPU та за пам'яттю — у реальному часі і з
   власною історією.
@@ -665,7 +666,7 @@ watch("swap_under_load", {
 (`read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`,
 `writes_per_sec`; ім'я знімка — з його `@`) і `jails.list["www"]` (`jid`,
 `hostname`, `path`, `vnet`, `processes`, `cpu_percent` від CPU хоста,
-`rss_bytes`). `disk.devices`, `net.interfaces`, `fs.mounts`,
+`rss_bytes` і `racct`: прочитаний RACCT jail, див. нижче). `disk.devices`, `net.interfaces`, `fs.mounts`,
 `zfs.pools`, `zfs.datasets` і `jails.list` містять перші 256 кожного
 виду в порядку ядра (пули й датасети — за іменем, jails — за jid), а підсумки
 дисків, мережі й датасетів враховують 1024 пристрої чи датасети кожного виду; якщо їх більше,
@@ -686,6 +687,32 @@ watch("partition_full", {
 
 Група чи список, яких поточний рівень не збирає, пропускають правило;
 див. [Що збирає кожен рівень](#що-збирає-кожен-рівень).
+
+**Ліміти ресурсів jail (FreeBSD).** З увімкненим RACCT
+(`kern.racct.enable=1` у `/boot/loader.conf`, читається при завантаженні)
+і budyk від root кожен запис `jails.list` має `racct` true і те, що ядро
+рахує за jail: `memoryuse`, `vmemoryuse`, `swapuse` (байти), `maxproc`
+(процеси), `nthr` (потоки), `openfiles`, `pcpu` (% одного CPU,
+згасаюче середнє ядра: 400 — чотири CPU), `readbps`, `writebps` (байти
+за секунду), `readiops`, `writeiops`. Біля кожного — його ліміт,
+`memoryuse_limit` тощо: найменший із власних правил rctl(8) цього jail,
+що його обмежують (`deny`, `throttle`, сигнал; не `log` чи `devctl` і
+не правило на процес, `/process`), або `math.huge`, коли такого нема,
+тож порівнянню не треба перевіряти, чи ліміт є. Без RACCT (вимкнений
+або budyk не від root: ядро каже використання лише root) `racct` хибне,
+кожне поле — `nil`, а журнал один раз пише чому.
+
+```lua
+watch("jail_near_memory_limit", {
+    when = function()
+        for name, j in pairs(jails.list) do
+            if j.racct and j.memoryuse > 0.9 * j.memoryuse_limit then return true end
+        end
+        return false
+    end,
+    severity = "warning",
+})
+```
 
 Правила виконуються в пісочниці, де є лише базова бібліотека, `math`,
 `string` і `table`. `io`, `os`, `require`, `load`, `loadfile`, `dofile`
@@ -801,7 +828,8 @@ budyk fsck --repair /var/db/budyk      # коли демон зупинено
 рівні згортаються в один тік на інтервал L2 і на інтервал L1: для
 кожної сутності — середнє швидкостей і відсотків, найбільша
 заповненість файлової системи, найгірший стан пулу, середній I/O датасету, середні CPU і RSS
-jail і найбільше його процесів, топ-10 процесів за середнім CPU і за
+jail і найбільше його процесів (і його RACCT: середнє швидкостей,
+найбільше кількостей, останні ліміти), топ-10 процесів за середнім CPU і за
 найбільшим RSS. Записи по 1 КіБ; тік невеликого сервера займає три-чотири,
 тож 100 МіБ вміщують приблизно тиждень його тіків L2.
 
@@ -869,7 +897,9 @@ alert channel(s)» лічить лише канали, які можуть на�
   `budyk_disk_device_busy_percent{device="sda"}`,
   `budyk_filesystem_used_percent{mountpoint="/",fstype="ext4",device="/dev/sda1"}`,
   `budyk_zfs_dataset_write_bytes_per_second{dataset="tank/home"}`,
-  `budyk_jail_cpu_percent{jail="www"}`.
+  `budyk_jail_cpu_percent{jail="www"}`; з RACCT —
+  `budyk_jail_racct{jail="www",resource="memoryuse"}` і, для кожного
+  ліміту, `budyk_jail_racct_limit{jail="www",resource="memoryuse"}`.
 
 Топ процесів не віддається: їхні pid з'являються і зникають.
 

@@ -27,6 +27,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-entity history (`/api/detail?kind=datasets`, a dataset's mean I/O
   per fold). It holds the first 256 datasets by name, and the totals
   follow 1024.
+- **A FreeBSD jail's resource usage against its limits.** With RACCT on
+  (`kern.racct.enable=1` in `/boot/loader.conf`) and budyk run as root,
+  each jail in `jails.list` has what the kernel accounts to it:
+  `memoryuse`, `vmemoryuse`, `swapuse`, `maxproc`, `nthr`, `openfiles`,
+  `pcpu`, `readbps`, `writebps`, `readiops`, `writeiops`, each with its
+  limit beside it (`memoryuse_limit`): the lowest of the jail's own
+  rctl(8) rules that enforce, a `log` or `devctl` rule and a rule per
+  process left out, `math.huge` with none. A rule can watch a jail near
+  its limit: `j.racct and j.memoryuse > 0.9 * j.memoryuse_limit`. The
+  usage and the limits are in the live `detail` (`"racct"`), `/metrics`
+  (`budyk_jail_racct{jail,resource}`, `budyk_jail_racct_limit`), the
+  dashboard's jails table (the nearest limit, a bar) and history
+  (memory, I/O), the TUI (the jail nearest a limit) and the per-entity
+  history (the rates' mean, the amounts' most per fold). Without RACCT,
+  or as another user (the kernel tells it to root only), every jail's
+  is null and the log says why once.
 
 ### Changed
 
@@ -35,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and older ones are converted on start. 0.8.20 refuses the new rings
   (written by a newer budyk), so going back to it means moving them
   aside. The detail rings keep their format: a dataset is a row of a new
-  kind, which an older budyk skips.
+  kind, which an older budyk skips, and a jail's RACCT is appended to
+  its row, which an older budyk reads as before.
 
 ## [0.8.20] — 2026-12-25
 

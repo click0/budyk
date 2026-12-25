@@ -12,5 +12,6 @@ int budyk_collect_jails_linux(budyk_jails_ctx_c* ctx, budyk_sample_c* s, budyk_d
     memset(&s->jails, 0, sizeof(s->jails));
     if (d != NULL) d->njails = 0;
     ctx->baseline = 0;
+    ctx->racct_errno = 0;
     return 0;
 }

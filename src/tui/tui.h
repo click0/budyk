@@ -65,6 +65,20 @@ struct ProcessRow {
 /// CPU first); names unescaped. Empty if there is none or it is cut off.
 std::vector<ProcessRow> parse_processes(const std::string& body);
 
+/// The jail nearest one of its RACCT limits in the "detail" of an
+/// /api/samples body: the resource whose usage is the largest share of
+/// its limit, of all the jails with RACCT and a limit.
+struct JailLimit {
+    std::string jail;            ///< its name, unescaped
+    std::string resource;        ///< rctl(8)'s name: `memoryuse`, `pcpu`, ...
+    double      used  = 0.0;
+    double      limit = 0.0;     ///< over 0
+};
+
+/// The nearest limit, or false: no jail with RACCT has a limit (none
+/// read, none set), or the list is not one (cut off, malformed).
+bool nearest_jail_limit(const std::string& body, JailLimit* out);
+
 /// `s` in `width` columns of the terminal, cut and padded with spaces:
 /// each character by its width in the current locale (setlocale), and a
 /// byte that is no character there, or a control character, as '?'.

@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* collector/jails_common.c — the jails' sums, whatever lists them: each
- * jail, and what the processes in it use. FreeBSD's collector drives it
+ * jail, and what the processes in it use; the kernel's RACCT text read
+ * into each jail's usage and limits. FreeBSD's collector drives it
  * (collector/freebsd/jails.c); the tests drive it with their own. */
 
 #include "core/sample_c.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +38,7 @@ void budyk_jails_add_jail(budyk_jails_c* j, budyk_detail_c* d, uint32_t jid, con
     snprintf(x->name, sizeof(x->name), "%s", name != NULL ? name : "");
     snprintf(x->hostname, sizeof(x->hostname), "%s", hostname != NULL ? hostname : "");
     snprintf(x->path, sizeof(x->path), "%s", path != NULL ? path : "");
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) x->racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
 }
 
 /* The jail `jid` in d's list, or NULL. */
@@ -68,6 +71,7 @@ void budyk_jails_ctx_free(budyk_jails_ctx_c* ctx) {
     if (ctx == NULL) return;
     free(ctx->procs[0]);
     free(ctx->procs[1]);
+    free(ctx->racct_rules);
     memset(ctx, 0, sizeof(*ctx));
 }
 
@@ -146,4 +150,140 @@ void budyk_jails_end(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail_c* d
     ctx->prev_ns    = ctx->now_ns;
     ctx->prev_up_us = ctx->now_up_us;
     ctx->has_prev   = 1;
+}
+
+/* The resource named by the `len` bytes at p, or -1. */
+static int racct_index(const char* p, size_t len) {
+    for (int i = 0; i < BUDYK_RACCT_COUNT; ++i) {
+        const char* name = budyk_racct_name(i);   /* core/sample.cpp */
+        if (strlen(name) == len && memcmp(name, p, len) == 0) return i;
+    }
+    return -1;
+}
+
+/* The decimal amount in the `len` bytes at p, a leading '-' allowed:
+ * 0 and *v, or -1 (no digits, another byte, past INT64_MAX). */
+static int racct_amount(const char* p, size_t len, int64_t* v) {
+    size_t i = 0;
+    const int neg = len > 0 && p[0] == '-';
+    if (neg) ++i;
+    if (i == len) return -1;
+    uint64_t x = 0;
+    for (; i < len; ++i) {
+        if (p[i] < '0' || p[i] > '9') return -1;
+        const uint64_t digit = (uint64_t)(p[i] - '0');
+        if (x > (UINT64_C(0x7fffffffffffffff) - digit) / 10) return -1;
+        x = x * 10 + digit;
+    }
+    *v = neg ? -(int64_t)x : (int64_t)x;
+    return 0;
+}
+
+int budyk_racct_parse_usage(const char* text, uint64_t usage[BUDYK_RACCT_COUNT]) {
+    if (text == NULL || usage == NULL || text[0] == '\0') return -EINVAL;
+    uint64_t got[BUDYK_RACCT_COUNT];
+    memcpy(got, usage, sizeof(got));
+    int found = 0;
+    unsigned seen = 0;
+    for (const char* p = text; ; ) {
+        const char* end = strchr(p, ',');
+        const size_t len = end != NULL ? (size_t)(end - p) : strlen(p);
+        const char* eq = memchr(p, '=', len);
+        if (eq == NULL || eq == p) return -EINVAL;
+        int64_t v = 0;
+        if (racct_amount(eq + 1, len - (size_t)(eq + 1 - p), &v) != 0) return -EINVAL;
+        const int i = racct_index(p, (size_t)(eq - p));
+        if (i >= 0) {
+            got[i] = v > 0 ? (uint64_t)v : 0;
+            if ((seen & (1u << i)) == 0) ++found;
+            seen |= 1u << i;
+        }
+        if (end == NULL) break;
+        p = end + 1;
+    }
+    memcpy(usage, got, sizeof(got));
+    return found;
+}
+
+/* A jail of d by name, for the rules. */
+typedef struct {
+    const char*   name;
+    budyk_jail_c* jail;
+} jail_by_name;
+
+static int cmp_jail_name(const void* a, const void* b) {
+    return strcmp(((const jail_by_name*)a)->name, ((const jail_by_name*)b)->name);
+}
+
+/* The jail named by the `len` bytes at name, among `n` sorted by name,
+ * or NULL. */
+static budyk_jail_c* jail_named(const jail_by_name* by_name, uint32_t n, const char* name,
+                                size_t len) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        const char* m = by_name[mid].name;
+        int c = strncmp(m, name, len);
+        if (c == 0 && m[len] != '\0') c = 1;   /* m is longer: after name */
+        if (c == 0) return by_name[mid].jail;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return NULL;
+}
+
+int budyk_racct_apply_rules(budyk_detail_c* d, const char* text) {
+    if (d == NULL) return 0;
+    for (uint32_t i = 0; i < d->njails; ++i) {
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) d->jails[i].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
+    }
+    if (text == NULL || d->njails == 0) return 0;
+    jail_by_name by_name[BUDYK_MAX_ENTITIES] = {{NULL, NULL}};
+    const uint32_t n = d->njails <= BUDYK_MAX_ENTITIES ? d->njails : BUDYK_MAX_ENTITIES;
+    for (uint32_t i = 0; i < n; ++i) {
+        by_name[i].name = d->jails[i].name;
+        by_name[i].jail = &d->jails[i];
+    }
+    qsort(by_name, n, sizeof(by_name[0]), cmp_jail_name);
+
+    int applied = 0;
+    for (const char* p = text; *p != '\0'; ) {
+        const char* end = strchr(p, ',');
+        const size_t len = end != NULL ? (size_t)(end - p) : strlen(p);
+        /* jail:<name>:<resource>:<action>=<amount>, and no /<per>: a
+         * name has no colon (rctl(8) could not name it). */
+        const char* f[4];
+        size_t flen[4];
+        unsigned nf = 0;
+        const char* q = p;
+        const char* const stop = p + len;
+        while (nf < 4) {
+            const char* colon = nf < 3 ? memchr(q, ':', (size_t)(stop - q)) : NULL;
+            f[nf] = q;
+            flen[nf] = colon != NULL ? (size_t)(colon - q) : (size_t)(stop - q);
+            ++nf;
+            if (colon == NULL) break;
+            q = colon + 1;
+        }
+        if (nf == 4 && flen[0] == 4 && memcmp(f[0], "jail", 4) == 0 && flen[1] > 0) {
+            const char* eq = memchr(f[3], '=', flen[3]);
+            const int r = racct_index(f[2], flen[2]);
+            int64_t amount = 0;
+            if (eq != NULL && r >= 0 && memchr(f[3], '/', flen[3]) == NULL &&
+                racct_amount(eq + 1, flen[3] - (size_t)(eq + 1 - f[3]), &amount) == 0 &&
+                amount >= 0) {
+                const size_t alen = (size_t)(eq - f[3]);
+                /* log and devctl tell; the rest enforce. */
+                const int tells = (alen == 3 && memcmp(f[3], "log", 3) == 0) ||
+                                  (alen == 6 && memcmp(f[3], "devctl", 6) == 0);
+                budyk_jail_c* x = alen > 0 && !tells ? jail_named(by_name, n, f[1], flen[1]) : NULL;
+                if (x != NULL) {
+                    if ((uint64_t)amount < x->racct_limit[r]) x->racct_limit[r] = (uint64_t)amount;
+                    ++applied;
+                }
+            }
+        }
+        if (end == NULL) break;
+        p = end + 1;
+    }
+    return applied;
 }

@@ -622,12 +622,18 @@ void test_jails() {
         assert(d.jails.size() == 1 && d.jails[0].vnet == 1 && d.jails[0].processes == 4);
     }
 
-    // The largest row (a name, hostname and path of 255 each), whole,
-    // one to a record; a row that ends inside its fields is cut short.
+    // The largest row (a name, hostname and path of 255 each, and its
+    // RACCT), whole, one to a record; a row that ends inside its fields
+    // is cut short.
     budyk_jail_c big = jail(0xFFFFFFFFu, "", 0xFFFFFFFFu, 100.0, UINT64_MAX);
     std::memset(big.name, 'n', sizeof(big.name) - 1);
     std::memset(big.hostname, 'h', sizeof(big.hostname) - 1);
     std::memset(big.path, 'p', sizeof(big.path) - 1);
+    big.has_racct = 1;
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        big.racct[r]       = UINT64_MAX - static_cast<uint64_t>(r);
+        big.racct_limit[r] = static_cast<uint64_t>(r) << 40;
+    }
     DetailTick l;
     l.timestamp_nanos = 1;
     l.level = Level::L1;
@@ -639,15 +645,33 @@ void test_jails() {
     assert(std::strlen(d.jails[0].name) == 255 && std::strlen(d.jails[0].hostname) == 255);
     assert(std::strlen(d.jails[0].path) == 255 && d.jails[0].jid == 0xFFFFFFFFu);
     assert(d.jails[0].rss_bytes == UINT64_MAX && d.jails[0].processes == 0xFFFFFFFFu);
+    assert(d.jails[0].has_racct == 1);
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        assert(d.jails[0].racct[r] == UINT64_MAX - static_cast<uint64_t>(r));
+        assert(d.jails[0].racct_limit[r] == static_cast<uint64_t>(r) << 40);
+    }
     uint8_t* row = recs.data() + kRecordHeaderSize + 3;
-    const size_t body = 4 + 3 * (1 + 255) + 1 + 4 + 4 + 8;
+    const size_t before_racct = 4 + 3 * (1 + 255) + 1 + 4 + 4 + 8;
+    const size_t body = before_racct + 1 + 2 * 8 * BUDYK_RACCT_COUNT;
     assert(row[0] == static_cast<uint8_t>(DetailKind::Jail) &&
            static_cast<size_t>(row[1] | row[2] << 8) == body);
-    row[1] = static_cast<uint8_t>((body - 8) & 0xFF);   // the RSS left out
-    row[2] = static_cast<uint8_t>((body - 8) >> 8);
-    recrc(recs.data(), kDetailRecordSize);
-    d = DetailTick{};
-    assert(detail_decode(recs.data(), kDetailRecordSize, &d) == -6 && d.jails.empty());
+    auto cut_to = [&](size_t len) {
+        row[1] = static_cast<uint8_t>(len & 0xFF);
+        row[2] = static_cast<uint8_t>(len >> 8);
+        recrc(recs.data(), kDetailRecordSize);
+        d = DetailTick{};
+        return detail_decode(recs.data(), kDetailRecordSize, &d);
+    };
+    assert(cut_to(body - 8) == -6 && d.jails.empty());          // the last limit left out
+    assert(cut_to(before_racct + 1) == -6 && d.jails.empty());  // the flag, and no RACCT after it
+    // A row that ends before the RACCT, as a release before it wrote:
+    // none, every limit none.
+    assert(cut_to(before_racct) == 0 && d.jails.size() == 1 && d.jails[0].has_racct == 0);
+    assert(d.jails[0].rss_bytes == UINT64_MAX);
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        assert(d.jails[0].racct[r] == 0 && d.jails[0].racct_limit[r] == BUDYK_RACCT_NO_LIMIT);
+    }
+    assert(cut_to(before_racct - 8) == -6 && d.jails.empty());  // the RSS left out
 
     // detail_tick_from(): the jails when this tick read them.
     std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
@@ -691,6 +715,88 @@ void test_jails() {
     agg.add(a);                            // a new window: the last one's gone
     assert(agg.fold(&out) && out.jails.size() == 2 && out.jails[0].processes == 10);
     assert(out.jails[0].jid == 2 && out.jails[1].jid == 4);
+}
+
+// A jail with RACCT: usage `base` + the resource, a limit on every
+// third resource (`base` * 1000 + it), none on the rest.
+budyk_jail_c racct_jail(uint32_t jid, const char* name, uint64_t base) {
+    budyk_jail_c j = jail(jid, name, 3, 1.0, 100);
+    j.has_racct = 1;
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        j.racct[r]       = base + static_cast<uint64_t>(r);
+        j.racct_limit[r] = r % 3 == 0 ? base * 1000 + static_cast<uint64_t>(r) : BUDYK_RACCT_NO_LIMIT;
+    }
+    return j;
+}
+
+void test_jails_racct() {
+    // The codec: a jail's RACCT and limits, whole; a jail without it a
+    // byte, read back as none.
+    DetailTick t = full_tick(9, Level::L2);
+    budyk_jail_c none = jail(2, "plain", 1, 0.5, 10);
+    none.racct_limit[0] = 77;   // not written without RACCT
+    t.jails = {racct_jail(1, "db", 5), none};
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailJails) == 0 && d.jails.size() == 2);
+    assert(d.jails[0].has_racct == 1);
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        assert(d.jails[0].racct[r] == t.jails[0].racct[r]);
+        assert(d.jails[0].racct_limit[r] == t.jails[0].racct_limit[r]);
+    }
+    assert(d.jails[1].has_racct == 0 && d.jails[1].processes == 1 && d.jails[1].rss_bytes == 10);
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        assert(d.jails[1].racct[r] == 0 && d.jails[1].racct_limit[r] == BUDYK_RACCT_NO_LIMIT);
+    }
+    // The flag is a flag whatever byte is on disk.
+    {
+        uint8_t* r = recs.data() + kRecordHeaderSize + 3;
+        while (r[0] != static_cast<uint8_t>(DetailKind::Jail)) r += 3 + (r[1] | r[2] << 8);
+        const size_t flag_at = 3 + 4 + (1 + 2) + (1 + 10) + (1 + 9) + 1 + 4 + 4 + 8;   // "db"
+        assert(r[flag_at] == 1);
+        r[flag_at] = 9;
+        recrc(recs.data(), recs.size());
+        d = DetailTick{};
+        assert(detail_decode(recs.data(), recs.size(), &d, kDetailJails, "db") == 0);
+        assert(d.jails.size() == 1 && d.jails[0].has_racct == 1 && d.jails[0].racct[3] == 8);
+    }
+
+    // The fold: the rates (pcpu, the I/O) a mean, the amounts the most,
+    // the limits the last tick's that had RACCT; a tick without it does
+    // not count; a jail never with it has none.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    budyk_jail_c w1 = racct_jail(4, "www", 10), w2 = racct_jail(4, "www", 30);
+    w1.racct[BUDYK_RACCT_MEMORYUSE] = 500;              // the most of the window
+    w2.racct_limit[BUDYK_RACCT_MEMORYUSE] = 123456;     // the last limit
+    w2.racct_limit[BUDYK_RACCT_PCPU] = 50;
+    budyk_jail_c w0 = jail(4, "www", 3, 1.0, 100);      // a tick without RACCT
+    a.jails = {w1, jail(8, "bare", 1, 1.0, 1)};
+    b.jails = {w0, jail(8, "bare", 1, 1.0, 1)};
+    e.jails = {w2};
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.jails.size() == 2);
+    const budyk_jail_c& w = out.jails[0];
+    assert(w.jid == 4 && w.has_racct == 1);
+    assert(w.racct[BUDYK_RACCT_MEMORYUSE] == 500);                  // max(500, 30)
+    assert(w.racct[BUDYK_RACCT_OPENFILES] == 30 + BUDYK_RACCT_OPENFILES);
+    assert(w.racct[BUDYK_RACCT_PCPU] == 20 + BUDYK_RACCT_PCPU);     // (16 + 36) / 2
+    assert(w.racct[BUDYK_RACCT_WRITEIOPS] == 20 + BUDYK_RACCT_WRITEIOPS);
+    assert(w.racct_limit[BUDYK_RACCT_MEMORYUSE] == 123456 && w.racct_limit[BUDYK_RACCT_PCPU] == 50);
+    assert(w.racct_limit[BUDYK_RACCT_MAXPROC] == 30000 + BUDYK_RACCT_MAXPROC);
+    assert(w.racct_limit[BUDYK_RACCT_NTHR] == BUDYK_RACCT_NO_LIMIT);
+    const budyk_jail_c& bare = out.jails[1];
+    assert(bare.jid == 8 && bare.has_racct == 0);
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        assert(bare.racct[r] == 0 && bare.racct_limit[r] == BUDYK_RACCT_NO_LIMIT);
+    }
 }
 
 void test_datasets() {
@@ -1249,6 +1355,7 @@ int main() {
     test_aggregator();
     test_pools();
     test_jails();
+    test_jails_racct();
     test_datasets();
     test_store_off_and_args();
     test_store_and_query();

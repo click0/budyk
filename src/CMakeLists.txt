@@ -63,6 +63,8 @@ else()
     message(FATAL_ERROR "No collector for platform: ${BUDYK_PLATFORM}")
 endif()
 target_include_directories(budyk_collector PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+# budyk_racct_name(): the names are core's, shared with the rules and the web.
+target_link_libraries(budyk_collector PUBLIC budyk_core)
 
 # Scheduler
 # Small shared helpers with I/O or a library behind them, which core/

@@ -59,6 +59,9 @@ struct CollectContext {
     /// Mount points the filesystem collector could not reach last time
     /// (budyk_fs_c::unreadable), logged when the count changes.
     uint32_t fs_unreadable = 0;
+    /// Why the jails had no RACCT when last logged
+    /// (budyk_jails_ctx_c::racct_errno), logged when it changes.
+    int jails_racct = 0;
     /// What was cut short when last checked, logged when it starts: a
     /// list holds BUDYK_MAX_ENTITIES, the totals follow BUDYK_MAX_COUNTED
     /// devices of each kind (bits: kCutDiskTotals, kCutNetTotals,

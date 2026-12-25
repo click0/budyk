@@ -165,6 +165,24 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((failed & kGroupJails) == 0 && wants(kGroupJails) && list(kDetailJails) != nullptr) {
         cut_short(kDetailJails, c.jails.count > d->njails, c.jails.count, d->njails,
                   "jails", "jails.list lists");
+        // Why the jails have no RACCT, logged when it changes; a read
+        // with no jail to read it for says nothing.
+        const int e = ctx->jails->racct_errno;
+        if (d->njails > 0 && e != ctx->jails_racct) {
+            if (e == ENOSYS) {
+                std::fprintf(stderr, "budyk: the jails' RACCT is off: no usage or limits for them "
+                                     "(kern.racct.enable=1 in /boot/loader.conf turns it on at the next boot)\n");
+            } else if (e == EPERM) {
+                std::fprintf(stderr, "budyk: the jails' RACCT is root's (rctl: %s): no usage or limits "
+                                     "for them while budyk runs as another user\n", std::strerror(e));
+            } else if (e != 0) {
+                std::fprintf(stderr, "budyk: reading the jails' RACCT failed: %s; no usage or limits "
+                                     "for them until it reads again\n", std::strerror(e));
+            } else {
+                std::fprintf(stderr, "budyk: the jails' RACCT reads again\n");
+            }
+            ctx->jails_racct = e;
+        }
     }
     ctx->cut = (ctx->cut & ~checked) | cut;
 

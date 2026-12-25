@@ -30,7 +30,7 @@ uint32_t kind_bit(uint8_t kind) {
 
 // A row's body, built before it is placed.
 struct Body {
-    uint8_t b[1024];   // a row is at most some 800 bytes
+    uint8_t b[1024];   // a row is at most some 970 bytes (kMaxJailBody)
     size_t  n = 0;
     void u8(uint8_t v)   { b[n++] = v; }
     void u16(uint16_t v) { b[n++] = static_cast<uint8_t>(v & 0xFFu); b[n++] = static_cast<uint8_t>(v >> 8); }
@@ -144,7 +144,19 @@ void body_of(const budyk_jail_c& j, Body* b) {
     b->u32(j.processes);
     b->f32(j.cpu_percent);
     b->u64(j.rss_bytes);
+    // Appended since: its RACCT, a flag and, when set, the usage and the
+    // limits of each resource.
+    b->u8(j.has_racct != 0 ? 1 : 0);
+    if (j.has_racct == 0) return;
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) b->u64(j.racct[r]);
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) b->u64(j.racct_limit[r]);
 }
+// The largest row, a jail's with its RACCT and a name, hostname and path
+// of 255 bytes each, fits in a record: a row is never split.
+constexpr size_t kMaxJailBody = 4 + 3 * 256 + 1 + 4 + 4 + 8 + 1 + 2 * 8 * BUDYK_RACCT_COUNT;
+static_assert(kRecordHeaderSize + kPayloadHead + kRowHead + kMaxJailBody <= kDetailRecordSize,
+              "a jail's row does not fit in a detail record");
+static_assert(kMaxJailBody <= sizeof(Body::b), "a jail's row does not fit in a Body");
 void body_of(const budyk_dataset_c& x, Body* b) {
     b->str(x.name, sizeof(x.name));
     b->u64(x.read_bytes_per_sec); b->u64(x.write_bytes_per_sec);
@@ -373,6 +385,12 @@ int detail_decode(const void* buf, size_t len, DetailTick* out, uint32_t kinds,
                 x.processes   = in.u32();
                 x.cpu_percent = in.f32();
                 x.rss_bytes   = in.u64();
+                // A row of before RACCT ends here: none.
+                x.has_racct   = in.ok && in.n > 0 && in.u8() != 0 ? 1 : 0;
+                for (int k = 0; k < BUDYK_RACCT_COUNT; ++k) x.racct[k] = x.has_racct != 0 ? in.u64() : 0;
+                for (int k = 0; k < BUDYK_RACCT_COUNT; ++k) {
+                    x.racct_limit[k] = x.has_racct != 0 ? in.u64() : BUDYK_RACCT_NO_LIMIT;
+                }
                 if (!in.ok) return -6;
                 if (name.empty() || name == x.name) out->jails.push_back(x);
                 break;

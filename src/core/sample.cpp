@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "core/sample.h"
+#include "core/sample_c.h"
 
 namespace budyk {
 
@@ -54,3 +55,25 @@ void copy_groups(Sample* dst, const Sample& src, uint32_t groups) {
 }
 
 } // namespace budyk
+
+// The RACCT resources budyk reads, in BUDYK_RACCT_* order (sample_c.h):
+// here, for the collector, the rules, the JSON and /metrics alike.
+namespace {
+const char* const kRacctNames[BUDYK_RACCT_COUNT] = {
+    "memoryuse", "vmemoryuse", "swapuse", "maxproc", "nthr", "openfiles",
+    "pcpu", "readbps", "writebps", "readiops", "writeiops",
+};
+const char* const kRacctLimitNames[BUDYK_RACCT_COUNT] = {
+    "memoryuse_limit", "vmemoryuse_limit", "swapuse_limit", "maxproc_limit", "nthr_limit",
+    "openfiles_limit", "pcpu_limit", "readbps_limit", "writebps_limit", "readiops_limit",
+    "writeiops_limit",
+};
+} // namespace
+
+extern "C" const char* budyk_racct_name(int i) {
+    return i >= 0 && i < BUDYK_RACCT_COUNT ? kRacctNames[i] : nullptr;
+}
+
+extern "C" const char* budyk_racct_limit_name(int i) {
+    return i >= 0 && i < BUDYK_RACCT_COUNT ? kRacctLimitNames[i] : nullptr;
+}

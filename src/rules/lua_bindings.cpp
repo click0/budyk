@@ -11,6 +11,7 @@ extern "C" {
 #include <lua.h>
 }
 
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -528,6 +529,27 @@ void bind_jails(lua_State* L, int jails_idx, const budyk_detail_c* d) {
         set_integer(L, "processes",   static_cast<lua_Integer>(x.processes));
         set_number (L, "cpu_percent", x.cpu_percent);
         set_integer(L, "rss_bytes",   static_cast<lua_Integer>(x.rss_bytes));
+        // Its RACCT, flat: `memoryuse` and `memoryuse_limit` (math.huge
+        // with no limit, so `use > 0.9 * limit` reads false), each nil
+        // without RACCT (racct false). Set every tick: the item's table
+        // outlives it.
+        set_boolean(L, "racct",       x.has_racct != 0);
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+            if (x.has_racct == 0) {
+                lua_pushnil(L);
+            } else {
+                lua_pushinteger(L, static_cast<lua_Integer>(x.racct[r]));
+            }
+            lua_setfield(L, -2, budyk_racct_name(r));
+            if (x.has_racct == 0) {
+                lua_pushnil(L);
+            } else if (x.racct_limit[r] == BUDYK_RACCT_NO_LIMIT) {
+                lua_pushnumber(L, HUGE_VAL);
+            } else {
+                lua_pushinteger(L, static_cast<lua_Integer>(x.racct_limit[r]));
+            }
+            lua_setfield(L, -2, budyk_racct_limit_name(r));
+        }
         lua_pop(L, 1);
     }
     drop_stale_items(L, items, data);

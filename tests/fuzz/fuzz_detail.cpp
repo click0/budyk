@@ -109,6 +109,11 @@ void one_record(const uint8_t* p, size_t n) {
         assert(std::strcmp(back.jails[i].path, t.jails[i].path) == 0);
         assert(back.jails[i].processes == t.jails[i].processes);
         assert(back.jails[i].rss_bytes == t.jails[i].rss_bytes);
+        assert(back.jails[i].has_racct == t.jails[i].has_racct);
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+            assert(back.jails[i].racct[r] == t.jails[i].racct[r]);
+            assert(back.jails[i].racct_limit[r] == t.jails[i].racct_limit[r]);
+        }
     }
     for (size_t i = 0; i < t.datasets.size(); ++i) {
         assert(std::strcmp(back.datasets[i].name, t.datasets[i].name) == 0);

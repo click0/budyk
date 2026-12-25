@@ -116,6 +116,22 @@ the code still differ, the code wins and this file says how.
   the first read is a baseline and the `jails.list` list (by jid) goes
   with its group. A budyk not root where other users' or jails'
   processes are hidden gets -EACCES, as the process group does.
+  Each jail's RACCT (`budyk_jail_c::has_racct`, `racct[]`,
+  `racct_limit[]`: 11 resources, `budyk_racct_name()` in
+  `core/sample.cpp`, which is why `budyk_collector` links `budyk_core`)
+  is its usage from `rctl_get_racct(2)` (`jail:<name>:`, a name with a
+  `:` skipped) and its limits from one `rctl_get_rules(2)` of every
+  jail's (`jail:`: the kernel walks every process for it), the lowest
+  amount of the jail's own rules that enforce (`log`, `devctl` and a
+  `/process` rule are no limit; none is `BUDYK_RACCT_NO_LIMIT`, Lua's
+  `math.huge`), parsed by `budyk_racct_parse_usage()` and
+  `budyk_racct_apply_rules()` (`fuzz_racct`). RACCT off (ENOSYS,
+  `kern.racct.enable`, a loader tunable) or budyk not root (EPERM)
+  leaves every jail without it, the group as it was, and is logged once
+  (`budyk_jails_ctx_c::racct_errno`, `CollectContext::jails_racct`); CI
+  reboots 15.1's VM with it on, 14.5's has it off. The detail row
+  appends it (an older row has none); its fold is the rates' mean, the
+  amounts' most, the last limits.
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -445,7 +461,9 @@ tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two
                                          # its objset kstat, a rule's alert, its history
 tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one VNET)
                                          # against jls(8) and ps(1), a busy loop's CPU,
-                                         # a rule's alert, the history; Linux: present false
+                                         # a rule's alert, the history; RACCT: why none,
+                                         # or (on) rctl(8)'s rules and usage as root;
+                                         # Linux: present false
 tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
                                          # the API; scrapes leave an idle budyk at L1;
                                          # the token with a password, too short a token

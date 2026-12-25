@@ -76,6 +76,21 @@ void fill_detail(budyk_detail_c* d) {
     d->ndatasets = 1;
     std::snprintf(d->datasets[0].name, sizeof(d->datasets[0].name), "tank/home dir");
     d->datasets[0].write_bytes_per_sec = 1u << 20;
+    // A jail with RACCT and a limit or two, and one without.
+    d->njails = 2;
+    std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "www");
+    d->jails[0].jid = 1;
+    d->jails[0].processes = 3;
+    d->jails[0].has_racct = 1;
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+        d->jails[0].racct[r] = 100 * static_cast<uint64_t>(r + 1);
+        d->jails[0].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
+    }
+    d->jails[0].racct_limit[BUDYK_RACCT_MEMORYUSE] = 120;
+    d->jails[0].racct_limit[BUDYK_RACCT_PCPU] = 800;
+    std::snprintf(d->jails[1].name, sizeof(d->jails[1].name), "plain");
+    d->jails[1].jid = 2;
+    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) d->jails[1].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
 }
 
 void engine(LuaEngine* e) {

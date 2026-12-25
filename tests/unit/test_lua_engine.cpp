@@ -1868,6 +1868,57 @@ int main() {
         e.shutdown();
     }
 
+    // N+7d2. A jail's RACCT, flat in its entry: `racct`, each resource
+    //        by rctl(8)'s name and its `_limit` (math.huge with none);
+    //        all nil without RACCT, also after a tick that had it (the
+    //        entry's table outlives the tick).
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('near', { cooldown = 0, action = 'log', when = function()\n"
+            "  local w = jails.list.www\n"
+            "  return w.racct and w.memoryuse > 0.9 * w.memoryuse_limit\n"
+            "     and w.memoryuse_limit == 1000 and w.pcpu == 40 and w.pcpu_limit == 50\n"
+            "     and w.maxproc == 3 and w.writeiops == 7 and math.type(w.maxproc) == 'integer'\n"
+            "     and w.nthr_limit == math.huge and not (w.nthr > 0.9 * w.nthr_limit)\n"
+            "end })\n"
+            "watch('none', { cooldown = 0, action = 'log', when = function()\n"
+            "  local w = jails.list.www\n"
+            "  return w.racct == false and w.memoryuse == nil and w.memoryuse_limit == nil\n"
+            "     and w.writeiops_limit == nil and w.processes == 2\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.jails.present = true;
+        x.jails.count = 1;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailJails;
+        d->njails = 1;
+        d->jails[0] = budyk_jail_c{};
+        std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "www");
+        d->jails[0].processes = 2;
+        d->jails[0].has_racct = 1;
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) d->jails[0].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
+        d->jails[0].racct[BUDYK_RACCT_MEMORYUSE] = 950;
+        d->jails[0].racct[BUDYK_RACCT_PCPU] = 40;
+        d->jails[0].racct[BUDYK_RACCT_MAXPROC] = 3;
+        d->jails[0].racct[BUDYK_RACCT_NTHR] = 1000000;
+        d->jails[0].racct[BUDYK_RACCT_WRITEIOPS] = 7;
+        d->jails[0].racct_limit[BUDYK_RACCT_MEMORYUSE] = 1000;
+        d->jails[0].racct_limit[BUDYK_RACCT_PCPU] = 50;
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[0].last_error.empty() && e.rules()[1].last_error.empty());
+        // Below 90 % of its limit: false.
+        d->jails[0].racct[BUDYK_RACCT_MEMORYUSE] = 899;
+        assert(e.eval_tick(x, d.get()) == 0);
+        // Without RACCT: every field nil; the first rule, guarded by
+        // w.racct, false, the second true.
+        d->jails[0].has_racct = 0;
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[0].last_error.empty() && e.rules()[1].last_error.empty());
+        e.shutdown();
+    }
+
     // N+8. A "strict globals" guard on _G (a __newindex that raises for
     //      an undeclared global) does not trip the bind: the sample
     //      globals and `files` are raw-set. The bind used to call it

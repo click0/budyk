@@ -541,6 +541,43 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
                 [](const budyk_jail_c& x) { return num(x.rss_bytes); });
         per_row(o, "budyk_jail_processes", "A jail's processes.", rows,
                 [](const budyk_jail_c& x) { return num(static_cast<uint64_t>(x.processes)); });
+        // RACCT, where budyk read it: a series for each resource, by
+        // rctl(8)'s name, and one for each limit the jail has.
+        bool usage = false, limits = false;
+        for (const auto& r : rows) {
+            if (r.second->has_racct == 0) continue;
+            usage = true;
+            for (int i = 0; i < BUDYK_RACCT_COUNT; ++i) {
+                limits = limits || r.second->racct_limit[i] != BUDYK_RACCT_NO_LIMIT;
+            }
+        }
+        if (usage) {
+            o.family("budyk_jail_racct", "gauge",
+                     "A jail's usage of a resource, as RACCT accounts it: memoryuse, vmemoryuse and "
+                     "swapuse in bytes, maxproc, nthr and openfiles counted, pcpu in % of one CPU, "
+                     "readbps and writebps in bytes/s, readiops and writeiops in operations/s.");
+            for (const auto& r : rows) {
+                if (r.second->has_racct == 0) continue;
+                for (int i = 0; i < BUDYK_RACCT_COUNT; ++i) {
+                    o.sample("budyk_jail_racct", r.first + "," + label("resource", budyk_racct_name(i)),
+                             num(r.second->racct[i]));
+                }
+            }
+        }
+        if (limits) {
+            o.family("budyk_jail_racct_limit", "gauge",
+                     "A jail's limit of a resource: the lowest amount of the jail's own rctl rules on it "
+                     "that enforce (deny, throttle, a signal), in budyk_jail_racct's units.");
+            for (const auto& r : rows) {
+                if (r.second->has_racct == 0) continue;
+                for (int i = 0; i < BUDYK_RACCT_COUNT; ++i) {
+                    if (r.second->racct_limit[i] == BUDYK_RACCT_NO_LIMIT) continue;
+                    o.sample("budyk_jail_racct_limit",
+                             r.first + "," + label("resource", budyk_racct_name(i)),
+                             num(r.second->racct_limit[i]));
+                }
+            }
+        }
     }
     return o.s;
 }

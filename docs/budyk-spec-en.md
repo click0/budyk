@@ -118,7 +118,7 @@ This is the critical phase. FreeBSD has **no** `/proc` by default and will **nev
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` from `libutil` | `<libutil.h>` + `-lutil` |
 | cgroup limits and use (as implemented: the `cgroup` group) | `/proc/self/cgroup` + `/proc/self/mountinfo`, then v2's `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, or v1's memory, cpu, cpuacct and cpuset hierarchies | none (no cgroups; rctl(8) limits are not read) | file reads |
 | ZFS: ARC, L2ARC, pools' health, datasets' I/O (as implemented: the `zfs` group, the `zfs.pools` and `zfs.datasets` lists) | `/proc/spl/kstat/zfs/arcstats`; each pool's `/proc/spl/kstat/zfs/<pool>/state`; each dataset's `/proc/spl/kstat/zfs/<pool>/objset-0x<id>` (`dataset_name`, `reads`, `nread`, `writes`, `nwritten`: a mounted filesystem's, a volume's) | `sysctl kstat.zfs.misc.arcstats.*`; each pool's `kstat.zfs.<pool>.misc.state`, found by walking the OIDs (`CTL_SYSCTL_NEXTNOSKIP`: the state is hidden from `sysctl -a`; a dot in a pool's name is `%25` in its node's); each dataset's `kstat.zfs.<pool>.dataset.objset-0x<id>.*` | file reads / `sysctl(3)` |
-| Jails and what their processes use (as implemented: the `jails` group, the `jails.list` list) | none (no jails: present false) | `jail_get(2)` from `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet` where the kernel has VIMAGE; a dying jail left out); `kern.proc.proc`'s `ki_jid`, `ki_runtime` (the CPU % is each process's change since the last read), `ki_rssize` | `jail_get(2)` / `sysctlbyname(3)` |
+| Jails and what their processes use (as implemented: the `jails` group, the `jails.list` list) | none (no jails: present false) | `jail_get(2)` from `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet` where the kernel has VIMAGE; a dying jail left out); `kern.proc.proc`'s `ki_jid`, `ki_runtime` (the CPU % is each process's change since the last read), `ki_rssize`; with RACCT on and budyk root, each jail's usage (`rctl_get_racct(2)`, `jail:<name>:`) and its limits, the lowest amount of its own rules that enforce, per jail (one `rctl_get_rules(2)`, `jail:`) | `jail_get(2)` / `sysctlbyname(3)` / `rctl_get_racct(2)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA | nvidia-smi/NVML | NVML on FreeBSD via driver — FreeBSD impl is a stub or via `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
 
@@ -373,8 +373,9 @@ levels, and L2's into the L1 ring, are folded per interval as the totals
 are (§3.4.1): per entity the mean of the rates and percentages, the
 fullest a filesystem was, the worst state a pool was in (not ONLINE at
 any tick: so; DEGRADED giving way to the rest), a dataset's mean I/O, a
-jail's mean CPU and RSS and its most processes, a process's mean CPU and
-largest RSS, and the top 10 processes by each, as the live list. The header is the same;
+jail's mean CPU and RSS and its most processes (its RACCT: the mean of
+the rates, `pcpu` and the I/O, the most of the amounts, the last
+limits), a process's mean CPU and largest RSS, and the top 10 processes by each, as the live list. The header is the same;
 the records are 1024 bytes, a tick taking as many as its rows need,
 each with the tick's timestamp (a row is never split):
 
@@ -398,7 +399,11 @@ Detail record (1024 B):
                      u64 RSS bytes
   kind 6  pool       str name; str state (ONLINE, DEGRADED, ...)
   kind 7  jail       u32 jid; str name, hostname, path; u8 vnet;
-                     u32 processes; f32 CPU %; u64 RSS bytes
+                     u32 processes; f32 CPU %; u64 RSS bytes;
+                     u8 RACCT, if 1: u64 memoryuse, vmemoryuse,
+                     swapuse, maxproc, nthr, openfiles, pcpu, readbps,
+                     writebps, readiops, writeiops, then their limits
+                     (2^64 - 1: none)
   kind 8  dataset    str name; u64 read, write B/s; f32 reads/s, writes/s
   (str: u8 length, the bytes)
 ```
@@ -406,7 +411,8 @@ Detail record (1024 B):
 A reader skips a kind it does not know and the bytes after the fields it
 knows, so a later version adds kinds and appends fields without a new
 record size: the pools, the jails and the datasets came that way, and a
-budyk of before them skips their rows. `GET /api/detail` serves them (by kind, by an entity's
+budyk of before them skips their rows; a jail's row that ends at its RSS
+(before RACCT) has none. `GET /api/detail` serves them (by kind, by an entity's
 name, by level or both rings merged as `/api/range?level=all`), and
 `budyk fsck` checks them as the other rings.
 
@@ -622,7 +628,7 @@ Milestones (each = a separate PR series, a separate `0.x` release):
 - Notification delivery (email, Slack, webhook, PagerDuty) — v1.0 rules fire `alert` to log + WS event only; external notification integrations deferred to v1.1. As implemented: every alert is logged, sent over the WebSocket and kept for `/api/alerts`, and sent to ntfy, Discord, Telegram, SMTP, Twilio, Slack, a webhook (one JSON object, with a bearer token if given) or PagerDuty (an Events API v2 event, one incident per rule and host) through `curl(1)` from a worker thread (§3.2)
 - AI rule suggestions Tier B (LLM-assisted) — architecture prepared, implementation deferred to v1.1; Tier A (local heuristics) is in scope. As implemented: `suggest-rules --ai` (§3.7.1), with `ENABLE_LLM` (on by default; off in the FreeBSD port and the Docker image)
 - AI in dashboard (interactive rule builder) — v1.2+. As implemented: Tier A's suggestions, each to edit, accept or reject, the accepted ones to copy or download (§3.7.2); nothing is written to the rules file, and the dashboard sends nothing to an LLM
-- Jails/VNET-aware metrics (deferred to v1.1 — FreeBSD-specific, separate topic). As implemented: each jail (jid, name, hostname, path, whether it has a network stack of its own) and what its processes use, CPU % and RSS (the `jails` group, the `jails.list` list); a jail's RACCT limits and its network traffic are not read
+- Jails/VNET-aware metrics (deferred to v1.1 — FreeBSD-specific, separate topic). As implemented: each jail (jid, name, hostname, path, whether it has a network stack of its own) and what its processes use, CPU % and RSS (the `jails` group, the `jails.list` list); with RACCT on (`kern.racct.enable`) and budyk root, its usage and its rctl(8) limits (`racct`, `<resource>`, `<resource>_limit` in the rules, the dashboard's nearest limit, `budyk_jail_racct` and `budyk_jail_racct_limit`); a jail's network traffic is not read
 - ZFS-specific metrics (`kstat.zfs.*` — rich separate topic, v1.2). As implemented: the ARC, the L2ARC, each pool's state and each dataset's I/O, reads and writes and their bytes as applications ask for them (the `zfs` group, the `zfs.pools` and `zfs.datasets` lists); a vdev's I/O, a dataset's space and the ARC's other counters are not read
 - Windows/macOS
 

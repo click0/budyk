@@ -346,6 +346,26 @@ typedef struct {
     double   writes_per_sec;
 } budyk_dataset_c;
 
+/** The resources of a jail's RACCT that budyk reads, its usage and its
+ * limits, by rctl(8)'s names (budyk_racct_name()). The kernel accounts
+ * more (cputime, shmsize, ...): rules on those are not read. */
+enum {
+    BUDYK_RACCT_MEMORYUSE = 0,          /**< resident memory, bytes */
+    BUDYK_RACCT_VMEMORYUSE,             /**< address space, bytes */
+    BUDYK_RACCT_SWAPUSE,                /**< swap reserved, bytes */
+    BUDYK_RACCT_MAXPROC,                /**< processes */
+    BUDYK_RACCT_NTHR,                   /**< threads */
+    BUDYK_RACCT_OPENFILES,              /**< file descriptors */
+    BUDYK_RACCT_PCPU,                   /**< CPU, % of one CPU */
+    BUDYK_RACCT_READBPS,                /**< bytes read a second */
+    BUDYK_RACCT_WRITEBPS,               /**< bytes written a second */
+    BUDYK_RACCT_READIOPS,               /**< reads a second */
+    BUDYK_RACCT_WRITEIOPS,              /**< writes a second */
+    BUDYK_RACCT_COUNT
+};
+/** A resource the jail's rules do not limit. */
+#define BUDYK_RACCT_NO_LIMIT UINT64_MAX
+
 /** A jail and what its processes use. */
 typedef struct {
     char     name[256];
@@ -356,6 +376,19 @@ typedef struct {
     uint32_t jid;
     uint32_t processes;
     uint8_t  vnet;                      /**< a network stack of its own */
+    /** 1: the kernel's RACCT was read for the jail, and racct and
+     * racct_limit hold its usage and limits; 0: neither (RACCT off, or
+     * budyk not root). */
+    uint8_t  has_racct;
+    /** Its usage of each resource (BUDYK_RACCT_*), in rctl(8)'s units;
+     * the I/O and pcpu are the kernel's rates. */
+    uint64_t racct[BUDYK_RACCT_COUNT];
+    /** Each resource's limit: the lowest amount of the jail's own rules
+     * on it (`jail:<name>:<resource>:<action>=<amount>`, for the jail
+     * as a whole, not per process) whose action enforces it (deny,
+     * throttle, a signal; not log or devctl), BUDYK_RACCT_NO_LIMIT for
+     * none. */
+    uint64_t racct_limit[BUDYK_RACCT_COUNT];
 } budyk_jail_c;
 
 /** An entity's cumulative counters at the previous tick, by name. */
@@ -749,6 +782,14 @@ typedef struct {
     int      has_prev;
     /** This read is a baseline, not a reading: the first one. */
     int      baseline;
+    /** Why the last read of the jails' list has no RACCT (an errno:
+     * ENOSYS, RACCT off; EPERM, budyk not root), 0 when it read it or
+     * had no jail to read it for. FreeBSD's collector sets it. */
+    int      racct_errno;
+    /** The rules' text, kept for the next read (rctl_get_rules(2)
+     * fills it: grown on ERANGE, at most 1 MiB), `racct_cap` bytes. */
+    char*    racct_rules;
+    uint32_t racct_cap;
 } budyk_jails_ctx_c;
 
 /** The jails into s->jails, and each jail into d when d is not NULL (by
@@ -775,6 +816,27 @@ void budyk_jails_add_proc(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail
 void budyk_jails_end(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail_c* d, uint32_t ncpu);
 /** Releases ctx's reads; it is then as zeroed, ready for a first read. */
 void budyk_jails_ctx_free(budyk_jails_ctx_c* ctx);
+
+/** RACCT resource `i`'s name, as rctl(8) writes it (`memoryuse`), and
+ * the name of its limit (`memoryuse_limit`); NULL past
+ * BUDYK_RACCT_COUNT. */
+const char* budyk_racct_name(int i);
+const char* budyk_racct_limit_name(int i);
+/** A jail's usage, as rctl_get_racct(2) writes it
+ * (`cputime=0,datasize=8192,...,writeiops=0`), into usage[]: each
+ * resource it names, a resource budyk does not read skipped, a
+ * negative amount 0. Returns how many of BUDYK_RACCT_COUNT it found,
+ * or -EINVAL for text not of that form (usage then as it was). */
+int budyk_racct_parse_usage(const char* text, uint64_t usage[BUDYK_RACCT_COUNT]);
+/** Every jail's limits in d from the rules rctl_get_rules(2) writes for
+ * the filter `jail:` (`jail:<name>:<resource>:<action>=<amount>[/<per>]`,
+ * comma-separated): each listed jail's racct_limit[] set to
+ * BUDYK_RACCT_NO_LIMIT, then lowered by each of its own rules that
+ * limits it (budyk_jail_c::racct_limit). A rule not of that form, of a
+ * jail not in d, per process or user, or on a resource budyk does not
+ * read is skipped; so is one of a jail whose name has a comma (the
+ * kernel's list cannot tell it apart). Returns the rules that applied. */
+int budyk_racct_apply_rules(budyk_detail_c* d, const char* text);
 
 /// FreeBSD collectors. Same shape as Linux ones; built only when
 /// BUDYK_PLATFORM=freebsd. Returns 0 on success, negative errno on failure.

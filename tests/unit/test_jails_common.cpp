@@ -6,8 +6,10 @@
 #include "core/sample_c.h"
 
 #include <cassert>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -179,6 +181,140 @@ int main() {
         // The ones followed are the first that came (pids many down to 101).
         assert(ctx->procs[ctx->cur][0].pid == 101);
         budyk_jails_ctx_free(ctx.get());
+    }
+
+    // 9. The names: rctl(8)'s, and each limit's.
+    {
+        assert(std::strcmp(budyk_racct_name(BUDYK_RACCT_MEMORYUSE), "memoryuse") == 0);
+        assert(std::strcmp(budyk_racct_name(BUDYK_RACCT_WRITEIOPS), "writeiops") == 0);
+        assert(std::strcmp(budyk_racct_limit_name(BUDYK_RACCT_PCPU), "pcpu_limit") == 0);
+        assert(budyk_racct_name(BUDYK_RACCT_COUNT) == nullptr && budyk_racct_name(-1) == nullptr);
+        assert(budyk_racct_limit_name(BUDYK_RACCT_COUNT) == nullptr);
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+            const std::string lim = std::string(budyk_racct_name(r)) + "_limit";
+            assert(lim == budyk_racct_limit_name(r));
+        }
+    }
+
+    // 10. A jail's usage as rctl_get_racct(2) writes it (FreeBSD 14.5's,
+    //     a jail with two sleeps): the resources budyk reads, the rest
+    //     skipped; a negative amount 0; text not of that form refused,
+    //     the usage as it was.
+    {
+        uint64_t u[BUDYK_RACCT_COUNT];
+        for (auto& x : u) x = 7;
+        const char* text =
+            "cputime=0,datasize=8192,stacksize=0,coredumpsize=0,memoryuse=4251648,memorylocked=0,"
+            "maxproc=2,openfiles=0,vmemoryuse=28131328,pseudoterminals=0,swapuse=12029952,nthr=2,"
+            "msgqqueued=0,msgqsize=0,nmsgq=0,nsem=0,nsemop=0,nshm=0,shmsize=0,wallclock=3,pcpu=-1,"
+            "readbps=1048576,writebps=9223372036854775807,readiops=3,writeiops=4";
+        assert(budyk_racct_parse_usage(text, u) == BUDYK_RACCT_COUNT);
+        assert(u[BUDYK_RACCT_MEMORYUSE] == 4251648 && u[BUDYK_RACCT_VMEMORYUSE] == 28131328);
+        assert(u[BUDYK_RACCT_SWAPUSE] == 12029952 && u[BUDYK_RACCT_MAXPROC] == 2);
+        assert(u[BUDYK_RACCT_NTHR] == 2 && u[BUDYK_RACCT_OPENFILES] == 0 && u[BUDYK_RACCT_PCPU] == 0);
+        assert(u[BUDYK_RACCT_READBPS] == 1048576 && u[BUDYK_RACCT_WRITEBPS] == 9223372036854775807ULL);
+        assert(u[BUDYK_RACCT_READIOPS] == 3 && u[BUDYK_RACCT_WRITEIOPS] == 4);
+        // Some of them (an older kernel's, a later one's order): those.
+        for (auto& x : u) x = 7;
+        assert(budyk_racct_parse_usage("newthing=5,memoryuse=10,memoryuse=11", u) == 1);
+        assert(u[BUDYK_RACCT_MEMORYUSE] == 11 && u[BUDYK_RACCT_NTHR] == 7);
+        assert(budyk_racct_parse_usage("cputime=1", u) == 0);
+        for (const char* bad : {"", "memoryuse", "memoryuse=", "=5", "memoryuse=1x", "memoryuse=1,",
+                                "memoryuse=--1", "memoryuse=-", "memoryuse=1,,nthr=2",
+                                "memoryuse=9223372036854775808", "memoryuse=1 "}) {
+            for (auto& x : u) x = 7;
+            assert(budyk_racct_parse_usage(bad, u) == -EINVAL);
+            for (const auto& x : u) assert(x == 7);
+        }
+        assert(budyk_racct_parse_usage(nullptr, u) == -EINVAL);
+        assert(budyk_racct_parse_usage("memoryuse=1", nullptr) == -EINVAL);
+    }
+
+    // 11. The rules of every jail, as rctl_get_rules(2) writes them for
+    //     `jail:` (FreeBSD 14.5's, and more): each jail's own that
+    //     enforce, the lowest of each resource; log and devctl, per
+    //     process, another jail's, a resource budyk does not read and
+    //     what is not a rule skipped; a jail without any has none.
+    {
+        d->njails = 0;
+        budyk_jails_c j2{};
+        budyk_jails_add_jail(&j2, d.get(), 1, "probe1", "", "/", 0);
+        budyk_jails_add_jail(&j2, d.get(), 2, "probe_two", "", "/", 0);
+        budyk_jails_add_jail(&j2, d.get(), 3, "a,b", "", "/", 0);
+        budyk_jails_add_jail(&j2, d.get(), 4, "quiet", "", "/", 0);
+        budyk_jails_add_jail(&j2, d.get(), 5, "probe", "", "/", 0);
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+            assert(d->jails[0].racct_limit[r] == BUDYK_RACCT_NO_LIMIT);   // none until read
+        }
+        const char* rules =
+            "jail:probe_two:vmemoryuse:deny=2147483648,"
+            "jail:probe1:readbps:throttle=10485760,"
+            "jail:probe1:openfiles:sigterm=5000,"
+            "jail:probe1:memoryuse:log=134217728,"
+            "jail:probe1:maxproc:deny=40,"
+            "jail:probe1:pcpu:deny=50,"
+            "jail:probe1:memoryuse:deny=1073741824/process,"
+            "jail:probe1:openfiles:deny=10/process,"     // lower, but each process's
+            "jail:probe1:memoryuse:deny=268435456,"
+            "jail:probe1:memoryuse:sigkill=536870912,"   // higher: the deny stays
+            "jail:probe1:nthr:devctl=10,"
+            "jail:probe1:shmsize:deny=1,"
+            "jail:probe1:maxproc:deny=-1,"
+            "jail:probe1:maxproc:deny=x,"
+            "jail:probe1:maxproc:=3,"
+            "jail:probe1:maxproc,"
+            "jail:probe1:maxproc:deny=3:more,"
+            "jail:nosuch:maxproc:deny=1,"
+            "user:root:maxproc:deny=10,"
+            "jail::maxproc:deny=2,"
+            "jail:a,b:maxproc:deny=2,"
+            "jail:probe1:writeiops:deny=0";
+        assert(budyk_racct_apply_rules(d.get(), rules) == 8);
+        const budyk_jail_c& p1 = d->jails[0];
+        assert(std::strcmp(p1.name, "probe1") == 0);
+        assert(p1.racct_limit[BUDYK_RACCT_MEMORYUSE] == 268435456);
+        assert(p1.racct_limit[BUDYK_RACCT_MAXPROC] == 40);
+        assert(p1.racct_limit[BUDYK_RACCT_PCPU] == 50);
+        assert(p1.racct_limit[BUDYK_RACCT_OPENFILES] == 5000);
+        assert(p1.racct_limit[BUDYK_RACCT_READBPS] == 10485760);
+        assert(p1.racct_limit[BUDYK_RACCT_WRITEIOPS] == 0);
+        assert(p1.racct_limit[BUDYK_RACCT_NTHR] == BUDYK_RACCT_NO_LIMIT);
+        assert(p1.racct_limit[BUDYK_RACCT_VMEMORYUSE] == BUDYK_RACCT_NO_LIMIT);
+        assert(d->jails[1].racct_limit[BUDYK_RACCT_VMEMORYUSE] == 2147483648ULL);
+        assert(d->jails[1].racct_limit[BUDYK_RACCT_MEMORYUSE] == BUDYK_RACCT_NO_LIMIT);
+        for (uint32_t i = 2; i < 5; ++i) {   // a,b (cannot be told apart), quiet, probe
+            for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+                assert(d->jails[i].racct_limit[r] == BUDYK_RACCT_NO_LIMIT);
+            }
+        }
+        // Read again: the limits are this read's, a rule removed gone.
+        assert(budyk_racct_apply_rules(d.get(), "jail:probe1:pcpu:deny=75") == 1);
+        assert(p1.racct_limit[BUDYK_RACCT_PCPU] == 75);
+        assert(p1.racct_limit[BUDYK_RACCT_MEMORYUSE] == BUDYK_RACCT_NO_LIMIT);
+        assert(d->jails[1].racct_limit[BUDYK_RACCT_VMEMORYUSE] == BUDYK_RACCT_NO_LIMIT);
+        assert(budyk_racct_apply_rules(d.get(), "") == 0);
+        assert(p1.racct_limit[BUDYK_RACCT_PCPU] == BUDYK_RACCT_NO_LIMIT);
+        assert(budyk_racct_apply_rules(d.get(), nullptr) == 0);
+        assert(budyk_racct_apply_rules(nullptr, rules) == 0);
+        // A full list: each jail by name, whichever order they came in.
+        d->njails = 0;
+        char name[32];
+        for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+            std::snprintf(name, sizeof(name), "j%03u", (BUDYK_MAX_ENTITIES - 1 - i) * 7 % BUDYK_MAX_ENTITIES);
+            budyk_jails_add_jail(&j2, d.get(), i + 1, name, "", "/", 0);
+        }
+        std::string all;
+        for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+            std::snprintf(name, sizeof(name), "j%03u", i);
+            all += std::string(all.empty() ? "" : ",") + "jail:" + name + ":maxproc:deny=" +
+                   std::to_string(1000 + i);
+        }
+        assert(budyk_racct_apply_rules(d.get(), all.c_str()) == int(BUDYK_MAX_ENTITIES));
+        for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+            const unsigned long k = std::strtoul(d->jails[i].name + 1, nullptr, 10);
+            assert(d->jails[i].racct_limit[BUDYK_RACCT_MAXPROC] == 1000 + k);
+        }
+        d->njails = 0;
     }
 
 #if defined(BUDYK_LINUX)
