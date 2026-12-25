@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.20] — 2026-12-25
+
+Three more alert channels: Slack (and Mattermost) through an incoming
+webhook, a webhook of your own that gets one JSON object an alert, and
+PagerDuty through its Events API v2, one incident per rule and host.
+Slack's text is escaped, so a `<!channel>` in a process name notifies
+nobody; the URLs, tokens and routing keys reach curl in 0600 files.
+The records are unchanged (codec v12, 734 bytes): rings of 0.8.19 are
+used as they are, and those of older releases converted as before.
+The libraries are unchanged (libyaml 0.2.7, Lua 5.4.8, Argon2
+20190702, from budyk-static-deps 1.0.1).
+
 ### Added
 
 - **Alert channels: Slack, a webhook and PagerDuty.** An alert reached
@@ -3257,6 +3269,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.20]: https://github.com/click0/budyk/releases/tag/v0.8.20
 [0.8.19]: https://github.com/click0/budyk/releases/tag/v0.8.19
 [0.8.18]: https://github.com/click0/budyk/releases/tag/v0.8.18
 [0.8.17]: https://github.com/click0/budyk/releases/tag/v0.8.17
