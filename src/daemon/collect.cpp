@@ -20,13 +20,18 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((lists & kDetailProcesses)  != 0) want |= kGroupProc;
     if ((lists & kDetailPools)      != 0) want |= kGroupZfs;
     if ((lists & kDetailJails)      != 0) want |= kGroupJails;
+    if ((lists & kDetailDatasets)   != 0) want |= kGroupZfs;
     // tcp, udp and icmp come from one read.
     constexpr uint32_t kNetstat = kGroupTcp | kGroupUdp | kGroupIcmp;
     if ((want & kNetstat) != 0) want |= kNetstat;
 
     budyk_detail_c* d = ctx->detail.get();
     d->ncores = d->ndisks = d->nifaces = d->nmounts = d->nprocs = d->npools = d->njails = 0;
+    d->ndatasets = 0;
     auto list = [&](uint32_t bit) { return (lists & bit) != 0 ? d : nullptr; };
+    // The zfs collector fills both of its lists, or neither: the one not
+    // asked for is emptied below.
+    budyk_detail_c* zfs_lists = list(kDetailPools | kDetailDatasets);
     auto wants = [&](uint32_t group) { return (want & group) != 0; };
     // A collector that fails (-errno) leaves its groups zeroed: they are
     // not collected on this tick, rather than zeros read as a reading
@@ -58,7 +63,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if (wants(kGroupClock))   run(kGroupClock,   budyk_collect_clock_linux(&c));
     // After cpu and mem: their host totals are the cgroup's ceiling.
     if (wants(kGroupCgroup))  run(kGroupCgroup,  budyk_collect_cgroup_linux(&ctx->cgroup, &c));
-    if (wants(kGroupZfs))     run(kGroupZfs,     budyk_collect_zfs_linux(&ctx->zfs, &c, list(kDetailPools)));
+    if (wants(kGroupZfs))     run(kGroupZfs,     budyk_collect_zfs_linux(ctx->zfs.get(), &c, zfs_lists));
     if (wants(kGroupJails))   run(kGroupJails,   budyk_collect_jails_linux(ctx->jails.get(), &c, list(kDetailJails)));
 #elif defined(BUDYK_FREEBSD)
     run(kGroupCpu, budyk_collect_cpu_freebsd_ex(&ctx->cpu, &c, list(kDetailCores)));
@@ -74,12 +79,13 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if (wants(kGroupTcp))     run(kNetstat,      budyk_collect_netstat_freebsd(&ctx->netstat, &c));
     if (wants(kGroupFs))      run(kGroupFs,      budyk_collect_fs_freebsd_ex(&c, list(kDetailMounts)));
     if (wants(kGroupClock))   run(kGroupClock,   budyk_collect_clock_freebsd(&c));
-    if (wants(kGroupZfs))     run(kGroupZfs,     budyk_collect_zfs_freebsd(&ctx->zfs, &c, list(kDetailPools)));
+    if (wants(kGroupZfs))     run(kGroupZfs,     budyk_collect_zfs_freebsd(ctx->zfs.get(), &c, zfs_lists));
     if (wants(kGroupJails))   run(kGroupJails,   budyk_collect_jails_freebsd(ctx->jails.get(), &c, list(kDetailJails)));
 #else
     (void)list;
     (void)wants;
     (void)run;
+    (void)zfs_lists;
 #endif
 
     // More devices than a list holds, or than the totals follow: the
@@ -143,9 +149,18 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
         cut_short(kDetailProcesses, c.proc.total > BUDYK_MAX_TRACKED_PROCS, c.proc.total,
                   BUDYK_MAX_TRACKED_PROCS, "processes", "proc.top ranks by CPU");
     }
-    if ((failed & kGroupZfs) == 0 && wants(kGroupZfs) && list(kDetailPools) != nullptr) {
-        cut_short(kDetailPools, c.zfs.pools > d->npools, c.zfs.pools, d->npools,
-                  "ZFS pools", "zfs.pools lists");
+    if ((failed & kGroupZfs) == 0 && wants(kGroupZfs)) {
+        if (list(kDetailPools) != nullptr) {
+            cut_short(kDetailPools, c.zfs.pools > d->npools, c.zfs.pools, d->npools,
+                      "ZFS pools", "zfs.pools lists");
+        }
+        const uint32_t counted = ctx->zfs->nds[ctx->zfs->ds_cur];
+        cut_short(kCutDatasetTotals, c.zfs.datasets > counted, c.zfs.datasets, counted,
+                  "ZFS datasets", "the datasets' I/O totals follow");
+        if (list(kDetailDatasets) != nullptr) {
+            cut_short(kDetailDatasets, c.zfs.datasets > d->ndatasets, c.zfs.datasets,
+                      d->ndatasets, "ZFS datasets", "zfs.datasets lists");
+        }
     }
     if ((failed & kGroupJails) == 0 && wants(kGroupJails) && list(kDetailJails) != nullptr) {
         cut_short(kDetailJails, c.jails.count > d->njails, c.jails.count, d->njails,
@@ -244,6 +259,11 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     s->zfs.l2_misses_per_sec  = c.zfs.l2_misses_per_sec;
     s->zfs.pools              = c.zfs.pools;
     s->zfs.pools_unhealthy    = c.zfs.pools_unhealthy;
+    s->zfs.datasets            = c.zfs.datasets;
+    s->zfs.read_bytes_per_sec  = c.zfs.read_bytes_per_sec;
+    s->zfs.write_bytes_per_sec = c.zfs.write_bytes_per_sec;
+    s->zfs.reads_per_sec       = c.zfs.reads_per_sec;
+    s->zfs.writes_per_sec      = c.zfs.writes_per_sec;
     s->zfs.present            = (c.zfs.present != 0);
     s->jails.count            = c.jails.count;
     s->jails.vnet             = c.jails.vnet;
@@ -264,7 +284,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((failed & kGroupNet)  != 0) failed_lists |= kDetailInterfaces;
     if ((failed & kGroupFs)   != 0) failed_lists |= kDetailMounts;
     if ((failed & kGroupProc) != 0) failed_lists |= kDetailProcesses;
-    if ((failed & kGroupZfs)  != 0) failed_lists |= kDetailPools;
+    if ((failed & kGroupZfs)  != 0) failed_lists |= kDetailPools | kDetailDatasets;
     if ((failed & kGroupJails) != 0) failed_lists |= kDetailJails;
     const uint32_t read       = want & ~failed;
     const uint32_t read_lists = lists & ~failed_lists;
@@ -297,10 +317,13 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     // The first read of a cgroup, or of another one budyk moved to.
     if (ctx->cgroup.baseline != 0) have &= ~kGroupCgroup;
     // The first read of the ARC's counters, or after they started over.
-    if (ctx->zfs.baseline != 0) have &= ~kGroupZfs;
+    if (ctx->zfs->baseline != 0) have &= ~kGroupZfs;
     // The pools have no rate, but they are reached through the zfs group
-    // (zfs.pools): while it is a baseline, so is the list.
-    if ((have & kGroupZfs) == 0) have_lists &= ~kDetailPools;
+    // (zfs.pools): while it is a baseline, so is the list. The datasets'
+    // rates are the group's: their counters are kept whenever it is read,
+    // so their list is a baseline when the group is, not when the list
+    // was not read last time.
+    if ((have & kGroupZfs) == 0) have_lists &= ~(kDetailPools | kDetailDatasets);
     // The jails' first read, a baseline of their CPU times; the list goes
     // with the group, as the pools do.
     if (ctx->jails->baseline != 0) have &= ~kGroupJails;
@@ -321,6 +344,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((have_lists & kDetailProcesses)  == 0) d->nprocs  = 0;
     if ((have_lists & kDetailPools)      == 0) d->npools  = 0;
     if ((have_lists & kDetailJails)      == 0) d->njails  = 0;
+    if ((have_lists & kDetailDatasets)   == 0) d->ndatasets = 0;
     d->collected = have_lists;
     d->baseline  = read_lists & ~have_lists;
 }

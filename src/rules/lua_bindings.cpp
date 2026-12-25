@@ -495,6 +495,23 @@ void bind_pools(lua_State* L, int zfs_idx, const budyk_detail_c* d) {
     lua_pop(L, 2);
 }
 
+void bind_datasets(lua_State* L, int zfs_idx, const budyk_detail_c* d) {
+    push_collection(L, zfs_idx, "zfs.datasets", "datasets", has(d, budyk::kDetailDatasets));
+    const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
+    for (uint32_t i = 0; d != nullptr && i < d->ndatasets; ++i) {
+        const budyk_dataset_c& x = d->datasets[i];
+        lua_pushstring(L, x.name);
+        push_item(L, items, data, "zfs.datasets");
+        set_integer(L, "read_bytes_per_sec",  static_cast<lua_Integer>(x.read_bytes_per_sec));
+        set_integer(L, "write_bytes_per_sec", static_cast<lua_Integer>(x.write_bytes_per_sec));
+        set_number (L, "reads_per_sec",       x.reads_per_sec);
+        set_number (L, "writes_per_sec",      x.writes_per_sec);
+        lua_pop(L, 1);
+    }
+    drop_stale_items(L, items, data);
+    lua_pop(L, 2);
+}
+
 void bind_jails(lua_State* L, int jails_idx, const budyk_detail_c* d) {
     push_collection(L, jails_idx, "jails.list", "list", has(d, budyk::kDetailJails));
     const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
@@ -706,8 +723,14 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     set_number (L, "l2_misses_per_sec",  s.zfs.l2_misses_per_sec);
     set_integer(L, "pools",              static_cast<lua_Integer>(s.zfs.pools));
     set_integer(L, "pools_unhealthy",    static_cast<lua_Integer>(s.zfs.pools_unhealthy));
+    set_integer(L, "datasets",           static_cast<lua_Integer>(s.zfs.datasets));
+    set_integer(L, "read_bytes_per_sec", static_cast<lua_Integer>(s.zfs.read_bytes_per_sec));
+    set_integer(L, "write_bytes_per_sec", static_cast<lua_Integer>(s.zfs.write_bytes_per_sec));
+    set_number (L, "reads_per_sec",      s.zfs.reads_per_sec);
+    set_number (L, "writes_per_sec",     s.zfs.writes_per_sec);
     set_boolean(L, "present",            s.zfs.present);
     bind_pools(L, -1, d);
+    bind_datasets(L, -1, d);
     lua_pop(L, 1);
 
     // jails — FreeBSD's jails and what their processes use.

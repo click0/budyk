@@ -208,8 +208,8 @@ the chart lists the top processes at that time.
 .PP
 .B GET /metrics
 serves the newest readings in Prometheus's text format: every group's
-totals, and each core, disk, interface, filesystem, ZFS pool and jail
-as a labelled series.
+totals, and each core, disk, interface, filesystem, ZFS pool and
+dataset and jail as a labelled series.
 .B budyk_last_read_timestamp_seconds
 says when each group and list was last read. A scrape collects nothing
 and does not raise the level, so an idle budyk serves its L1 readings.

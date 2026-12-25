@@ -1759,6 +1759,56 @@ int main() {
         e.shutdown();
     }
 
+    // N+7c2. zfs.datasets: each dataset by name (blanks and all), its
+    //        rates; the totals in the group; a baseline of the list is
+    //        a quiet skip, the list not read one with its reason.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('busy', { cooldown = 0, action = 'log', when = function()\n"
+            "  local h = zfs.datasets['tank/home dir']\n"
+            "  return zfs.datasets == zfs.datasets and h ~= nil\n"
+            "     and h.write_bytes_per_sec == 1048576 and h.read_bytes_per_sec == 0\n"
+            "     and h.writes_per_sec == 8 and h.reads_per_sec == 0.5\n"
+            "     and zfs.datasets['tank/gone'] == nil and #zfs.datasets == 0\n"
+            "     and zfs.write_bytes_per_sec == 2097152 and zfs.writes_per_sec == 16\n"
+            "     and zfs.read_bytes_per_sec == 4096 and zfs.reads_per_sec == 1.5\n"
+            "end })\n"
+            "watch('count', { cooldown = 0, action = 'log', when = function()\n"
+            "  local n = 0\n"
+            "  for name, d in pairs(zfs.datasets) do n = n + 1 end\n"
+            "  return n == 2\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.zfs.present = true;
+        x.zfs.datasets = 2;
+        x.zfs.read_bytes_per_sec = 4096;
+        x.zfs.write_bytes_per_sec = 2097152;
+        x.zfs.reads_per_sec = 1.5;
+        x.zfs.writes_per_sec = 16.0;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailDatasets;
+        d->ndatasets = 2;
+        d->datasets[0] = budyk_dataset_c{};
+        std::snprintf(d->datasets[0].name, sizeof(d->datasets[0].name), "tank");
+        d->datasets[1] = budyk_dataset_c{};
+        std::snprintf(d->datasets[1].name, sizeof(d->datasets[1].name), "tank/home dir");
+        d->datasets[1].write_bytes_per_sec = 1048576;
+        d->datasets[1].writes_per_sec = 8.0;
+        d->datasets[1].reads_per_sec = 0.5;
+        assert(e.eval_tick(x, d.get()) == 2);
+        d->collected = 0;
+        d->baseline = kDetailDatasets;
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[0].last_skip.empty() && e.rules()[0].last_error.empty());   // passes quietly
+        d->baseline = 0;
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[1].last_skip.find("zfs.datasets is not collected at this level") !=
+               std::string::npos);
+        e.shutdown();
+    }
+
     // N+7d. jails: their count and what their processes use, each jail
     //       by name in jails.list (jid, hostname, path, vnet, processes,
     //       cpu_percent, rss_bytes) where the level lists them; a

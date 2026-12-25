@@ -51,6 +51,7 @@ constexpr Collection kCollections[] = {
     { "proc.top",       kDetailProcesses,  kGroupProc },
     { "zfs.pools",      kDetailPools,      kGroupZfs },
     { "jails.list",     kDetailJails,      kGroupJails },
+    { "zfs.datasets",   kDetailDatasets,   kGroupZfs },
 };
 
 } // namespace

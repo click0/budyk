@@ -44,9 +44,9 @@ void DetailAggregator::reset() {
     first_ts_ = last_ts_ = 0;
     proc_ticks_ = 0;
     cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear(); pools_.clear();
-    jails_.clear();
+    jails_.clear(); datasets_.clear();
     core_at_.clear(); disk_at_.clear(); iface_at_.clear(); mount_at_.clear(); proc_at_.clear();
-    pool_at_.clear(); jail_at_.clear();
+    pool_at_.clear(); jail_at_.clear(); dataset_at_.clear();
 }
 
 void DetailAggregator::add(const DetailTick& t) {
@@ -158,6 +158,20 @@ void DetailAggregator::add(const DetailTick& t) {
         a.procs_max = std::max(a.procs_max, j.processes);
         ++a.n;
     }
+    for (const auto& x : t.datasets) {
+        auto it = dataset_at_.find(x.name);
+        if (it == dataset_at_.end()) {
+            it = dataset_at_.emplace(x.name, datasets_.size()).first;
+            datasets_.emplace_back();
+        }
+        DatasetAcc& a = datasets_[it->second];
+        a.last = x;
+        const double v[4] = {static_cast<double>(x.read_bytes_per_sec),
+                             static_cast<double>(x.write_bytes_per_sec),
+                             x.reads_per_sec, x.writes_per_sec};
+        for (int k = 0; k < 4; ++k) a.sum[k] += v[k];
+        ++a.n;
+    }
 }
 
 bool DetailAggregator::fold(DetailTick* out) {
@@ -215,6 +229,19 @@ bool DetailAggregator::fold(DetailTick* out) {
     }
     std::sort(out->jails.begin(), out->jails.end(),
               [](const budyk_jail_c& x, const budyk_jail_c& y) { return x.jid < y.jid; });
+    for (const auto& a : datasets_) {
+        budyk_dataset_c x = a.last;
+        const double n = a.n;
+        x.read_bytes_per_sec  = whole(a.sum[0] / n);
+        x.write_bytes_per_sec = whole(a.sum[1] / n);
+        x.reads_per_sec  = a.sum[2] / n;
+        x.writes_per_sec = a.sum[3] / n;
+        out->datasets.push_back(x);
+    }
+    std::sort(out->datasets.begin(), out->datasets.end(),
+              [](const budyk_dataset_c& x, const budyk_dataset_c& y) {
+                  return std::strcmp(x.name, y.name) < 0;
+              });
 
     // The top by the window's mean CPU and by RSS, as the live list.
     std::vector<budyk_process_c> all;

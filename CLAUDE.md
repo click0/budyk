@@ -82,18 +82,29 @@ the code still differ, the code wins and this file says how.
   them. `mem` and `cpu` stay the host's: the compose file runs budyk as
   the host's monitor (`pid: host`), where a limit on its own container
   is not the host's. FreeBSD has none (present = false).
-  The `zfs` group is the ARC, the L2ARC and the pools' health
-  (`src/collector/zfs_common.c`, `linux/zfs.c`, `freebsd/zfs.c`): Linux
-  reads `/proc/spl/kstat/zfs` (arcstats; a pool is a directory with a
-  `state`), FreeBSD `kstat.zfs.misc.arcstats.*` and each pool's
+  The `zfs` group is the ARC, the L2ARC, the pools' health and the
+  datasets' I/O (`src/collector/zfs_common.c`, `linux/zfs.c`,
+  `freebsd/zfs.c`): Linux reads `/proc/spl/kstat/zfs` (arcstats; a pool
+  is a directory with a `state`, its datasets' objset kstats beside it),
+  FreeBSD `kstat.zfs.misc.arcstats.*`, each pool's
   `kstat.zfs.<pool>.misc.state`, a raw kstat hidden from `sysctl -a`
   (CTLFLAG_SKIP) and found by walking the OIDs with
-  `CTL_SYSCTL_NEXTNOSKIP`; the kernel writes each dot of a node's name
-  as `%25` (`sysctl_escape_name()`), turned back into the pool's name
+  `CTL_SYSCTL_NEXTNOSKIP`, and its `dataset.objset-0x<id>` nodes; the
+  kernel writes each dot of a node's name as `%25`
+  (`sysctl_escape_name()`), turned back into the pool's name
   (`budyk_zfs_sysctl_unescape()`). No ZFS loaded is present = false; the
   ARC's first read and a read after its counters went back (the
   module loaded anew) are a baseline, and the `zfs.pools` list (each
-  pool and its state, by name) goes with its group.
+  pool and its state, by name) goes with its group. A dataset with an
+  objset kstat (mounted, a volume, a mounted snapshot) has its logical
+  I/O there (`budyk_zfs_objset_line()`: `dataset_name`, a string, may
+  have blanks): its rates are the change since the last read of its key
+  (the pool's name and the objset's number, `budyk_zfs_dataset_key()`;
+  the previous counters double-buffered in the zfs context, on the
+  heap), the totals what each moved, so a dataset new or mounted anew
+  (its counters back at 0) moves nothing; the counters are kept
+  whenever the group is read, so the `zfs.datasets` list (by name) is a
+  baseline only when the group is.
   The `jails` group is FreeBSD's jails and what their processes use
   (`src/collector/jails_common.c`, `freebsd/jails.c`; Linux:
   present = false): `jail_get(2)` walked by `lastjid` (a dying jail left
@@ -429,7 +440,9 @@ tests/smoke/cgroup.sh build/src/budyk    # root or sudo: budyk in a cgroup of 25
                                          # kill; FreeBSD: present false
 tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two files
                                          # named budyk.t<pid> against zpool(8), DEGRADED
-                                         # with a file offline, a rule's alert, exported
+                                         # with a file offline, a rule's alert, exported;
+                                         # a dataset's 32 MiB written and read against
+                                         # its objset kstat, a rule's alert, its history
 tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one VNET)
                                          # against jls(8) and ps(1), a busy loop's CPU,
                                          # a rule's alert, the history; Linux: present false
@@ -585,9 +598,9 @@ The gates a local build does not show:
    folded); `write_idx` is advanced only after the `pwrite`. A codec
    version only appends fields; a ring of smaller (older) records is
    converted on start (`convert_ring()`, tests/smoke/upgrade.sh against
-   v0.6.4, v0.7.0, v0.8.12, v0.8.17 and v0.8.18, and against the build
-   itself: rings of the same record format are used as they are; codec
-   v12, 734-byte records, since the jails group). On start
+   v0.6.4, v0.7.0, v0.8.12, v0.8.17, v0.8.18 and v0.8.20, and against the
+   build itself: rings of the same record format are used as they are;
+   codec v13, 774-byte records, since the datasets' I/O). On start
    `TierManager::init()` also counts in a record that reached its slot but
    not the index (`count_unindexed()`), so a daemon crash loses no stored
    record (`tests/smoke/crash.sh`, `fsck.sh`). `budyk serve` holds an

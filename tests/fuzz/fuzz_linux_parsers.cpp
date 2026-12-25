@@ -2,9 +2,10 @@
 // The Linux collectors' parsers on anything the kernel (or a container's
 // /proc) could hand them. The first byte picks one; the rest is its
 // input: a /proc/<pid>/stat line, a mountinfo field, a cgroup file, a
-// ZFS arcstats line or pool state, or a whole /proc file (stat, meminfo,
-// diskstats, net/dev, net/snmp, ZFS's arcstats and a pool's state) the
-// collector then reads twice from a fixture tree, for its rates.
+// ZFS arcstats or objset kstat line or pool state, or a whole /proc file
+// (stat, meminfo, diskstats, net/dev, net/snmp, ZFS's arcstats, a pool's
+// state and a dataset's objset kstat) the collector then reads twice
+// from a fixture tree, for its rates.
 
 #include "core/sample_c.h"
 #include "tmpdir.h"
@@ -90,34 +91,51 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             break;
         }
         case 9: {
-            // Each line as one of arcstats', and the whole as a state.
+            // Each line as one of arcstats' and of an objset kstat's, and
+            // the whole as a state.
             budyk_arcstats_c a;
             std::memset(&a, 0, sizeof(a));
+            budyk_objset_c o;
+            std::memset(&o, 0, sizeof(o));
             size_t at = 0;
             while (at <= text.size()) {
                 size_t nl = text.find('\n', at);
                 if (nl == std::string::npos) nl = text.size();
-                (void)budyk_zfs_arcstats_line(text.substr(at, nl - at).c_str(), &a);
+                const std::string line = text.substr(at, nl - at);
+                (void)budyk_zfs_arcstats_line(line.c_str(), &a);
+                if (budyk_zfs_objset_line(line.c_str(), &o) == 1 && (o.found & BUDYK_OBJSET_NAME) != 0) {
+                    assert(std::memchr(o.name, '\0', sizeof(o.name)) != nullptr && o.name[0] != '\0');
+                }
                 at = nl + 1;
             }
+            uint64_t id = 0;
+            (void)budyk_zfs_objset_id(text.c_str(), &id);
             char state[16];
             budyk_zfs_pool_state(text.c_str(), state);
             assert(std::memchr(state, '\0', sizeof(state)) != nullptr && state[0] != '\0');
             break;
         }
         case 10: {
-            // The input as arcstats and as pool p's state, read twice.
+            // The input as arcstats, as pool p's state and as its
+            // dataset's objset kstat, read twice.
             put("spl/kstat/zfs/arcstats", data, size);
             put("spl/kstat/zfs/p/state", data, size);
-            budyk_zfs_ctx_c zc;
-            std::memset(&zc, 0, sizeof(zc));
+            put("spl/kstat/zfs/p/objset-0x36", data, size);
+            static std::unique_ptr<budyk_zfs_ctx_c> zc(new budyk_zfs_ctx_c());
+            std::memset(zc.get(), 0, sizeof(*zc));
             std::memset(d.get(), 0, sizeof(*d));
             for (uint64_t t = 1; t <= 2; ++t) {
                 s.timestamp_nanos = t * 1000000000ULL;
-                if (budyk_collect_zfs_linux(&zc, &s, d.get()) == 0 && s.zfs.present) {
+                if (budyk_collect_zfs_linux(zc.get(), &s, d.get()) == 0 && s.zfs.present) {
                     assert(s.zfs.arc_hit_percent >= 0.0 && s.zfs.arc_hit_percent <= 100.0);
                     assert(s.zfs.pools == 1 && d->npools == 1);
                     assert(s.zfs.pools_unhealthy <= s.zfs.pools);
+                    assert(s.zfs.datasets <= 1 && d->ndatasets <= s.zfs.datasets);
+                    if (d->ndatasets == 1) {
+                        assert(std::memchr(d->datasets[0].name, '\0', 256) != nullptr);
+                        assert(d->datasets[0].reads_per_sec >= 0.0);
+                        assert(d->datasets[0].writes_per_sec >= 0.0);
+                    }
                 }
             }
             break;

@@ -3,7 +3,7 @@
 /// @file
 /// Expose a Sample to Lua as global tables (cpu, mem, swap, load, disk,
 /// net, proc, entropy, self_, thermal, tcp, udp, icmp, fs, clock, cgroup,
-/// zfs) plus uptime_seconds.
+/// zfs, jails) plus uptime_seconds.
 ///
 /// Each global is a read-only proxy over a data table: assigning a field
 /// raises "cpu.total_percent is read-only", pairs() iterates the real
@@ -14,8 +14,8 @@
 ///
 /// With `d`, the per-entity detail goes in as read-only collections inside
 /// the groups: cpu.cores and proc.top (arrays), disk.devices,
-/// net.interfaces, fs.mounts and zfs.pools (keyed by name / mount
-/// point), those in d->collected. Item
+/// net.interfaces, fs.mounts, zfs.pools, zfs.datasets and jails.list
+/// (keyed by name / mount point), those in d->collected. Item
 /// tables are reused while the item is there and dropped when it goes.
 ///
 /// A group the sample lacks (s.groups) and a list `d` lacks (or every list,

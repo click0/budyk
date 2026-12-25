@@ -885,7 +885,9 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                            fs_used, bar(fs_used, barw).c_str(), fs_count);
             if (has(14, "Uptime", "uptime"))
                 ::mvprintw(14, 0, "Uptime %s", fmt_uptime(uptime).c_str());
-            // ZFS, where it is loaded: the ARC and the pools' health.
+            // ZFS, where it is loaded: the ARC and the pools' health, and
+            // below it what the datasets were asked to read and write.
+            int row = 16;
             if (tui_detail::sample_has_group(b, "zfs") &&
                 sample_number(b, "zfs", "present") != 0.0) {
                 const double unhealthy = sample_number(b, "zfs", "pools_unhealthy");
@@ -895,9 +897,15 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                            sample_number(b, "zfs", "arc_hit_percent"),
                            sample_number(b, "zfs", "pools"));
                 if (unhealthy > 0.0) ::printw(", %.0f not ONLINE", unhealthy);
+                const double datasets = sample_number(b, "zfs", "datasets");
+                if (datasets > 0.0) {
+                    const auto rd = as_count<uint64_t>(sample_number(b, "zfs", "read_bytes_per_sec"));
+                    const auto wr = as_count<uint64_t>(sample_number(b, "zfs", "write_bytes_per_sec"));
+                    ::mvprintw(row++, 0, "       %.0f datasets   read %s/s   write %s/s", datasets,
+                               fmt_bytes(rd).c_str(), fmt_bytes(wr).c_str());
+                }
             }
             // FreeBSD's jails, where there are any: what their processes use.
-            int row = 16;
             if (tui_detail::sample_has_group(b, "jails") &&
                 sample_number(b, "jails", "present") != 0.0 &&
                 sample_number(b, "jails", "count") > 0.0) {

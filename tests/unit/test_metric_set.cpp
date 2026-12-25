@@ -43,6 +43,8 @@ int main() {
         assert(same(parse({"disk"}), MetricSet{kGroupsMinimal | kGroupDisk, 0}));
         assert(same(parse({"disk", "tcp", "self"}),
                     MetricSet{kGroupsMinimal | kGroupDisk | kGroupTcp | kGroupSelf, 0}));
+        assert(same(parse({"zfs.datasets"}),
+                    MetricSet{kGroupsMinimal | kGroupZfs, kDetailDatasets}));
         assert(same(parse({"net.interfaces"}),
                     MetricSet{kGroupsMinimal | kGroupNet, kDetailInterfaces}));
         assert(same(parse({"cpu.cores", "disk.devices", "fs.mounts"}),
@@ -100,7 +102,8 @@ int main() {
         assert(std::string(metric_detail_name(kDetailProcesses)) == "proc.top");
         assert(std::string(metric_detail_name(kDetailPools)) == "zfs.pools");
         assert(std::string(metric_detail_name(kDetailJails)) == "jails.list");
-        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 7) == nullptr);
+        assert(std::string(metric_detail_name(kDetailDatasets)) == "zfs.datasets");
+        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 8) == nullptr);
         for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) {
             assert(metric_group_bit(metric_group_name(bit)) == bit);
         }

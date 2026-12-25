@@ -500,6 +500,21 @@ jobs:
           tar xzf "$RUNNER_TEMP/old0818.tar.gz" -C "$RUNNER_TEMP"
           tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.8.18-linux-amd64/budyk" 18791
 
+      # And the v0.8.20 release's (734-byte records, codec v12, the last
+      # before the datasets' I/O).
+      - name: Rings of v0.8.20 converted on start
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/old0820.tar.gz" \
+            https://github.com/click0/budyk/releases/download/v0.8.20/budyk-0.8.20-linux-amd64.tar.gz
+          echo "314c999541198dd6fe8d5526ea6211cf59b643df80e47d0d7d7523a9ff5fcb22  $RUNNER_TEMP/old0820.tar.gz" \
+            | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/old0820.tar.gz" -C "$RUNNER_TEMP"
+          tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.8.20-linux-amd64/budyk" 18793
+
       # And rings of this build's own record format (the release before
       # this one, when the codec did not change): used as they are, not
       # converted.

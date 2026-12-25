@@ -218,13 +218,13 @@ std::string cookie_attrs(const HttpRequest& req) {
 }
 
 // GET /api/detail: the per-entity history (DetailStore).
-//   kind   cores, disks, interfaces, filesystems, processes, pools, jails (or
-//          the rules' names: cpu.cores, disk.devices, net.interfaces,
-//          fs.mounts, proc.top, zfs.pools, jails.list), comma-separated;
-//          all when absent
+//   kind   cores, disks, interfaces, filesystems, processes, pools, jails,
+//          datasets (or the rules' names: cpu.cores, disk.devices,
+//          net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list,
+//          zfs.datasets), comma-separated; all when absent
 //   name   one entity: a core's number, a disk's or interface's name, a
-//          mount point, a process's, a pool's or a jail's name
-//          (percent-encoded)
+//          mount point, a process's, a pool's, a jail's or a dataset's
+//          name (percent-encoded)
 //   since, until  ns, as /api/range (until 0: now)
 //   level  all (default: both rings, as /api/range?level=all), L2, L1
 //   limit  ticks, spread over the window, the newest in (default 300,
@@ -247,7 +247,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
     static const struct { const char* key; uint32_t bit; } kKinds[] = {
         {"cores", kDetailCores}, {"disks", kDetailDisks}, {"interfaces", kDetailInterfaces},
         {"filesystems", kDetailMounts}, {"processes", kDetailProcesses}, {"pools", kDetailPools},
-        {"jails", kDetailJails},
+        {"jails", kDetailJails}, {"datasets", kDetailDatasets},
     };
     size_t p = 0;
     while (p < kind.size()) {
@@ -261,8 +261,8 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
             if (k == e.key || k == metric_detail_name(e.bit)) bit = e.bit;
         }
         if (bit == 0) {
-            return bad(400, "unknown kind '" + k +
-                            "' (cores, disks, interfaces, filesystems, processes, pools, jails)");
+            return bad(400, "unknown kind '" + k + "' (cores, disks, interfaces, filesystems, "
+                            "processes, pools, jails, datasets)");
         }
         kinds |= bit;
     }
@@ -334,6 +334,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         l.procs  = t.procs.data();  l.nprocs  = t.procs.size();
         l.pools  = t.pools.data();  l.npools  = t.pools.size();
         l.jails  = t.jails.data();  l.njails  = t.jails.size();
+        l.datasets = t.datasets.data(); l.ndatasets = t.datasets.size();
         append_detail_lists(&body, l);
         body.push_back('}');
     }

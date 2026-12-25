@@ -11,7 +11,13 @@
 #     pool's history (/api/detail, the L3 ticks folded per L2 interval)
 #     has it DEGRADED;
 #   - online again, it is ONLINE again, in its history too; exported, it
-#     is gone.
+#     is gone;
+#   - a dataset of it, mounted, written 32 MiB and read back: the zfs
+#     group's I/O totals, summed over the samples, are what the kernel's
+#     objset kstats counted (the dataset's at least, every dataset's at
+#     most), zfs.datasets has it among zfs list's, its count is the
+#     kernel's, a rule on zfs.datasets["budyk.t<pid>/fs"] raises its
+#     alert, and the dataset's L2 history has the write.
 # Needs root or sudo without a password, and ZFS: Linux's zfsutils-linux
 # and zfs module, FreeBSD's zfs.ko (loaded if it is not); anywhere else
 # it says so and passes.
@@ -65,6 +71,10 @@ cat > "$DIR/rules.lua" <<EOF
 watch('pool_degraded', { cooldown = 1000, action = alert, when = function()
   local p = zfs.pools['$POOL']
   return p ~= nil and p.state == 'DEGRADED' and not p.online and zfs.pools_unhealthy > 0
+end })
+watch('dataset_busy', { cooldown = 1000, action = alert, when = function()
+  local d = zfs.datasets['$POOL/fs']
+  return d ~= nil and d.write_bytes_per_sec > 1048576
 end })
 EOF
 cat > "$DIR/config.yaml" <<EOF
@@ -152,6 +162,134 @@ EOF
 
 echo "== $POOL created"
 check ONLINE
+
+# The datasets' I/O: a file system of the pool mounted under $DIR, 32 MiB
+# written and read back (from the ARC: a logical read is what the kstat
+# counts), against the kernel's counters before and after.
+echo "== $POOL/fs written and read"
+$SUDO zfs create -o mountpoint="$DIR/mnt" "$POOL/fs"
+$SUDO zfs list -H -o name -t all > "$DIR/zfs_list"
+python3 - "$PORT" "$POOL" "$DIR" "$OS" "$SUDO" <<'EOF'
+import json, re, subprocess, sys, time, urllib.parse, urllib.request
+
+port, pool, top, system, sudo = sys.argv[1:6]
+mine = pool + "/fs"
+names = set(open(top + "/zfs_list").read().split("\n")) - {""}
+
+def kernel():
+    # Each dataset's counters: {name: {field: value}}, from the objset
+    # kstats (Linux: a file each; FreeBSD: sysctl nodes, the pool's dots
+    # written %25).
+    out = {}
+    if system == "Linux":
+        import glob
+        for path in glob.glob("/proc/spl/kstat/zfs/*/objset-0x*"):
+            f = {}
+            for line in open(path):
+                parts = line.rstrip("\n").split(None, 2)
+                if len(parts) == 3 and parts[0] in ("dataset_name", "reads", "nread", "writes", "nwritten"):
+                    f[parts[0]] = parts[2] if parts[0] == "dataset_name" else int(parts[2])
+            if "dataset_name" in f:
+                out[f.pop("dataset_name")] = f
+        return out
+    text = subprocess.run(["sysctl", "kstat.zfs"], capture_output=True, text=True).stdout
+    nodes = {}
+    for line in text.splitlines():
+        m = re.match(r"(kstat\.zfs\..*\.dataset\.objset-0x[0-9a-fA-F]+)\.(\w+): (.*)$", line)
+        if m:
+            nodes.setdefault(m.group(1), {})[m.group(2)] = m.group(3)
+    for f in nodes.values():
+        if "dataset_name" in f:
+            out[f["dataset_name"]] = {k: int(f[k]) for k in ("reads", "nread", "writes", "nwritten") if k in f}
+    return out
+
+def samples():
+    return json.loads(urllib.request.urlopen("http://127.0.0.1:%s/api/samples" % port, timeout=5).read())
+
+def run(cmd):
+    subprocess.run(([sudo] if sudo else []) + cmd, check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+
+fail = False
+def ok(cond, what):
+    global fail
+    print(("ok   " if cond else "FAIL: ") + what)
+    fail = fail or not cond
+
+def window(t0, t1, field):
+    # The rate integrated over the samples read in (t0, t1 + 1.5 s]: each
+    # is a rate since the zfs group's read before it, so rate times the
+    # interval is what moved in it.
+    got, moved, prev = samples()["samples"], 0.0, None
+    for s in got:
+        if "zfs" not in s["groups"]:
+            continue
+        ts = s["ts"] / 1e9
+        if prev is not None and ts > t0 and ts <= t1 + 1.5:
+            moved += s["zfs"][field] * (ts - prev)
+        prev = ts
+    return moved
+
+# The collector has the new dataset's counters (its first read moves
+# nothing) before the I/O starts.
+start = time.time()
+while mine not in [x["name"] for x in samples().get("detail", {}).get("datasets", [])]:
+    if time.time() - start > 15:
+        print("FAIL: %s not in zfs.datasets in 15 s" % mine)
+        sys.exit(1)
+    time.sleep(0.3)
+
+MiB = 1 << 20
+for what, field, cmd, count in (
+        ("written", "write_bytes_per_sec",
+         ["dd", "if=/dev/zero", "of=%s/mnt/f" % top, "bs=1048576", "count=32"], "nwritten"),
+        ("read", "read_bytes_per_sec",
+         ["dd", "if=%s/mnt/f" % top, "of=/dev/null", "bs=1048576"], "nread")):
+    k0, t0 = kernel(), time.time()
+    time.sleep(1.5)                       # a sample after t0 before the I/O
+    run(cmd)
+    time.sleep(3)                         # and two after it
+    k1, t1 = kernel(), time.time()
+    time.sleep(2)                         # the sample that covers t1
+    ok(mine in k0 and mine in k1, "%s has an objset kstat" % mine)
+    if fail:
+        break
+    own = k1[mine][count] - k0[mine][count]
+    every = sum(v.get(count, 0) - k0.get(n, {}).get(count, 0) for n, v in k1.items())
+    moved = window(t0, t1, field)
+    ok(own >= 32 * MiB if what == "written" else own > 0,
+       "the kernel counted %d bytes %s of %s" % (own, what, mine))
+    ok(0.95 * own <= moved <= 1.05 * every + 4 * MiB,
+       "zfs.%s summed over the samples: %d bytes, between %s's %d and every dataset's %d"
+       % (field, moved, mine, own, every))
+
+d = samples()
+det, z = d.get("detail", {}), d["samples"][-1]["zfs"]
+listed = [x["name"] for x in det.get("datasets", [])]
+k = kernel()
+ok("zfs.datasets" in det.get("collected", []), "zfs.datasets collected")
+ok(mine in listed, "%s in zfs.datasets %s" % (mine, listed))
+ok(set(listed) <= names, "zfs.datasets' names are zfs list's")
+ok(z["datasets"] == len(k), "zfs.datasets %d = the kernel's objset kstats %d" % (z["datasets"], len(k)))
+ok(listed == sorted(listed), "zfs.datasets by name")
+
+# The history: a folded L2 tick of the dataset with the write in it.
+url = "http://127.0.0.1:%s/api/detail?level=L2&kind=datasets&name=%s" % (
+    port, urllib.parse.quote(mine, safe=""))
+h = json.loads(urllib.request.urlopen(url, timeout=5).read())
+seen = [x for t in h["ticks"] if t.get("folded") for x in t["datasets"]]
+ok(seen and all(x["name"] == mine for x in seen) and
+   max(x["write_bytes_per_sec"] for x in seen) > MiB,
+   "the dataset's L2 history has the write (%d folded ticks)" % len(seen))
+sys.exit(1 if fail else 0)
+EOF
+i=0
+until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"dataset_busy"'; do
+    i=$((i + 1))
+    [ "$i" -lt 30 ] || { echo "FAIL: no dataset_busy alert"; cat "$DIR/log"; exit 1; }
+    sleep 0.2
+done
+echo "ok   the rule on zfs.datasets['$POOL/fs'] raised its alert"
 
 # history STATE: a folded L2 tick of the pool's history from after now
 # has it in STATE, and only the pool asked for.

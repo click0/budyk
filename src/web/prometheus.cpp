@@ -119,6 +119,7 @@ void MetricsSnapshot::update(const Sample& s, const budyk_detail_c* d) {
     take(kDetailMounts,     mounts, d->mounts, d->nmounts);
     take(kDetailPools,      pools,  d->pools,  d->npools);
     take(kDetailJails,      jails,  d->jails,  d->njails);
+    take(kDetailDatasets,   datasets, d->datasets, d->ndatasets);
 }
 
 const char* prometheus_content_type() { return "text/plain; version=0.0.4; charset=utf-8"; }
@@ -471,6 +472,17 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
         o.gauge("budyk_zfs_pools", "Imported pools.", num(static_cast<uint64_t>(z.pools)));
         o.gauge("budyk_zfs_pools_unhealthy", "Pools whose state is not ONLINE.",
                 num(static_cast<uint64_t>(z.pools_unhealthy)));
+        o.gauge("budyk_zfs_datasets", "Datasets with I/O counters: mounted filesystems and volumes.",
+                num(static_cast<uint64_t>(z.datasets)));
+        o.gauge("budyk_zfs_read_bytes_per_second",
+                "Bytes the datasets were asked to read, all together (ARC hits included).",
+                num(z.read_bytes_per_sec));
+        o.gauge("budyk_zfs_write_bytes_per_second", "Bytes the datasets were asked to write, all together.",
+                num(z.write_bytes_per_sec));
+        o.gauge("budyk_zfs_reads_per_second", "Reads the datasets were asked for, all together.",
+                num(z.reads_per_sec));
+        o.gauge("budyk_zfs_writes_per_second", "Writes the datasets were asked for, all together.",
+                num(z.writes_per_sec));
     }
     if (list(kDetailPools)) {
         const auto rows = rows_of(m.pools, [](const budyk_pool_c& x) { return label("pool", x.name); });
@@ -483,6 +495,21 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
         per_row(o, "budyk_zfs_pool_online", "1 if the pool is ONLINE.", rows, [](const budyk_pool_c& x) {
             return std::string(std::strcmp(x.state, "ONLINE") == 0 ? "1" : "0");
         });
+    }
+
+    if (list(kDetailDatasets)) {
+        const auto rows = rows_of(m.datasets, [](const budyk_dataset_c& x) {
+            return label("dataset", x.name);
+        });
+        per_row(o, "budyk_zfs_dataset_read_bytes_per_second",
+                "Bytes the dataset was asked to read (ARC hits included).", rows,
+                [](const budyk_dataset_c& x) { return num(x.read_bytes_per_sec); });
+        per_row(o, "budyk_zfs_dataset_write_bytes_per_second", "Bytes the dataset was asked to write.", rows,
+                [](const budyk_dataset_c& x) { return num(x.write_bytes_per_sec); });
+        per_row(o, "budyk_zfs_dataset_reads_per_second", "Reads the dataset was asked for.", rows,
+                [](const budyk_dataset_c& x) { return num(x.reads_per_sec); });
+        per_row(o, "budyk_zfs_dataset_writes_per_second", "Writes the dataset was asked for.", rows,
+                [](const budyk_dataset_c& x) { return num(x.writes_per_sec); });
     }
 
     if (has(kGroupJails) && s.jails.present) {

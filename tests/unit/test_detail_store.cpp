@@ -148,6 +148,16 @@ budyk_jail_c jail(uint32_t jid, const char* name, uint32_t procs, double cpu, ui
     return j;
 }
 
+budyk_dataset_c dataset(const char* name, uint64_t rd, uint64_t wr, double rops, double wops) {
+    budyk_dataset_c x{};
+    std::snprintf(x.name, sizeof(x.name), "%s", name);
+    x.read_bytes_per_sec = rd;
+    x.write_bytes_per_sec = wr;
+    x.reads_per_sec = rops;
+    x.writes_per_sec = wops;
+    return x;
+}
+
 DetailTick full_tick(uint64_t ts, Level level, double cpu = 30) {
     DetailTick t;
     t.timestamp_nanos = ts;
@@ -683,6 +693,117 @@ void test_jails() {
     assert(out.jails[0].jid == 2 && out.jails[1].jid == 4);
 }
 
+void test_datasets() {
+    // The codec: each dataset's rates, by kind and by name (blanks and
+    // all); a reader of a format before them gets the rest.
+    DetailTick t = full_tick(8, Level::L2);
+    t.datasets = {dataset("tank", 1, 2, 0.5, 0.25), dataset("tank/home dir", 4096, 1u << 20, 1.5, 256)};
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(recs.data(), recs.size(), &d) == 0);
+    assert(d.rows() == 12 && d.datasets.size() == 2);
+    const budyk_dataset_c& h = d.datasets[1];
+    assert(std::strcmp(h.name, "tank/home dir") == 0 && h.read_bytes_per_sec == 4096);
+    assert(h.write_bytes_per_sec == (1u << 20) && h.reads_per_sec == 1.5 && h.writes_per_sec == 256);
+    assert(d.datasets[0].writes_per_sec == 0.25);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailDatasets) == 0);
+    assert(d.rows() == 2 && d.datasets.size() == 2);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll, "tank/home dir") == 0);
+    assert(d.rows() == 1 && d.datasets[0].read_bytes_per_sec == 4096);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll & ~kDetailDatasets) == 0);
+    assert(d.rows() == 10 && d.datasets.empty());
+
+    // The largest row (a name of 255, 283 bytes with its kind and
+    // length), three to a record; one that ends inside its fields is cut
+    // short.
+    budyk_dataset_c big = dataset("", UINT64_MAX, UINT64_MAX, 1e30, -1.0);
+    std::memset(big.name, 'n', sizeof(big.name) - 1);
+    DetailTick l;
+    l.timestamp_nanos = 1;
+    l.level = Level::L1;
+    l.datasets.assign(10, big);
+    recs.clear();
+    assert(detail_encode(l, &recs, &n) == 0 && n == 4);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d) == 0 && d.datasets.size() == 3);
+    assert(std::strlen(d.datasets[2].name) == 255 && d.datasets[2].write_bytes_per_sec == UINT64_MAX);
+    assert(d.datasets[2].writes_per_sec == -1.0);
+    d = DetailTick{};
+    for (size_t k = 0; k < n; ++k) {
+        assert(detail_decode(recs.data() + k * kDetailRecordSize, kDetailRecordSize, &d) == 0);
+    }
+    assert(d.datasets.size() == 10);
+    uint8_t* row = recs.data() + kRecordHeaderSize + 3;
+    const size_t body = (1 + 255) + 8 + 8 + 4 + 4;
+    assert(row[0] == static_cast<uint8_t>(DetailKind::Dataset) &&
+           static_cast<size_t>(row[1] | row[2] << 8) == body);
+    row[1] = static_cast<uint8_t>((body - 4) & 0xFF);   // the writes/s left out
+    row[2] = static_cast<uint8_t>((body - 4) >> 8);
+    recrc(recs.data(), kDetailRecordSize);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d) == -6 && d.datasets.empty());
+
+    // detail_tick_from(): the datasets when this tick read them.
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    std::memset(c.get(), 0, sizeof(*c));
+    c->ndatasets = 2;
+    c->datasets[0] = dataset("a", 1, 1, 1, 1);
+    c->datasets[1] = dataset("b", 2, 2, 2, 2);
+    c->collected = kDetailPools;
+    DetailTick f;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.datasets.empty());
+    c->collected = kDetailDatasets;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.datasets.size() == 2 && f.datasets[1].write_bytes_per_sec == 2);
+    detail_tick_from(*c, kDetailAll & ~kDetailDatasets, &f);
+    assert(f.datasets.empty());
+    c->ndatasets = 9999;
+    detail_tick_from(*c, kDetailDatasets, &f);
+    assert(f.datasets.size() == BUDYK_MAX_ENTITIES);
+
+    // The fold, by name: each rate a mean of the ticks the dataset is
+    // in, sorted by name.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    a.datasets = {dataset("tank/www", 1000, 0, 10, 0), dataset("tank/gone", 7, 7, 7, 7)};
+    b.datasets = {dataset("tank/www", 3000, 600, 30, 6), dataset("tank/new", 100, 0, 1, 0)};
+    e.datasets = {dataset("tank/www", 2000, 0, 20, 0), dataset("tank/new", 201, 0, 2, 0)};
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.folded && out.timestamp_nanos == 3);
+    assert(out.datasets.size() == 3);
+    assert(std::strcmp(out.datasets[0].name, "tank/gone") == 0 && out.datasets[0].reads_per_sec == 7.0);
+    assert(std::strcmp(out.datasets[1].name, "tank/new") == 0);
+    assert(out.datasets[1].read_bytes_per_sec == 151 && out.datasets[1].reads_per_sec == 1.5);
+    assert(std::strcmp(out.datasets[2].name, "tank/www") == 0);
+    assert(out.datasets[2].read_bytes_per_sec == 2000 && out.datasets[2].write_bytes_per_sec == 200);
+    assert(out.datasets[2].reads_per_sec == 20.0 && out.datasets[2].writes_per_sec == 2.0);
+    agg.add(b);                            // a new window: the last one's gone
+    assert(agg.fold(&out) && out.datasets.size() == 2 && out.datasets[1].write_bytes_per_sec == 600);
+
+    // The store: an L2 tick's datasets on disk and back, by name.
+    const std::string dir = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(dir.c_str(), 1, 1) == 0);
+    assert(ds.store(t) == 0);
+    std::vector<DetailTick> got;
+    assert(ds.query(Level::L2, 0, 0, 10, kDetailDatasets, "tank/home dir", &got) == 1);
+    assert(got.size() == 1 && got[0].datasets.size() == 1 && got[0].rows() == 1);
+    assert(got[0].datasets[0].write_bytes_per_sec == (1u << 20));
+    ds.close();
+    rmrf(dir);
+}
+
 void test_store_off_and_args() {
     assert(DetailStore::capacity_for_mb(0) == 0);
     assert(DetailStore::capacity_for_mb(-1) == 0);
@@ -1128,6 +1249,7 @@ int main() {
     test_aggregator();
     test_pools();
     test_jails();
+    test_datasets();
     test_store_off_and_args();
     test_store_and_query();
     test_store_multi_record_ticks();

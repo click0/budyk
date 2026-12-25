@@ -432,6 +432,10 @@ int main() {
             std::snprintf(jl.path, sizeof(jl.path), "/jails/one");
             jl.processes = ts == 1004 ? 9 : 3;
             t.jails.push_back(jl);
+            budyk_dataset_c dl{};
+            std::snprintf(dl.name, sizeof(dl.name), "tank/my fs@snap");
+            dl.write_bytes_per_sec = ts == 1005 ? 1048576 : 0;
+            t.datasets.push_back(dl);
             return t;
         };
         for (uint64_t ts = 1000; ts < 1010; ++ts) assert(w.ds.store(tick(ts, ts == 1009)) == 0);
@@ -458,6 +462,13 @@ int main() {
                            "\"path\":\"/jails/one\",\"vnet\":false,\"processes\":9,"));
         r = w.handler(get("/api/detail?kind=jails.list&name=other"));      // the rules' name
         assert(r.status == 200 && has(r.body, "{\"count\":0,\"ticks\":[]}"));
+        r = w.handler(get("/api/detail?kind=datasets&name=tank%2Fmy+fs%40snap&since=1005&until=1005"));
+        assert(r.status == 200 && has(r.body, "\"count\":1") && !has(r.body, "my jail") &&
+               has(r.body, "\"datasets\":[{\"name\":\"tank/my fs@snap\",\"read_bytes_per_sec\":0,"
+                           "\"write_bytes_per_sec\":1048576,"));
+        r = w.handler(get("/api/detail?kind=zfs.datasets&limit=1"));        // the rules' name
+        assert(r.status == 200 && has(r.body, "\"count\":1") && has(r.body, "\"jails\":[]") &&
+               has(r.body, "\"name\":\"tank/my fs@snap\""));
         r = w.handler(get("/api/detail?kind=processes&until=1004&limit=1"));
         assert(r.status == 200 && has(r.body, "\"count\":1,\"ticks\":[{\"ts\":1004,"));
         r = w.handler(get("/api/detail?name=nothing"));
@@ -465,7 +476,8 @@ int main() {
         r = w.handler(get("/api/detail?level=L1"));
         assert(r.status == 200 && has(r.body, "\"count\":0"));
         r = w.handler(get("/api/detail?kind=disks,bogus"));
-        assert(r.status == 400 && has(r.body, "unknown kind 'bogus'") && has(r.body, "processes, pools, jails)"));
+        assert(r.status == 400 && has(r.body, "unknown kind 'bogus'") &&
+               has(r.body, "processes, pools, jails, datasets)"));
         r = w.handler(get("/api/detail?kind=%22%3C"));                     // escaped in the reply
         assert(r.status == 400 && has(r.body, "unknown kind '\\\"<'"));
         r = w.handler(get("/api/detail?level=L3"));
@@ -752,7 +764,8 @@ int main() {
                            "\"builtin\":true,\"collects\":true,\"metrics\":[\"cpu\","));
         assert(has(r.body, "\"tcp\",\"udp\",\"fs\",\"clock\",\"icmp\",\"cgroup\",\"zfs\","
                            "\"jails\",\"cpu.cores\",\"disk.devices\",\"net.interfaces\","
-                           "\"fs.mounts\",\"proc.top\",\"zfs.pools\",\"jails.list\"]}"));
+                           "\"fs.mounts\",\"proc.top\",\"zfs.pools\",\"jails.list\","
+                           "\"zfs.datasets\"]}"));
         assert(has(r.body, "{\"id\":4,\"name\":\"burst\",\"interval_ms\":300,\"priority\":40,"
                            "\"builtin\":false,\"collects\":true,"
                            "\"metrics\":[\"cpu\",\"mem\",\"swap\",\"load\",\"disk\",\"uptime\","

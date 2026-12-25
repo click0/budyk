@@ -22,7 +22,8 @@ constexpr uint32_t kVersionV9    = 9;
 constexpr uint32_t kVersionV10   = 10;
 constexpr uint32_t kVersionV11   = 11;
 constexpr uint32_t kVersionV12   = 12;
-constexpr uint32_t kVersionWrite = kVersionV12;
+constexpr uint32_t kVersionV13   = 13;
+constexpr uint32_t kVersionWrite = kVersionV13;
 
 // v1 layout (unchanged — still decoded for records written before the bump).
 constexpr size_t kEncodedSizeV1 =
@@ -113,10 +114,18 @@ constexpr size_t kEncodedSizeV12 =
     + 1 + 3                     // present, pad
     + 8 + 8;                    // cpu %, rss bytes
 
+// v13 appends the ZFS datasets' I/O: how many, pad; bytes read and
+// written per second; reads and writes per second (40 bytes).
+constexpr size_t kEncodedSizeV13 =
+      kEncodedSizeV12
+    + 4 + 4                     // datasets, pad
+    + 8 + 8                     // read, write bytes per second
+    + 8 + 8;                    // reads, writes per second
+
 constexpr size_t kMinSize[] = {
     0, kEncodedSizeV1, kEncodedSizeV2, kEncodedSizeV3, kEncodedSizeV4,
     kEncodedSizeV5, kEncodedSizeV6, kEncodedSizeV7, kEncodedSizeV8, kEncodedSizeV9,
-    kEncodedSizeV10, kEncodedSizeV11, kEncodedSizeV12,
+    kEncodedSizeV10, kEncodedSizeV11, kEncodedSizeV12, kEncodedSizeV13,
 };
 
 inline void put_u8 (uint8_t*& p, uint8_t  v)         { *p++ = v; }
@@ -133,11 +142,11 @@ inline void     skip   (const uint8_t*& p, size_t n) { p += n; }
 
 } // namespace
 
-size_t sample_max_encoded_size() { return kEncodedSizeV12; }
+size_t sample_max_encoded_size() { return kEncodedSizeV13; }
 
 int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     if (s == nullptr || buf == nullptr || out_len == nullptr) return -1;
-    if (cap < kEncodedSizeV12) return -2;
+    if (cap < kEncodedSizeV13) return -2;
 
     auto* p = static_cast<uint8_t*>(buf);
     std::memcpy(p, kMagic, 8); p += 8;
@@ -295,7 +304,14 @@ int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     put_f64(p, s->jails.cpu_percent);
     put_u64(p, s->jails.rss_bytes);
 
-    *out_len = kEncodedSizeV12;
+    put_u32(p, s->zfs.datasets);
+    put_pad(p, 4);
+    put_u64(p, s->zfs.read_bytes_per_sec);
+    put_u64(p, s->zfs.write_bytes_per_sec);
+    put_f64(p, s->zfs.reads_per_sec);
+    put_f64(p, s->zfs.writes_per_sec);
+
+    *out_len = kEncodedSizeV13;
     return 0;
 }
 
@@ -308,7 +324,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     p += 8;
 
     uint32_t version = get_u32(p);
-    if (version < kVersionV1 || version > kVersionV12) return -4;
+    if (version < kVersionV1 || version > kVersionV13) return -4;
     if (len < kMinSize[version])                       return -2;
     (void)get_u32(p);
 
@@ -521,6 +537,14 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     skip(p, 3);
     out->jails.cpu_percent = get_f64(p);
     out->jails.rss_bytes   = get_u64(p);
+
+    if (version < kVersionV13) return 0;   // no datasets' I/O before v13: 0
+    out->zfs.datasets            = get_u32(p);
+    skip(p, 4);
+    out->zfs.read_bytes_per_sec  = get_u64(p);
+    out->zfs.write_bytes_per_sec = get_u64(p);
+    out->zfs.reads_per_sec       = get_f64(p);
+    out->zfs.writes_per_sec      = get_f64(p);
     return 0;
 }
 

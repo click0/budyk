@@ -140,7 +140,8 @@ typedef struct {
     uint8_t  present;                   /**< 0 = no cgroup to read */
 } budyk_cgroup_c;
 
-/** ZFS: the ARC, the L2ARC and the pools' health (budyk::ZfsStats). */
+/** ZFS: the ARC, the L2ARC, the pools' health and the datasets' I/O
+ * (budyk::ZfsStats). */
 typedef struct {
     uint64_t arc_size;
     uint64_t arc_target;                /**< arcstats' c */
@@ -154,6 +155,11 @@ typedef struct {
     double   l2_misses_per_sec;
     uint32_t pools;
     uint32_t pools_unhealthy;           /**< state not ONLINE */
+    uint32_t datasets;                  /**< those with I/O counters: mounted filesystems, volumes */
+    uint64_t read_bytes_per_sec;        /**< the datasets' reads and writes, summed */
+    uint64_t write_bytes_per_sec;
+    double   reads_per_sec;
+    double   writes_per_sec;
     uint8_t  present;                   /**< 0 = ZFS not loaded */
 } budyk_zfs_c;
 
@@ -328,6 +334,18 @@ typedef struct {
     char     state[16];
 } budyk_pool_c;
 
+/** A ZFS dataset's I/O: what its filesystem or volume was asked to read
+ * and write (an ARC hit is a read, a write is counted before it reaches
+ * a disk). The module keeps the counters of a mounted filesystem, a
+ * volume and a mounted snapshot only. */
+typedef struct {
+    char     name[256];                 /**< `pool/fs`, `pool/vol`, `pool/fs@snap` */
+    uint64_t read_bytes_per_sec;
+    uint64_t write_bytes_per_sec;
+    double   reads_per_sec;
+    double   writes_per_sec;
+} budyk_dataset_c;
+
 /** A jail and what its processes use. */
 typedef struct {
     char     name[256];
@@ -364,7 +382,7 @@ typedef struct {
     uint32_t         baseline;
     /** How many of each list this tick has; the 32-bit fields go
      * together, so the struct is not padded between them. */
-    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools, njails;
+    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools, njails, ndatasets;
     /** For the rates: entries in disk_prev / iface_prev, in each
      * proc_track, and in the candidates. */
     uint32_t         ndisk_prev, niface_prev;
@@ -382,6 +400,8 @@ typedef struct {
     budyk_pool_c     pools[BUDYK_MAX_ENTITIES];
     /** The jails, by jid. */
     budyk_jail_c     jails[BUDYK_MAX_ENTITIES];
+    /** The ZFS datasets with I/O counters, by name. */
+    budyk_dataset_c  datasets[BUDYK_MAX_ENTITIES];
 
     /** Across ticks, for the rates. */
     uint64_t            core_prev[BUDYK_MAX_CORES][7];   /**< 6 parts, total */
@@ -584,7 +604,14 @@ uint32_t budyk_cgroup_cpuset_count(const char* list);
 int      budyk_cgroup_parse_limit(const char* text, uint64_t* out);
 double   budyk_cgroup_parse_cpu_max(const char* text);
 
-/** The ZFS collector's previous ARC counters, for the rates. Zero it once
+/** A dataset's I/O counters at a read, by key (budyk_zfs_dataset_key():
+ * its pool and its objset's number). */
+typedef struct {
+    uint64_t key;
+    uint64_t reads, nread, writes, nwritten;   /**< operations and bytes */
+} budyk_dataset_prev_c;
+
+/** The ZFS collector's previous counters, for the rates. Zero it once
  * and pass the same one every time. */
 typedef struct {
     uint64_t hits, misses, l2_hits, l2_misses;   /**< at the previous read */
@@ -593,6 +620,15 @@ typedef struct {
     /** This read is a baseline, not a reading: the first with ZFS
      * loaded, or a counter went back (the module was loaded anew). */
     int      baseline;
+    /** The datasets' counters: the previous read's (ds[ds_cur], by key)
+     * and the one being made, BUDYK_MAX_COUNTED at most; the sums of what
+     * they moved since it, and the interval (0: no rates this read). */
+    budyk_dataset_prev_c ds[2][BUDYK_MAX_COUNTED];
+    uint32_t nds[2];
+    uint32_t ds_cur;
+    int      ds_has_prev;
+    uint64_t ds_prev_ns, ds_now_ns;
+    uint64_t moved_reads, moved_nread, moved_writes, moved_nwritten;
 } budyk_zfs_ctx_c;
 
 /** The arcstats fields the zfs group reads, and which of them were. */
@@ -612,11 +648,29 @@ typedef struct {
 /** The fields without which there is no reading. */
 #define BUDYK_ARC_NEEDED    (BUDYK_ARC_SIZE | BUDYK_ARC_HITS | BUDYK_ARC_MISSES)
 
-/** The ARC, the L2ARC and the pools into s->zfs, and each pool into d
- * when d is not NULL (by name, at most BUDYK_MAX_ENTITIES; s->zfs.pools
- * counts them all). Reads s->timestamp_nanos for the rates. ZFS not
- * loaded is present = 0 and 0, not an error.
- * src/collector/linux/zfs.c, src/collector/freebsd/zfs.c. */
+/** One dataset's counters as a collector read them, from its objset
+ * kstat (Linux: `/proc/spl/kstat/zfs/<pool>/objset-0x<id>`, FreeBSD:
+ * `kstat.zfs.<pool>.dataset.objset-0x<id>.*`), and which of them were. */
+typedef struct {
+    char     name[256];                 /**< dataset_name */
+    uint64_t reads, nread, writes, nwritten;
+    uint32_t found;                     /**< BUDYK_OBJSET_* bits */
+} budyk_objset_c;
+#define BUDYK_OBJSET_NAME     (1u << 0)
+#define BUDYK_OBJSET_READS    (1u << 1)
+#define BUDYK_OBJSET_NREAD    (1u << 2)
+#define BUDYK_OBJSET_WRITES   (1u << 3)
+#define BUDYK_OBJSET_NWRITTEN (1u << 4)
+/** The counters, without which a dataset is left out. */
+#define BUDYK_OBJSET_COUNTERS (BUDYK_OBJSET_READS | BUDYK_OBJSET_NREAD | \
+                               BUDYK_OBJSET_WRITES | BUDYK_OBJSET_NWRITTEN)
+
+/** The ARC, the L2ARC, the pools and the datasets' I/O into s->zfs, and
+ * each pool and each dataset into d when d is not NULL (by name, at most
+ * BUDYK_MAX_ENTITIES of each; s->zfs.pools and datasets count them all,
+ * the I/O totals follow BUDYK_MAX_COUNTED datasets). Reads
+ * s->timestamp_nanos for the rates. ZFS not loaded is present = 0 and 0,
+ * not an error. src/collector/linux/zfs.c, src/collector/freebsd/zfs.c. */
 int budyk_collect_zfs_linux  (budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d);
 int budyk_collect_zfs_freebsd(budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d);
 /** What both platforms share (src/collector/zfs_common.c), exported for
@@ -643,6 +697,32 @@ void budyk_zfs_arc_totals(budyk_zfs_ctx_c* ctx, const budyk_arcstats_c* a,
 void budyk_zfs_add_pool(budyk_zfs_c* z, budyk_detail_c* d, const char* name, const char* state);
 void budyk_zfs_sort_pools(budyk_detail_c* d);
 void budyk_zfs_sysctl_unescape(const char* in, char* out, size_t cap);
+/** The datasets' part (src/collector/zfs_common.c), exported likewise:
+ * - one line of Linux's objset kstat ("name type value") into o: 1 if it
+ *   was dataset_name, reads, nread, writes or nwritten, 0 if not or
+ *   malformed; the name is the rest of its line, blanks included (a
+ *   dataset's name may have them), at most 255 bytes;
+ * - an objset kstat's name ("objset-0x36") into *id: 1, or 0 if it is
+ *   not one;
+ * - the key a dataset's counters are kept by: its pool's name and its
+ *   objset's number (unique in its pool, kept by a rename), hashed;
+ * - a read of the datasets: begin it (now_ns, the read's time), add each
+ *   dataset (counted in z->datasets; with every counter, its rates since
+ *   the previous read of the same key, listed in d when d is not NULL
+ *   and has room and o has its name; a dataset not there last time, or
+ *   whose counter went back, moved nothing), end it (z's I/O totals: what
+ *   each dataset moved, summed; d's datasets sorted by name), which
+ *   makes this read the previous one; a read not ended is not one;
+ * - forget the datasets' counters (ZFS unloaded): the next read is a
+ *   first one. */
+int      budyk_zfs_objset_line(const char* line, budyk_objset_c* o);
+int      budyk_zfs_objset_id(const char* name, uint64_t* id);
+uint64_t budyk_zfs_dataset_key(const char* pool, uint64_t objset);
+void     budyk_zfs_datasets_begin(budyk_zfs_ctx_c* ctx, uint64_t now_ns);
+void     budyk_zfs_add_dataset(budyk_zfs_ctx_c* ctx, budyk_zfs_c* z, budyk_detail_c* d,
+                               uint64_t key, const budyk_objset_c* o);
+void     budyk_zfs_datasets_end(budyk_zfs_ctx_c* ctx, budyk_zfs_c* z, budyk_detail_c* d);
+void     budyk_zfs_datasets_forget(budyk_zfs_ctx_c* ctx);
 
 /** A jailed process at a read: its CPU time, for the next read's rate. */
 typedef struct {

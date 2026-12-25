@@ -130,8 +130,8 @@ struct CgroupStats {
     bool     present;
 };
 
-/// ZFS (OpenZFS: Linux's module, FreeBSD's): the ARC, the L2ARC and the
-/// pools' health, from the module's kstats (Linux
+/// ZFS (OpenZFS: Linux's module, FreeBSD's): the ARC, the L2ARC, the
+/// pools' health and the datasets' I/O, from the module's kstats (Linux
 /// `/proc/spl/kstat/zfs`, FreeBSD `kstat.zfs`). present is false where
 /// ZFS is not loaded; the rest is then 0.
 struct ZfsStats {
@@ -147,6 +147,16 @@ struct ZfsStats {
     double   l2_misses_per_sec;
     uint32_t pools;               ///< imported pools
     uint32_t pools_unhealthy;     ///< of them, those whose state is not ONLINE
+    /// Datasets with I/O counters: the module keeps them for a mounted
+    /// filesystem, a volume and a mounted snapshot.
+    uint32_t datasets;
+    /// What their filesystems and volumes were asked to read and write
+    /// since the last tick, summed: an ARC hit is a read, a write is
+    /// counted before it reaches a disk (the disks' own are disk.*).
+    uint64_t read_bytes_per_sec;
+    uint64_t write_bytes_per_sec;  ///< as read_bytes_per_sec
+    double   reads_per_sec;        ///< operations, as read_bytes_per_sec
+    double   writes_per_sec;       ///< operations, as read_bytes_per_sec
     bool     present;
 };
 

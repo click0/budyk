@@ -336,9 +336,9 @@ int main() {
     // 11. ZFS: the ARC's and L2ARC's sizes and rates a mean, the hit
     //     percentage of the window's lookups (not a mean of the ticks':
     //     a quiet tick's 100 weighed as much as a busy one's), the pools
-    //     not ONLINE the most at once, the ARC's limits and the pools the
-    //     last, present if any had it. A sample without the group is not
-    //     counted in its means.
+    //     not ONLINE the most at once, the ARC's limits, the pools and the
+    //     datasets the last, the datasets' I/O a mean, present if any had
+    //     it. A sample without the group is not counted in its means.
     {
         TierAggregator agg(Level::L2);
         for (int i = 0; i < 4; ++i) {
@@ -355,6 +355,11 @@ int main() {
             x.zfs.l2_misses_per_sec  = 1.0;
             x.zfs.pools              = i < 2 ? 3 : 2;                         // → 2
             x.zfs.pools_unhealthy    = i == 1 ? 2 : 0;                        // → 2
+            x.zfs.datasets            = 10 + static_cast<uint32_t>(i);        // → 13
+            x.zfs.read_bytes_per_sec  = i == 3 ? 4000 : 0;                    // → 1000
+            x.zfs.write_bytes_per_sec = 1001;                                 // → 1001
+            x.zfs.reads_per_sec       = 1.0 * i;                              // → 1.5
+            x.zfs.writes_per_sec      = i == 0 ? 8.0 : 0.0;                   // → 2
             x.zfs.present            = i == 2;
             agg.add(x);
         }
@@ -370,6 +375,9 @@ int main() {
         assert(near(out.zfs.l2_hits_per_sec, 3.0) && near(out.zfs.l2_misses_per_sec, 1.0));
         assert(out.zfs.arc_min == 200 && out.zfs.arc_max == 9000);
         assert(out.zfs.pools == 2 && out.zfs.pools_unhealthy == 2);
+        assert(out.zfs.datasets == 13);
+        assert(out.zfs.read_bytes_per_sec == 1000 && out.zfs.write_bytes_per_sec == 1001);
+        assert(near(out.zfs.reads_per_sec, 1.5) && near(out.zfs.writes_per_sec, 2.0));
 
         // No lookup in the whole window: 100, as a tick's.
         for (int i = 0; i < 2; ++i) {
