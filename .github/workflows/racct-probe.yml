@@ -1,0 +1,113 @@
+name: RACCT probe (temporary)
+
+# A one-off probe, removed before the PR: can the FreeBSD VM be rebooted
+# with kern.racct.enable=1 (a loader tunable), and what do rctl(8) and
+# the kernel print for a jail's usage and rules?
+
+on:
+  push:
+    branches: [claude/review-coding-plan-DmHiG]
+    paths:
+      - '.github/workflows/racct-probe.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        freebsd-version: ['14.5', '15.1']
+    name: RACCT probe ${{ matrix.freebsd-version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start a FreeBSD VM
+        uses: cross-platform-actions/action@v1.8.0
+        timeout-minutes: 10
+        with:
+          operating_system: freebsd
+          version: ${{ matrix.freebsd-version }}
+          shell: sh
+          memory: 4G
+          cpu_count: 2
+
+      - name: Enable RACCT and reboot
+        shell: cpa.sh {0}
+        run: |
+          {
+          set -x
+          uname -a
+          sysctl kern.racct.enable kern.features.racct kern.features.rctl || true
+          cat /boot/loader.conf || true
+          echo 'kern.racct.enable=1' | sudo tee -a /boot/loader.conf
+          sudo sh -c 'sleep 3; shutdown -r now' > /dev/null 2>&1 < /dev/null &
+          echo rebooting
+          } < /dev/null
+
+      - name: Wait for the VM
+        run: |
+          set -x
+          sleep 30
+          printf 'uptime\n' > "$RUNNER_TEMP/t.sh"
+          for i in $(seq 1 60); do
+            if timeout 20 cpa.sh "$RUNNER_TEMP/t.sh"; then echo "back after $i tries"; exit 0; fi
+            sleep 5
+          done
+          echo "the VM did not come back"
+          exit 1
+
+      - name: RACCT and rctl
+        shell: cpa.sh {0}
+        run: |
+          {
+          set -x
+          sysctl kern.racct.enable
+          uptime
+          sudo jail -c name=probe1 path=/ persist host.hostname=probe1
+          sudo jail -c name=probe.two path=/ persist
+          sudo rctl -a jail:probe1:memoryuse:deny=256m
+          sudo rctl -a jail:probe1:memoryuse:deny=1g/process
+          sudo rctl -a jail:probe1:pcpu:deny=50
+          sudo rctl -a jail:probe1:maxproc:deny=40
+          sudo rctl -a jail:probe1:memoryuse:log=128m
+          sudo rctl -a jail:probe.two:vmemoryuse:deny=2g
+          sudo jexec probe1 sh -c 'sleep 30 & sleep 30 & true'
+          sleep 2
+          echo "== rctl (all rules)"
+          sudo rctl
+          echo "== rctl jail:probe1"
+          sudo rctl jail:probe1
+          echo "== rctl -u jail:probe1"
+          sudo rctl -u jail:probe1
+          echo "== rctl -u jail:probe.two"
+          sudo rctl -u jail:probe.two
+          echo "== as a user"
+          rctl -u jail:probe1 || echo "rc=$?"
+          rctl jail:probe1 || echo "rc=$?"
+          echo "== jls"
+          jls -n
+          cat > /tmp/r.c <<'EOF'
+          #include <sys/types.h>
+          #include <sys/rctl.h>
+          #include <errno.h>
+          #include <stdio.h>
+          #include <string.h>
+          int main(int argc, char** argv) {
+              char out[8192];
+              const char* f = argc > 1 ? argv[1] : "jail:probe1:";
+              int r = rctl_get_racct(f, strlen(f) + 1, out, sizeof(out));
+              printf("racct(%s) = %d errno %d: %s\n", f, r, r ? errno : 0, r ? "" : out);
+              r = rctl_get_rules(f, strlen(f) + 1, out, sizeof(out));
+              printf("rules(%s) = %d errno %d: %s\n", f, r, r ? errno : 0, r ? "" : out);
+              r = rctl_get_racct(f, strlen(f) + 1, out, 16);
+              printf("racct small = %d errno %d\n", r, r ? errno : 0);
+              return 0;
+          }
+          EOF
+          cc -o /tmp/r /tmp/r.c && sudo /tmp/r && sudo /tmp/r jail:probe.two && sudo /tmp/r jail:probe1 && sudo /tmp/r jail:nosuch: && /tmp/r || true
+          sudo /tmp/r 'jail:probe1:memoryuse'
+          } < /dev/null
