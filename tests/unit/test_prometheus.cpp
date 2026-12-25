@@ -285,12 +285,42 @@ int main() {
         assert(has(t, "budyk_jail_cpu_percent{jail=\"www\"} 33.5"));
         assert(has(t, "budyk_jail_resident_bytes{jail=\"www\"} 1048576"));
         assert(has(t, "budyk_jail_processes{jail=\"www\"} 12"));
+        assert(!mentions(t, "budyk_jail_racct"));   // no RACCT read: no family
         // The pools list read, empty: no family at all.
         assert(!mentions(t, "budyk_zfs_pool_"));
         // A family's samples follow its HELP and TYPE.
         assert(mentions(t, "# HELP budyk_cpu_usage_percent ") &&
                mentions(t, "# TYPE budyk_cpu_usage_percent gauge\nbudyk_cpu_usage_percent 12.5\n"));
         assert(mentions(t, "# TYPE budyk_self_cpu_seconds_total counter") == false);   // self not read
+
+        // A jail's RACCT: a series for each resource, one for each
+        // limit it has; a jail without RACCT none, a jail with no limit
+        // no limit family.
+        d->njails = 2;
+        d->jails[1] = budyk_jail_c{};
+        std::strcpy(d->jails[1].name, "plain");
+        d->jails[0].has_racct = 1;
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+            d->jails[0].racct[r] = 100 + static_cast<uint64_t>(r);
+            d->jails[0].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
+        }
+        d->jails[0].racct[BUDYK_RACCT_MEMORYUSE] = 4251648;
+        m.update(s, d.get());
+        std::string t2 = prometheus_text(m, info);
+        validate(t2);
+        assert(has(t2, "budyk_jail_racct{jail=\"www\",resource=\"memoryuse\"} 4251648"));
+        assert(has(t2, "budyk_jail_racct{jail=\"www\",resource=\"writeiops\"} 110"));
+        assert(!mentions(t2, "jail=\"plain\",resource="));
+        assert(!mentions(t2, "budyk_jail_racct_limit"));
+        d->jails[0].racct_limit[BUDYK_RACCT_MEMORYUSE] = 268435456;
+        d->jails[0].racct_limit[BUDYK_RACCT_PCPU] = 50;
+        m.update(s, d.get());
+        t2 = prometheus_text(m, info);
+        validate(t2);
+        assert(has(t2, "budyk_jail_racct_limit{jail=\"www\",resource=\"memoryuse\"} 268435456"));
+        assert(has(t2, "budyk_jail_racct_limit{jail=\"www\",resource=\"pcpu\"} 50"));
+        assert(!mentions(t2, "budyk_jail_racct_limit{jail=\"www\",resource=\"nthr\"}"));
+        assert(mentions(t2, "# TYPE budyk_jail_racct_limit gauge\nbudyk_jail_racct_limit{"));
     }
 
     // 7. A later tick of mem alone, no lists: cpu and the lists are still
@@ -450,6 +480,10 @@ int main() {
             std::strcpy(d->pools[i].state, "ONLINE");
             d->jails[i] = budyk_jail_c{};
             std::snprintf(d->jails[i].name, sizeof(d->jails[i].name), "%s", n.c_str());
+            d->jails[i].has_racct = 1;   // with every resource limited
+            for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+                d->jails[i].racct[r] = d->jails[i].racct_limit[r] = UINT64_MAX / 2;
+            }
             d->datasets[i] = budyk_dataset_c{};
             std::memset(d->datasets[i].name, 'd', 255);
             d->datasets[i].name[255] = '\0';
@@ -464,6 +498,7 @@ int main() {
         assert(has(t, "budyk_network_interface_up{interface=\"e255\"} 0"));
         assert(has(t, "budyk_zfs_dataset_writes_per_second{dataset=\"" + std::string(240, 'd') +
                           "e255\"} 0"));
+        assert(has(t, "budyk_jail_racct_limit{jail=\"e255\",resource=\"writeiops\"} 9223372036854775807"));
         assert(has(t, "budyk_self_resident_bytes 1"));
         assert(has(t, "budyk_entropy_available_bits 0"));
         assert(has(t, "budyk_cgroup_cpu_limited 0"));

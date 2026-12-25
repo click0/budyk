@@ -17,6 +17,13 @@ uint64_t whole(double v) {
     return static_cast<uint64_t>(r);
 }
 
+// RACCT's rates (pcpu and the I/O), folded as means; the rest are
+// amounts, folded as the most.
+bool racct_is_rate(int r) {
+    return r == BUDYK_RACCT_PCPU || r == BUDYK_RACCT_READBPS || r == BUDYK_RACCT_WRITEBPS ||
+           r == BUDYK_RACCT_READIOPS || r == BUDYK_RACCT_WRITEIOPS;
+}
+
 // A process's key: its pid and name (a pid reused within the window by
 // another program is another process).
 std::string proc_key(const budyk_process_c& p) {
@@ -157,6 +164,15 @@ void DetailAggregator::add(const DetailTick& t) {
         a.sum[1] += static_cast<double>(j.rss_bytes);
         a.procs_max = std::max(a.procs_max, j.processes);
         ++a.n;
+        if (j.has_racct != 0) {
+            for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+                const double v = static_cast<double>(j.racct[r]);
+                if (racct_is_rate(r)) a.racct[r] += v;
+                else                  a.racct[r] = std::max(a.racct[r], v);
+                a.racct_limit[r] = j.racct_limit[r];
+            }
+            ++a.racct_n;
+        }
     }
     for (const auto& x : t.datasets) {
         auto it = dataset_at_.find(x.name);
@@ -225,6 +241,12 @@ bool DetailAggregator::fold(DetailTick* out) {
         j.cpu_percent = a.sum[0] / n;
         j.rss_bytes   = whole(a.sum[1] / n);
         j.processes   = a.procs_max;
+        j.has_racct   = a.racct_n > 0 ? 1 : 0;
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+            const double v = racct_is_rate(r) && a.racct_n > 0 ? a.racct[r] / a.racct_n : a.racct[r];
+            j.racct[r]       = a.racct_n > 0 ? whole(v) : 0;
+            j.racct_limit[r] = a.racct_n > 0 ? a.racct_limit[r] : BUDYK_RACCT_NO_LIMIT;
+        }
         out->jails.push_back(j);
     }
     std::sort(out->jails.begin(), out->jails.end(),

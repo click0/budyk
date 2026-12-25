@@ -25,6 +25,7 @@
 #include <cwchar>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef BUDYK_HAVE_CURSES
@@ -512,6 +513,147 @@ std::vector<ProcessRow> parse_processes(const std::string& body) {
     return out;
 }
 
+namespace {
+
+// A reader of the JSON of an /api/samples body from `i`, for what the
+// TUI takes out of it: strings, numbers and nested values, skipped or
+// read. Each call says whether the text was what it expected.
+struct JsonScan {
+    const std::string& b;
+    size_t i;
+    int depth = 0;
+
+    void blanks() {
+        while (i < b.size() && (b[i] == ' ' || b[i] == '\n' || b[i] == '\t' || b[i] == '\r')) ++i;
+    }
+    bool take(char c) {
+        blanks();
+        if (i >= b.size() || b[i] != c) return false;
+        ++i;
+        return true;
+    }
+    bool peek(char c) {
+        blanks();
+        return i < b.size() && b[i] == c;
+    }
+    // A string, unescaped into *out (or skipped).
+    bool str(std::string* out) {
+        if (!take('"')) return false;
+        const size_t from = i;
+        for (; i < b.size(); ++i) {
+            if (b[i] == '\\') { ++i; continue; }
+            if (b[i] == '"') break;
+        }
+        if (i >= b.size()) return false;
+        if (out != nullptr) *out = json_unescape(b.substr(from, i - from));
+        ++i;
+        return true;
+    }
+    bool number(double* out) {
+        blanks();
+        if (i >= b.size()) return false;
+        char* end = nullptr;
+        const double v = std::strtod(b.c_str() + i, &end);
+        if (end == b.c_str() + i) return false;
+        if (out != nullptr) *out = v;
+        i = static_cast<size_t>(end - b.c_str());
+        return true;
+    }
+    // Any value, skipped; nested at most 32 deep.
+    bool skip() {
+        blanks();
+        if (i >= b.size()) return false;
+        const char c = b[i];
+        if (c == '"') return str(nullptr);
+        if (c == '{' || c == '[') {
+            if (++depth > 32) return false;
+            const char close = c == '{' ? '}' : ']';
+            ++i;
+            if (take(close)) { --depth; return true; }
+            for (;;) {
+                if (c == '{' && (!str(nullptr) || !take(':'))) return false;
+                if (!skip()) return false;
+                if (take(close)) break;
+                if (!take(',')) return false;
+            }
+            --depth;
+            return true;
+        }
+        if (b.compare(i, 4, "null") == 0 || b.compare(i, 4, "true") == 0) { i += 4; return true; }
+        if (b.compare(i, 5, "false") == 0) { i += 5; return true; }
+        return number(nullptr);
+    }
+    // An object's members, each handed to member(key) at its value,
+    // which reads it or returns false to have it skipped.
+    template <class F>
+    bool object(F member) {
+        if (!take('{')) return false;
+        if (take('}')) return true;
+        for (;;) {
+            std::string key;
+            if (!str(&key) || !take(':')) return false;
+            const size_t at = i;
+            if (!member(key)) {
+                i = at;
+                if (!skip()) return false;
+            }
+            if (take('}')) return true;
+            if (!take(',')) return false;
+        }
+    }
+};
+
+} // namespace
+
+bool nearest_jail_limit(const std::string& body, JailLimit* out) {
+    if (out == nullptr) return false;
+    // The list (an array); the sample's "jails" group is an object.
+    const size_t at = body.find("\"jails\":[");
+    if (at == std::string::npos) return false;
+    JsonScan j{body, at + 8};
+    if (!j.take('[')) return false;
+    bool found = false;
+    double best = -1.0;
+    if (j.take(']')) return false;
+    for (;;) {
+        std::string name;
+        std::vector<std::pair<std::string, double>> used, limits;
+        const bool ok = j.object([&](const std::string& key) {
+            if (key == "name") return j.str(&name);
+            if (key != "racct" || j.peek('n')) return false;   // null: skipped
+            return j.object([&](const std::string& res) {
+                if (res == "limits") {
+                    return j.object([&](const std::string& lim) {
+                        double v = 0;
+                        if (!j.number(&v)) return false;
+                        limits.emplace_back(lim, v);
+                        return true;
+                    });
+                }
+                double v = 0;
+                if (!j.number(&v)) return false;
+                used.emplace_back(res, v);
+                return true;
+            });
+        });
+        if (!ok) return false;
+        for (const auto& l : limits) {
+            if (!(l.second > 0)) continue;
+            for (const auto& u : used) {
+                if (u.first != l.first) continue;
+                const double share = u.second / l.second;
+                if (share > best) {
+                    best = share;
+                    *out = JailLimit{name, l.first, u.second, l.second};
+                    found = true;
+                }
+            }
+        }
+        if (j.take(']')) return found;
+        if (!j.take(',')) return false;
+    }
+}
+
 std::string fit_columns(const std::string& s, int width) {
     std::string out;
     int cols = 0;
@@ -915,6 +1057,26 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                            sample_number(b, "jails", "processes"),
                            sample_number(b, "jails", "cpu_percent"),
                            fmt_bytes(as_count<uint64_t>(sample_number(b, "jails", "rss_bytes"))).c_str());
+                // The one nearest a limit, where RACCT is read.
+                tui_detail::JailLimit lim;
+                if (tui_detail::nearest_jail_limit(b, &lim)) {
+                    const std::string& res = lim.resource;
+                    auto amount = [&res](double v) {
+                        if (res == "memoryuse" || res == "vmemoryuse" || res == "swapuse") {
+                            return fmt_bytes(as_count<uint64_t>(v));
+                        }
+                        if (res == "readbps" || res == "writebps") return fmt_bytes(as_count<uint64_t>(v)) + "/s";
+                        char n[32];
+                        std::snprintf(n, sizeof(n), res == "pcpu" ? "%.0f%%" : "%.0f", v);
+                        return std::string(n);
+                    };
+                    std::string name = tui_detail::fit_columns(lim.jail, 24);
+                    while (!name.empty() && name.back() == ' ') name.pop_back();
+                    ::mvprintw(row++, 0, "       nearest a limit: %s %s %s of %s (%.0f%%)",
+                               name.c_str(), res.c_str(),
+                               amount(lim.used).c_str(), amount(lim.limit).c_str(),
+                               lim.used / lim.limit * 100.0);
+                }
             }
 
             // The top processes, as many as the window has rows for.

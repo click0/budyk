@@ -392,13 +392,31 @@ int main() {
         d->jails[1] = budyk_jail_c{};
         std::snprintf(d->jails[1].name, sizeof(d->jails[1].name), "b\"ad\xFF");
         d->jails[1].jid = 7;
+        // Its RACCT: null without it (the limits are not read then);
+        // with it, every resource and the limits it has.
+        d->jails[1].racct_limit[0] = 5;
         assert(contains(detail_to_json(*d),
                         "\"jails\":[{\"jid\":3,\"name\":\"www\",\"hostname\":\"www.example\","
                         "\"path\":\"/jails/www\",\"vnet\":true,\"processes\":12,"
-                        "\"cpu_percent\":2.5,\"rss_bytes\":1048576},"
+                        "\"cpu_percent\":2.5,\"rss_bytes\":1048576,\"racct\":null},"
                         "{\"jid\":7,\"name\":\"b\\\"ad\\ufffd\",\"hostname\":\"\",\"path\":\"\","
-                        "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0}],"
+                        "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0,"
+                        "\"racct\":null}],"
                         "\"datasets\":[]}"));
+        d->jails[0].has_racct = 1;
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+            d->jails[0].racct[r]       = static_cast<uint64_t>(r) * 10;
+            d->jails[0].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
+        }
+        d->jails[0].racct_limit[BUDYK_RACCT_MEMORYUSE] = 268435456;
+        d->jails[0].racct_limit[BUDYK_RACCT_PCPU]      = 50;
+        assert(contains(detail_to_json(*d),
+                        "\"rss_bytes\":1048576,\"racct\":{\"memoryuse\":0,\"vmemoryuse\":10,"
+                        "\"swapuse\":20,\"maxproc\":30,\"nthr\":40,\"openfiles\":50,\"pcpu\":60,"
+                        "\"readbps\":70,\"writebps\":80,\"readiops\":90,\"writeiops\":100,"
+                        "\"limits\":{\"memoryuse\":268435456,\"pcpu\":50}}},"));
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) d->jails[0].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
+        assert(contains(detail_to_json(*d), "\"writeiops\":100,\"limits\":{}}},"));
         d->njails = 0;
         // The datasets: a name is the dataset's, blanks and all (ZFS
         // allows them), escaped as the others are.

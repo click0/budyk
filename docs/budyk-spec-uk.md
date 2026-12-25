@@ -118,7 +118,7 @@
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` з `libutil` | `<libutil.h>` + `-lutil` |
 | Ліміти й використання cgroup (як реалізовано: група `cgroup`) | `/proc/self/cgroup` + `/proc/self/mountinfo`, далі у v2 `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, або ієрархії memory, cpu, cpuacct і cpuset у v1 | немає (cgroup немає; ліміти rctl(8) не читаються) | читання файлів |
 | ZFS: ARC, L2ARC, стан пулів, I/O датасетів (як реалізовано: група `zfs`, списки `zfs.pools` і `zfs.datasets`) | `/proc/spl/kstat/zfs/arcstats`; `/proc/spl/kstat/zfs/<pool>/state` кожного пулу; `/proc/spl/kstat/zfs/<pool>/objset-0x<id>` кожного датасету (`dataset_name`, `reads`, `nread`, `writes`, `nwritten`: змонтованої файлової системи, тому) | `sysctl kstat.zfs.misc.arcstats.*`; `kstat.zfs.<pool>.misc.state` кожного пулу, знайдений обходом OID (`CTL_SYSCTL_NEXTNOSKIP`: стан прихований від `sysctl -a`; крапка в імені пулу записана у вузлі як `%25`); `kstat.zfs.<pool>.dataset.objset-0x<id>.*` кожного датасету | читання файлів / `sysctl(3)` |
-| Jails і що використовують їхні процеси (як реалізовано: група `jails`, список `jails.list`) | немає (jails немає: present false) | `jail_get(2)` від `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet`, де ядро має VIMAGE; jail, що завершується, пропускається); `ki_jid`, `ki_runtime` (CPU % — приріст кожного процесу від минулого читання), `ki_rssize` з `kern.proc.proc` | `jail_get(2)` / `sysctlbyname(3)` |
+| Jails і що використовують їхні процеси (як реалізовано: група `jails`, список `jails.list`) | немає (jails немає: present false) | `jail_get(2)` від `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet`, де ядро має VIMAGE; jail, що завершується, пропускається); `ki_jid`, `ki_runtime` (CPU % — приріст кожного процесу від минулого читання), `ki_rssize` з `kern.proc.proc`; з увімкненим RACCT і budyk від root — використання кожного jail (`rctl_get_racct(2)`, `jail:<name>:`) і його ліміти, найменша величина власних правил, що обмежують, на весь jail (один `rctl_get_rules(2)`, `jail:`) | `jail_get(2)` / `sysctlbyname(3)` / `rctl_get_racct(2)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA | nvidia-smi/NVML | NVML на FreeBSD через драйвер — FreeBSD реалізація — заглушка або через `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
 
@@ -374,7 +374,8 @@ arm64 (SIGBUS). Тож індекс — це `std::atomic` у `RingFile`, яки
 швидкостей і відсотків, найбільша заповненість файлової системи,
 найгірший стан пулу (не ONLINE хоч на одному тіку — так і лишається;
 DEGRADED поступається решті), середній I/O датасету, середні CPU і RSS
-jail і найбільше його процесів, середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
+jail і найбільше його процесів (його RACCT: середнє швидкостей, `pcpu` і
+I/O, найбільше кількостей, останні ліміти), середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
 живому списку. Заголовок той самий; записи по 1024 байти, тік займає
 стільки, скільки потребують його рядки, кожен із міткою часу тіку
 (рядок ніколи не розривається):
@@ -399,14 +400,18 @@ jail і найбільше його процесів, середній CPU і н
                      u64 RSS bytes
   kind 6  пул        str name; str state (ONLINE, DEGRADED, ...)
   kind 7  jail       u32 jid; str name, hostname, path; u8 vnet;
-                     u32 processes; f32 CPU %; u64 RSS bytes
+                     u32 processes; f32 CPU %; u64 RSS bytes;
+                     u8 RACCT, якщо 1: u64 memoryuse, vmemoryuse,
+                     swapuse, maxproc, nthr, openfiles, pcpu, readbps,
+                     writebps, readiops, writeiops, далі їхні ліміти
+                     (2^64 - 1: немає)
   kind 8  датасет    str name; u64 read, write B/s; f32 reads/s, writes/s
   (str: u8 довжина, байти)
 ```
 
 Читач пропускає невідомий йому kind і байти після відомих йому полів,
 тож пізніша версія додає види й дописує поля без нового розміру запису:
-так з'явилися пули, jails і датасети, і budyk, старший за них, їхні рядки пропускає. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
+так з'явилися пули, jails і датасети, і budyk, старший за них, їхні рядки пропускає; рядок jail, що закінчується на RSS (до RACCT), його не має. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
 обидва кільця разом, як `/api/range?level=all`), а `budyk fsck`
 перевіряє їх, як і інші кільця.
 
@@ -622,7 +627,7 @@ Milestones (кожний = окрема PR-серія, окремий реліз
 - Доставка нотифікацій (email, Slack, webhook, PagerDuty) — в v1.0 правила генерують `alert` лише в лог + WS-подію; зовнішні інтеграції нотифікацій відкладені на v1.1. Як реалізовано: кожне сповіщення пишеться в лог, іде через WebSocket, зберігається для `/api/alerts` і надсилається в ntfy, Discord, Telegram, SMTP, Twilio, Slack, webhook (один JSON-об'єкт, з bearer-токеном, якщо його задано) або PagerDuty (подія Events API v2, один інцидент на правило й хост) через `curl(1)` з робочого потоку (§3.2)
 - AI-пропозиції правил Tier B (LLM-асистований) — архітектура підготовлена, реалізація відкладена на v1.1; Tier A (локальні евристики) входить у scope. Як реалізовано: `suggest-rules --ai` (§3.7.1), з `ENABLE_LLM` (увімкнено типово; вимкнено в порті FreeBSD і в образі Docker)
 - AI у дашборді (інтерактивний конструктор правил) — v1.2+. Як реалізовано: підказки Tier A, кожну можна відредагувати, прийняти чи відхилити, прийняті — скопіювати або завантажити (§3.7.2); у файл правил нічого не пишеться, і дашборд нічого не надсилає до LLM
-- Підтримка Jails/VNET-aware метрик (відкладено на v1.1 — FreeBSD-специфіка, окрема тема). Як реалізовано: кожен jail (jid, ім'я, hostname, шлях, чи має він власний мережевий стек) і що використовують його процеси, CPU % і RSS (група `jails`, список `jails.list`); ліміти RACCT і мережевий трафік jail не читаються
+- Підтримка Jails/VNET-aware метрик (відкладено на v1.1 — FreeBSD-специфіка, окрема тема). Як реалізовано: кожен jail (jid, ім'я, hostname, шлях, чи має він власний мережевий стек) і що використовують його процеси, CPU % і RSS (група `jails`, список `jails.list`); з увімкненим RACCT (`kern.racct.enable`) і budyk від root — його використання і ліміти rctl(8) (`racct`, `<resource>`, `<resource>_limit` у правилах, найближчий ліміт на дашборді, `budyk_jail_racct` і `budyk_jail_racct_limit`); мережевий трафік jail не читається
 - Підтримка ZFS-specific метрик (`kstat.zfs.*` — багата окрема тема, v1.2). Як реалізовано: ARC, L2ARC, стан кожного пулу й I/O кожного датасету — читання й записи та їхні байти, як їх просять застосунки (група `zfs`, списки `zfs.pools` і `zfs.datasets`); I/O vdev, місце датасету й інші лічильники ARC не читаються
 - Windows/macOS
 

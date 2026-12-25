@@ -113,8 +113,9 @@ single dashboard that combines servers isn't part of budyk yet.
   memory, swap, load average, disk I/O, network, processes by state,
   TCP, UDP and ICMP, filesystem usage (space and inodes), clock sync,
   entropy, temperature, uptime, a container's cgroup limits, ZFS (the
-  ARC, the L2ARC, each pool's health, each dataset's I/O), FreeBSD's jails (each jail and
-  the CPU and memory its processes use), and budyk's own CPU/RSS; each
+  ARC, the L2ARC, each pool's health, each dataset's I/O), FreeBSD's jails (each jail,
+  the CPU and memory its processes use, and with RACCT its usage against
+  its rctl(8) limits), and budyk's own CPU/RSS; each
   core, disk, interface and filesystem, and the top processes by CPU and
   by memory, live and in a history of their own.
 - **Ring-file storage:** one size-capped file per level, so 1 Hz detail
@@ -653,7 +654,7 @@ ZFS names it; `online`), `zfs.datasets["tank/home"]` (`read_bytes_per_sec`,
 `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec`; a snapshot's
 name has its `@`) and `jails.list["www"]` (`jid`, `hostname`,
 `path`, `vnet`, `processes`, `cpu_percent` of the host's CPUs,
-`rss_bytes`).
+`rss_bytes`, and `racct`: the jail's RACCT read, see below).
 `disk.devices`, `net.interfaces`, `fs.mounts`, `zfs.pools`, `zfs.datasets` and `jails.list` hold the first 256 of
 each, in the kernel's order (the pools and the datasets by name, the jails by jid), and the disk, network
 and datasets' totals follow 1024 devices or datasets of each kind; past that the log says so once.
@@ -673,6 +674,32 @@ watch("partition_full", {
 
 A group or list the current level does not collect skips the rule; see
 [What each level collects](#what-each-level-collects).
+
+**A jail's resource limits (FreeBSD).** With RACCT on
+(`kern.racct.enable=1` in `/boot/loader.conf`, read at boot) and budyk
+run as root, each `jails.list` entry has `racct` true and what the
+kernel accounts to the jail: `memoryuse`, `vmemoryuse`, `swapuse`
+(bytes), `maxproc` (processes), `nthr` (threads), `openfiles`, `pcpu`
+(% of one CPU, the kernel's decaying average: 400 is four CPUs),
+`readbps`, `writebps` (bytes a second), `readiops`, `writeiops`. Each
+has its limit beside it, `memoryuse_limit` and so on: the lowest of the
+jail's own rctl(8) rules that enforce it (`deny`, `throttle`, a signal;
+not `log` or `devctl`, and not a rule per process, `/process`), or
+`math.huge` with none, so a comparison needs no test for one. Without
+RACCT (off, or budyk not root: the kernel tells its usage to root
+only) `racct` is false, every field `nil`, and the log says why once.
+
+```lua
+watch("jail_near_memory_limit", {
+    when = function()
+        for name, j in pairs(jails.list) do
+            if j.racct and j.memoryuse > 0.9 * j.memoryuse_limit then return true end
+        end
+        return false
+    end,
+    severity = "warning",
+})
+```
 
 Rules run in a sandbox that has only the base library, `math`, `string`
 and `table`. `io`, `os`, `require`, `load`, `loadfile`, `dofile` and
@@ -786,7 +813,8 @@ anomaly raised the level, or a level set to read them ran. L3 and the
 custom levels are folded into one tick per L2 and per L1 interval: per
 entity the mean of its rates and percentages, the fullest a filesystem
 was, the worst state a pool was in, a dataset's mean I/O, a jail's mean CPU and RSS and its
-most processes, and the top 10 processes by mean CPU and by largest RSS. Records
+most processes (and its RACCT: the mean of the rates, the most of the
+amounts, the last limits), and the top 10 processes by mean CPU and by largest RSS. Records
 are 1 KiB; a tick of a small server takes three or four, so 100 MiB
 holds about a week of its L2 ticks.
 
@@ -853,7 +881,9 @@ line's "registered N alert channel(s)" counts channels that can send.
   `budyk_disk_device_busy_percent{device="sda"}`,
   `budyk_filesystem_used_percent{mountpoint="/",fstype="ext4",device="/dev/sda1"}`,
   `budyk_zfs_dataset_write_bytes_per_second{dataset="tank/home"}`,
-  `budyk_jail_cpu_percent{jail="www"}`.
+  `budyk_jail_cpu_percent{jail="www"}`; with RACCT,
+  `budyk_jail_racct{jail="www",resource="memoryuse"}` and, for each
+  limit, `budyk_jail_racct_limit{jail="www",resource="memoryuse"}`.
 
 The top processes are left out, because their pids come and go.
 

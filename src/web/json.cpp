@@ -65,6 +65,29 @@ void append_kv_str(std::string* out, const char* key, const char* v) {
     out->push_back('"');
 }
 
+// "racct":null, or "racct":{"memoryuse":N,...,"limits":{"memoryuse":N,...}}:
+// a jail's usage of each resource, and the limits it has.
+void append_racct(std::string* out, const budyk_jail_c& x) {
+    if (x.has_racct == 0) {
+        out->append("\"racct\":null");
+        return;
+    }
+    out->append("\"racct\":{");
+    for (int i = 0; i < BUDYK_RACCT_COUNT; ++i) {
+        append_kv_uint(out, budyk_racct_name(i), x.racct[i]);
+        out->push_back(',');
+    }
+    out->append("\"limits\":{");
+    bool first = true;
+    for (int i = 0; i < BUDYK_RACCT_COUNT; ++i) {
+        if (x.racct_limit[i] == BUDYK_RACCT_NO_LIMIT) continue;
+        if (!first) out->push_back(',');
+        first = false;
+        append_kv_uint(out, budyk_racct_name(i), x.racct_limit[i]);
+    }
+    out->append("}}");
+}
+
 // "key":["name",...], — the name of each bit of `bits` up to `last`.
 void append_names(std::string* out, const char* key, uint32_t bits,
                   const char* (*name_of)(uint32_t), uint32_t last) {
@@ -379,7 +402,8 @@ void append_detail_lists(std::string* out_p, const DetailLists& l) {
         out.append(x.vnet != 0 ? "\"vnet\":true," : "\"vnet\":false,");
         append_kv_uint  (&out, "processes",   x.processes);   out.push_back(',');
         append_kv_double(&out, "cpu_percent", x.cpu_percent); out.push_back(',');
-        append_kv_uint  (&out, "rss_bytes",   x.rss_bytes);
+        append_kv_uint  (&out, "rss_bytes",   x.rss_bytes);   out.push_back(',');
+        append_racct    (&out, x);
         out.push_back('}');
     }
     out.append("],\"datasets\":[");

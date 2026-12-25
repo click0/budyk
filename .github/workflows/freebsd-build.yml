@@ -6,7 +6,10 @@ name: FreeBSD Build (full)
 # static binary and, on 15.1, against the amd64 binary cross-compiled on
 # the Linux host (cmake/toolchains/); then the port itself, built by the
 # ports framework, packaged, installed and started as a service
-# (addons/freebsd/test-port.sh).
+# (addons/freebsd/test-port.sh). 15.1's VM is rebooted with RACCT on
+# (kern.racct.enable=1, a loader tunable) and 14.5's left with it off:
+# tests/smoke/jails.sh checks the jails' usage and limits on the one,
+# and why there are none on the other.
 # Runs on:
 #   * push to main       (gates mainline);
 #   * pull_request → main (gates merge);
@@ -80,6 +83,32 @@ jobs:
           shell: sh
           memory: 6G
           cpu_count: 3
+
+      # RACCT is a loader tunable: on with a reboot, which shutdown(8)
+      # starts once the step's shell has returned.
+      - name: RACCT on (15.1)
+        if: matrix.freebsd-version == '15.1'
+        shell: cpa.sh {0}
+        run: |
+          {
+          set -ex
+          echo 'kern.racct.enable=1' | sudo tee -a /boot/loader.conf
+          sudo sh -c 'sleep 3; shutdown -r now' > /dev/null 2>&1 < /dev/null &
+          } < /dev/null
+
+      - name: The VM back with RACCT on (15.1)
+        if: matrix.freebsd-version == '15.1'
+        timeout-minutes: 8
+        run: |
+          set -x
+          sleep 30
+          printf 'sysctl kern.racct.enable\nsysctl -n kern.racct.enable | grep -qx 1\n' > "$RUNNER_TEMP/racct.sh"
+          for i in $(seq 1 60); do
+            if timeout 20 cpa.sh "$RUNNER_TEMP/racct.sh"; then echo "back after $i tries"; exit 0; fi
+            sleep 5
+          done
+          echo "the VM did not come back with RACCT on"
+          exit 1
 
       # In the VM, through cpa.sh: the script comes in on its shell's
       # stdin, so the braces have the shell read all of it before it

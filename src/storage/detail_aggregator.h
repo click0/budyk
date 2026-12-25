@@ -18,15 +18,18 @@ namespace budyk {
 /// process by its pid and name), of the ticks it is in:
 ///
 ///   mean   a core's percentages, a disk's, an interface's and a
-///          dataset's rates and busy %, a jail's CPU % and RSS: what the
-///          window looked like on average
+///          dataset's rates and busy %, a jail's CPU % and RSS, its
+///          RACCT rates (pcpu, readbps, writebps, readiops, writeiops):
+///          what the window looked like on average
 ///   max    a filesystem's used bytes, used %, inodes used and inodes %
 ///          (the fullest it was), a process's RSS and threads, a jail's
-///          processes
+///          processes and its RACCT amounts (memoryuse, vmemoryuse,
+///          swapuse, maxproc, nthr, openfiles: the nearest it came to a
+///          limit)
 ///   min    a filesystem's available bytes
 ///   last   a filesystem's size, inodes, type and device, an interface's
-///          up flag, a process's state, a jail's jid, hostname, path and
-///          VNET flag
+///          up flag, a process's state, a jail's jid, hostname, path,
+///          VNET flag and RACCT limits (of the last tick that read RACCT)
 ///   worst  a pool's state: one not ONLINE at any tick of the window is
 ///          so in the fold, DEGRADED giving way to any other (FAULTED,
 ///          UNAVAIL, ...), the last of those as bad
@@ -64,7 +67,17 @@ private:
     struct MountAcc { budyk_mount_c m{}; };
     struct ProcAcc  { budyk_process_c last{};  double cpu_sum = 0; uint64_t rss_max = 0; uint32_t threads_max = 0; };
     struct PoolAcc  { budyk_pool_c p{}; int rank = 0; };
-    struct JailAcc  { budyk_jail_c last{};     double sum[2] = {0, 0}; uint32_t procs_max = 0; uint32_t n = 0; };
+    struct JailAcc  {
+        budyk_jail_c last{};
+        double   sum[2] = {0, 0};
+        uint32_t procs_max = 0;
+        uint32_t n = 0;
+        /// The ticks that read its RACCT, and their sums (a rate) or the
+        /// most (an amount) of each resource, and the last one's limits.
+        uint32_t racct_n = 0;
+        double   racct[BUDYK_RACCT_COUNT] = {};
+        uint64_t racct_limit[BUDYK_RACCT_COUNT] = {};
+    };
     struct DatasetAcc { budyk_dataset_c last{}; double sum[4] = {0, 0, 0, 0}; uint32_t n = 0; };
 
     Level    out_level_;

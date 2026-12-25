@@ -665,7 +665,10 @@ int main() {
     //     second a CPU % of the host's CPUs; the jailed processes no more
     //     than all of them. A budyk not root on a system that hides other
     //     users' processes is refused (the sums would be of what it may
-    //     see). The jails against jls(8) are tests/smoke/jails.sh's.
+    //     see). RACCT: none without a jail; with one, read (root, RACCT
+    //     on: every jail's, each limit an amount or none), or why not
+    //     (ENOSYS off, EPERM not root) and no jail has it. The jails
+    //     against jls(8) and rctl(8) are tests/smoke/jails.sh's.
     {
         auto ctx = std::make_unique<budyk_jails_ctx_c>();
         std::memset(ctx.get(), 0, sizeof(*ctx));
@@ -695,6 +698,26 @@ int main() {
                 procs += x.processes;
             }
             assert(procs <= s.jails.processes);
+            const int e = ctx->racct_errno;
+            assert(d->njails > 0 || e == 0);
+            int on = 0;
+            size_t want = sizeof(on);
+            if (sysctlbyname("kern.racct.enable", &on, &want, nullptr, 0) != 0) on = 0;
+            if (d->njails > 0) {
+                if (on == 0) assert(e == ENOSYS);
+                else if (geteuid() != 0) assert(e == EPERM);
+                else assert(e == 0);
+            }
+            for (uint32_t i = 0; i < d->njails; ++i) {
+                const budyk_jail_c& x = d->jails[i];
+                if (e != 0) assert(x.has_racct == 0);
+                for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
+                    assert(x.racct_limit[r] == BUDYK_RACCT_NO_LIMIT ||
+                           x.racct_limit[r] <= static_cast<uint64_t>(INT64_MAX));
+                }
+            }
+            std::printf("jails: RACCT %s\n", e == 0 ? (d->njails > 0 ? "read" : "(no jail)")
+                                                    : std::strerror(e));
             budyk_sample_c all;
             std::memset(&all, 0, sizeof(all));
             assert(budyk_collect_proc_freebsd_ex(&all, nullptr) == 0);

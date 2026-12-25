@@ -1,20 +1,25 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* collector/freebsd/jails.c — the jails: jail_get(2)'s walk (jid, name,
  * host.hostname, path, vnet), and kern.proc.proc's processes by
- * ki_jid for what each uses. Nothing needs root: jls(8) and ps(1) read
- * the same as any user, unless the system hides other users' or jails'
- * processes (then the group is left out, as the proc group is). */
+ * ki_jid for what each uses. Nothing of that needs root: jls(8) and
+ * ps(1) read the same as any user, unless the system hides other users'
+ * or jails' processes (then the group is left out, as the proc group
+ * is). Each listed jail's RACCT, its usage and its rctl(8) limits, does:
+ * rctl_get_racct(2) and rctl_get_rules(2) are EPERM for any other user,
+ * and ENOSYS while RACCT is off (kern.racct.enable=0, a loader tunable). */
 
 #include "core/sample_c.h"
 
 #include <sys/param.h>    /* MAXHOSTNAMELEN, MAXPATHLEN; before sys/jail.h */
 #include <sys/jail.h>
+#include <sys/rctl.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
 #include <sys/user.h>
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -76,10 +81,67 @@ static int read_jails(budyk_jails_c* j, budyk_detail_c* d) {
     return 0;
 }
 
+/* The rules of every jail into ctx->racct_rules: one call, for rctl
+ * walks every process for them. 0, or -errno. */
+static int read_rules(budyk_jails_ctx_c* ctx) {
+    static const char filter[] = "jail:";
+    for (;;) {
+        if (ctx->racct_cap == 0) {
+            ctx->racct_rules = (char*)malloc(4096);
+            if (ctx->racct_rules == NULL) return -ENOMEM;
+            ctx->racct_cap = 4096;
+        }
+        if (rctl_get_rules(filter, sizeof(filter), ctx->racct_rules, ctx->racct_cap) == 0) {
+            ctx->racct_rules[ctx->racct_cap - 1] = '\0';
+            return 0;
+        }
+        /* The kernel allocates the buffer's size on every call: grown
+         * only when the rules do not fit, at most 1 MiB. */
+        if (errno != ERANGE || ctx->racct_cap >= (1u << 20)) return -errno;
+        char* more = (char*)realloc(ctx->racct_rules, (size_t)ctx->racct_cap * 2);
+        if (more == NULL) return -ENOMEM;
+        ctx->racct_rules = more;
+        ctx->racct_cap *= 2;
+    }
+}
+
+/* Each listed jail's RACCT: its limits from the rules, its usage from
+ * rctl_get_racct(2). ctx->racct_errno says why there is none. */
+static void read_racct(budyk_jails_ctx_c* ctx, budyk_detail_c* d) {
+    ctx->racct_errno = 0;
+    if (d == NULL || d->njails == 0) return;
+    const int rc = read_rules(ctx);
+    if (rc != 0) {
+        ctx->racct_errno = -rc;
+        return;
+    }
+    budyk_racct_apply_rules(d, ctx->racct_rules);
+    for (uint32_t i = 0; i < d->njails; ++i) {
+        budyk_jail_c* x = &d->jails[i];
+        /* A name with a colon is not one rctl can be asked about: the
+         * filter would name another jail, or a resource. */
+        if (strchr(x->name, ':') != NULL || x->name[0] == '\0') continue;
+        char filter[sizeof(x->name) + 8];
+        char out[2048];   /* some 400 bytes: 25 resources */
+        const int n = snprintf(filter, sizeof(filter), "jail:%s:", x->name);
+        if (n < 0 || (size_t)n >= sizeof(filter)) continue;
+        if (rctl_get_racct(filter, (size_t)n + 1, out, sizeof(out)) != 0) {
+            if (errno == ENOSYS || errno == EPERM) {
+                ctx->racct_errno = errno;
+                return;
+            }
+            continue;   /* this jail's: gone since the walk */
+        }
+        out[sizeof(out) - 1] = '\0';
+        if (budyk_racct_parse_usage(out, x->racct) > 0) x->has_racct = 1;
+    }
+}
+
 int budyk_collect_jails_freebsd(budyk_jails_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d) {
     if (ctx == NULL || s == NULL) return -EINVAL;
     memset(&s->jails, 0, sizeof(s->jails));
     if (d != NULL) d->njails = 0;
+    ctx->racct_errno = 0;
 
     /* Other users' processes, or the jails', hidden from budyk's user:
      * the sums would be of what it may see. */
@@ -135,6 +197,8 @@ int budyk_collect_jails_freebsd(budyk_jails_ctx_c* ctx, budyk_sample_c* s, budyk
                              (uint64_t)kp->ki_runtime, (uint64_t)kp->ki_rssize * page);
     }
     free(procs);
+
+    read_racct(ctx, d);
 
     const int ncpu = sysctl_int("hw.ncpu", 1);
     budyk_jails_end(ctx, &s->jails, d, ncpu > 0 ? (uint32_t)ncpu : 1u);
