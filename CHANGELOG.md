@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.21] — 2026-12-25
+
+Each ZFS dataset's I/O and a FreeBSD jail's resource usage against
+its limits. The `zfs` group sums the datasets' reads and writes, and
+`zfs.datasets` has each one's, from OpenZFS's objset kstats. With RACCT
+on and budyk run as root, each jail has what the kernel accounts to it
+(memory, swap, processes, threads, open files, CPU, I/O), each beside
+the lowest of the jail's rctl(8) rules that enforce, for a rule to
+watch a jail near its limit. Both are in the rules, `/metrics`, the
+dashboard, the TUI and the per-entity history. The records grow to 774
+bytes (codec v13): rings of older releases are converted on start, and
+0.8.20 refuses the new ones.
+
 ### Added
 
 - **The I/O of each ZFS dataset.** The `zfs` group has the datasets'
@@ -3316,6 +3329,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.21]: https://github.com/click0/budyk/releases/tag/v0.8.21
 [0.8.20]: https://github.com/click0/budyk/releases/tag/v0.8.20
 [0.8.19]: https://github.com/click0/budyk/releases/tag/v0.8.19
 [0.8.18]: https://github.com/click0/budyk/releases/tag/v0.8.18
