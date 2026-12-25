@@ -327,14 +327,14 @@ int main() {
     // 8c. A window in the past (`until` before the newest record, or
     //     since > until) walked the whole ring down to it, a second of the
     //     HTTP thread on a full tier1: the walk starts at the newest record
-    //     within until, found by a binary search. 1400 records (a 1 MB
-    //     tier1 holds some 1490), a window among the oldest ten: a few
-    //     dozen reads, not 1400.
+    //     within until, found by a binary search. 1300 records (a 1 MB
+    //     tier1 holds some 1350), a window among the oldest ten: a few
+    //     dozen reads, not 1300.
     {
         const std::string d = mkdtmp();
         TierManager tm;
         assert(tm.init(d.c_str(), 1, 1, 1) == 0);
-        for (uint64_t i = 0; i < 1400; ++i) assert(tm.store(mk(Level::L3, 10000 + i)) == 0);
+        for (uint64_t i = 0; i < 1300; ++i) assert(tm.store(mk(Level::L3, 10000 + i)) == 0);
         const uint64_t before = tm.tier1_reads();
         std::vector<Sample> out;
         assert(tm.query(1, 10000, 10009, 100, &out) == 10);
@@ -345,7 +345,7 @@ int main() {
         assert(tm.tier1_reads() - before < 200);
         out.clear();
         assert(tm.query(1, 0, UINT64_MAX, 5, &out) == 5);      // no upper bound: the newest
-        assert(out.back().timestamp_nanos == 11399);
+        assert(out.back().timestamp_nanos == 11299);
         tm.close();
         rmrf(d);
     }

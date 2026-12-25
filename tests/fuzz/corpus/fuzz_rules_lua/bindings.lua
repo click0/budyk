@@ -16,3 +16,7 @@ watch("files", { when = function() return files["/etc/passwd"].tampered end,
 watch("iface", { when = function() return net.interfaces[1].up end, for_ticks = 2, cooldown = 3 })
 watch("pool", { when = function() return zfs.pools.tank ~= nil and not zfs.pools.tank.online end,
   action = "log" })
+watch("dataset", { when = function()
+  local h = zfs.datasets["tank/home dir"]
+  return h ~= nil and h.write_bytes_per_sec > 1048575 and zfs.write_bytes_per_sec >= 0
+end, action = "log" })

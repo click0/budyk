@@ -42,7 +42,8 @@ collection:
   #   standard  every group: also disk, net, proc, entropy, self, thermal,
   #             tcp, udp, icmp, fs, clock, cgroup, zfs, jails
   #   full      standard and the lists cpu.cores, disk.devices,
-  #             net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list
+  #             net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list,
+  #             zfs.datasets
   # e.g. [standard, cpu.cores] or [disk, net.interfaces]; a list brings its
   # group. A rule that reads what its level does not collect is skipped
   # for that tick (collected("disk") tells).

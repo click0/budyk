@@ -94,7 +94,7 @@ budyk serve (один процес на сервер)
 - завантажує графік історії з `/api/range?level=all` (кільцеві файли
   всіх рівнів, злиті й проріджені під графік) і оновлює його щохвилини;
   якщо над графіком обрано пристрій (ядро, диск, інтерфейс, файлову
-  систему, пул ZFS, jail) — з `/api/detail`. Клік по графіку показує топ процесів на
+  систему, пул чи датасет ZFS, jail) — з `/api/detail`. Клік по графіку показує топ процесів на
   той момент.
 
 Відкриття WebSocket будить цикл, тож рівень переходить на L3 і вибірки
@@ -113,7 +113,7 @@ budyk serve (один процес на сервер)
   пам'ять, swap, середнє навантаження, дисковий I/O, мережа, процеси за
   станами, TCP, UDP і ICMP, заповнення файлових систем (місце та inode),
   синхронізація годинника, ентропія, температура, аптайм, ліміти cgroup
-  контейнера, ZFS (ARC, L2ARC, стан кожного пулу), jails FreeBSD
+  контейнера, ZFS (ARC, L2ARC, стан кожного пулу, I/O кожного датасету), jails FreeBSD
   (кожен jail і CPU та пам'ять його процесів), а також власні
   CPU та RSS budyk; кожне ядро, диск, інтерфейс, файлова система й
   найактивніші процеси за CPU та за пам'яттю — у реальному часі і з
@@ -511,7 +511,7 @@ collection:
 |-------|------------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
 | `standard` | усі групи: наведені вище і `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup`, `zfs`, `jails` |
-| `full` | `standard` і списки окремих об'єктів `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools`, `jails.list` |
+| `full` | `standard` і списки окремих об'єктів `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools`, `jails.list`, `zfs.datasets` |
 
 У списку можна називати набори, групи й списки. Кожен набір містить
 `minimal` (з ним звіряються пороги), а список тягне за собою свою групу
@@ -640,7 +640,7 @@ watch("swap_under_load", {
 | `fs` | `count`, `max_used_percent`, `max_inodes_used_percent`, `present` |
 | `clock` | `offset_ms`, `max_error_ms`, `synced`, `present` |
 | `cgroup` | `memory_limit`, `memory_used` (без неактивного кешу сторінок), `memory_available`, `memory_available_percent`, `memory_limited`, `cpu_limit` (у CPU), `cpu_percent` (від ліміту), `cpu_throttled_percent` (від періодів квоти), `oom_kills` (від попереднього тіку), `present`: cgroup, у якій працює budyk, у контейнері — контейнерна (Linux, cgroup v2 або v1). Кожен ліміт — найменший із власного й батьківських і не більший, ніж є в хоста: без ліміту це пам'ять і CPU хоста, а `memory_limited` / `cpu_limited` хибні. `mem` і `cpu` лишаються хостовими |
-| `zfs` | `arc_size`, `arc_target` (розмір, до якого прямує ARC), `arc_min`, `arc_max`, `arc_hits_per_sec`, `arc_misses_per_sec`, `arc_hit_percent` (частка влучань серед звернень від попереднього тіку; 100, якщо звернень не було), `l2_size`, `l2_hits_per_sec`, `l2_misses_per_sec` (L2ARC: 0, якщо його немає), `pools` (імпортовані пули), `pools_unhealthy` (ті, чий стан не `ONLINE`), `present` (хибне, якщо ZFS не завантажено) |
+| `zfs` | `arc_size`, `arc_target` (розмір, до якого прямує ARC), `arc_min`, `arc_max`, `arc_hits_per_sec`, `arc_misses_per_sec`, `arc_hit_percent` (частка влучань серед звернень від попереднього тіку; 100, якщо звернень не було), `l2_size`, `l2_hits_per_sec`, `l2_misses_per_sec` (L2ARC: 0, якщо його немає), `pools` (імпортовані пули), `pools_unhealthy` (ті, чий стан не `ONLINE`), `datasets` (ті, що мають лічильники I/O: змонтована файлова система, том, змонтований знімок), `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec` (їхній I/O разом, як його просять застосунки: читання, на яке відповів ARC, рахується, запис — у момент запису, до стиснення; датасет, новий від попереднього тіку чи змонтований наново, нічого не додає), `present` (хибне, якщо ZFS не завантажено) |
 | `jails` | `count` (jail, що завершується, не входить), `vnet` (ті, що мають власний мережевий стек), `processes` (у jail), `cpu_percent` (їхній, від CPU хоста, від попереднього тіку), `rss_bytes` (сума: сторінка, спільна для двох процесів, рахується двічі), `present` (хибне на Linux). FreeBSD: budyk не від root на системі, що ховає чужі процеси (`security.bsd.see_other_uids` чи `see_other_gids` 0, `see_jail_proc` 0, mac_seeotheruids), групу пропускає |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | число |
@@ -661,12 +661,14 @@ watch("swap_under_load", {
 `threads`, `cpu_percent` — частка одного CPU за останній інтервал,
 `rss_bytes`; потоки ядра не входять), `zfs.pools["tank"]` (`state`:
 `ONLINE`, `DEGRADED`, `FAULTED`, `OFFLINE`, `REMOVED`, `UNAVAIL`,
-`SUSPENDED`, як їх називає ZFS; `online`) і `jails.list["www"]` (`jid`,
+`SUSPENDED`, як їх називає ZFS; `online`), `zfs.datasets["tank/home"]`
+(`read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`,
+`writes_per_sec`; ім'я знімка — з його `@`) і `jails.list["www"]` (`jid`,
 `hostname`, `path`, `vnet`, `processes`, `cpu_percent` від CPU хоста,
 `rss_bytes`). `disk.devices`, `net.interfaces`, `fs.mounts`,
-`zfs.pools` і `jails.list` містять перші 256 кожного
-виду в порядку ядра (пули — за іменем, jails — за jid), а підсумки
-дисків і мережі враховують 1024 пристрої кожного виду; якщо їх більше,
+`zfs.pools`, `zfs.datasets` і `jails.list` містять перші 256 кожного
+виду в порядку ядра (пули й датасети — за іменем, jails — за jid), а підсумки
+дисків, мережі й датасетів враховують 1024 пристрої чи датасети кожного виду; якщо їх більше,
 про це один раз пише журнал. Пристрою, якого
 вже немає, відповідає `nil`; обходити — через `ipairs` / `pairs`:
 
@@ -788,7 +790,7 @@ budyk fsck --repair /var/db/budyk      # коли демон зупинено
 
 ### Історія по сутностях
 
-Кожне ядро, диск, інтерфейс, файлова система, пул ZFS і jail, а також топ
+Кожне ядро, диск, інтерфейс, файлова система, пул і датасет ZFS і jail, а також топ
 процесів, зберігаються у двох власних кільцях: `tier2-detail.ring` з кроком L2 і
 `tier3-detail.ring` з кроком L1 (`storage.tier2_detail_max_mb`, 100, і
 `tier3_detail_max_mb`, 50; 0 вимикає кільце). Тік зберігає ті списки,
@@ -798,7 +800,7 @@ budyk fsck --repair /var/db/budyk      # коли демон зупинено
 рівень або працював рівень, налаштований їх читати. L3 і користувацькі
 рівні згортаються в один тік на інтервал L2 і на інтервал L1: для
 кожної сутності — середнє швидкостей і відсотків, найбільша
-заповненість файлової системи, найгірший стан пулу, середні CPU і RSS
+заповненість файлової системи, найгірший стан пулу, середній I/O датасету, середні CPU і RSS
 jail і найбільше його процесів, топ-10 процесів за середнім CPU і за
 найбільшим RSS. Записи по 1 КіБ; тік невеликого сервера займає три-чотири,
 тож 100 МіБ вміщують приблизно тиждень його тіків L2.
@@ -845,7 +847,7 @@ alert channel(s)» лічить лише канали, які можуть на�
 | `POST` | `/api/auth/logout` | ні | завершує сесію |
 | `GET` | `/api/samples` | так | 300 найновіших вибірок з буфера в пам'яті (розмір catch-up); `?last=N` — N найновіших, до розміру буфера |
 | `GET` | `/api/range` | так | збережена історія: `since`, `until` (наносекунди від епохи), `limit` (до 5000), а також або `level` (`L1`–`L3`, ім'я користувацького рівня або `all` — усі рівні, злиті й проріджені на все вікно), або `tier` (`1` — вибірки L3, `2` — L2, `3` — L1) |
-| `GET` | `/api/detail` | так | історія по сутностях: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails"}]}`, кожен список як у живому `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails` через кому або імена з правил), `name` (одна сутність: номер ядра, ім'я диска чи інтерфейсу, точка монтування, ім'я процесу, пулу чи jail; percent-encoded), `since`, `until`, `level` (`all` — типово, `L2` або `L1`), `limit` (тіки, типово 300, до 2000, менше, коли вони широкі: загалом близько 10 000 рядків) |
+| `GET` | `/api/detail` | так | історія по сутностях: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails","datasets"}]}`, кожен список як у живому `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails`, `datasets` через кому або імена з правил), `name` (одна сутність: номер ядра, ім'я диска чи інтерфейсу, точка монтування, ім'я процесу, пулу, jail чи датасету; percent-encoded), `since`, `until`, `level` (`all` — типово, `L2` або `L1`), `limit` (тіки, типово 300, до 2000, менше, коли вони широкі: загалом близько 10 000 рядків) |
 | `GET` | `/api/alerts` | так | останні 100 сповіщень (лише в пам'яті), від давніших: `ts`, `severity`, `rule`, `message`; нові також надходять через `/api/ws` як `{"alerts":[...]}` |
 | `GET` | `/api/levels` | так | усі рівні: `id` (значення поля `level` у вибірці), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false для L1 і L2 у режимі on-demand), `metrics` (його набір, іменами) |
 | `POST` | `/api/suggest` | так | запускає підказки правил за вікно `window` (типово `7d`, до року), лише з того самого origin: 202 або 409, поки йде попередній запуск |
@@ -862,10 +864,11 @@ alert channel(s)» лічить лише канали, які можуть на�
 - **Підсумки:** усіх груп, як-от `budyk_cpu_usage_percent`,
   `budyk_memory_available_bytes`, `budyk_disk_read_bytes_per_second` і
   `budyk_zfs_pools_unhealthy`.
-- **Списки:** кожне ядро, диск, інтерфейс, файлова система, пул ZFS і
-  jail, окремим рядом із мітками:
+- **Списки:** кожне ядро, диск, інтерфейс, файлова система, пул і
+  датасет ZFS і jail, окремим рядом із мітками:
   `budyk_disk_device_busy_percent{device="sda"}`,
   `budyk_filesystem_used_percent{mountpoint="/",fstype="ext4",device="/dev/sda1"}`,
+  `budyk_zfs_dataset_write_bytes_per_second{dataset="tank/home"}`,
   `budyk_jail_cpu_percent{jail="www"}`.
 
 Топ процесів не віддається: їхні pid з'являються і зникають.

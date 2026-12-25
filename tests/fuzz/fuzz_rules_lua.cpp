@@ -73,6 +73,9 @@ void fill_detail(budyk_detail_c* d) {
     d->npools = 1;
     std::snprintf(d->pools[0].name, sizeof(d->pools[0].name), "tank");
     std::snprintf(d->pools[0].state, sizeof(d->pools[0].state), "DEGRADED");
+    d->ndatasets = 1;
+    std::snprintf(d->datasets[0].name, sizeof(d->datasets[0].name), "tank/home dir");
+    d->datasets[0].write_bytes_per_sec = 1u << 20;
 }
 
 void engine(LuaEngine* e) {

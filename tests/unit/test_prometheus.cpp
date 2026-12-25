@@ -356,7 +356,8 @@ int main() {
         s.cpu.user_percent = std::numeric_limits<double>::infinity();
         s.cpu.system_percent = -std::numeric_limits<double>::infinity();
         s.zfs.present = true; s.zfs.pools = 2; s.zfs.pools_unhealthy = 1; s.zfs.arc_size = 123;
-        d->collected = kDetailCores | kDetailDisks | kDetailPools;
+        s.zfs.datasets = 2; s.zfs.write_bytes_per_sec = 1048576; s.zfs.reads_per_sec = 2.5;
+        d->collected = kDetailCores | kDetailDisks | kDetailPools | kDetailDatasets;
         d->ncores = 1;
         d->cores[0] = budyk_core_c{55, 0, 0, 0, 0, 0, 45, 5};
         d->ndisks = 3;
@@ -374,6 +375,14 @@ int main() {
         std::strcpy(d->pools[0].state, "DEGRADED");
         std::strcpy(d->pools[1].name, "my.pool");
         std::strcpy(d->pools[1].state, "ONLINE");
+        d->ndatasets = 2;
+        d->datasets[0] = budyk_dataset_c{};
+        std::strcpy(d->datasets[0].name, "tank/home \"dir\"");
+        d->datasets[0].write_bytes_per_sec = 1048576;
+        d->datasets[0].writes_per_sec = 8;
+        d->datasets[1] = budyk_dataset_c{};
+        std::strcpy(d->datasets[1].name, "tank/vm@snap");
+        d->datasets[1].reads_per_sec = 2.5;
         m.update(s, d.get());
 
         MetricsInfo info;
@@ -395,6 +404,15 @@ int main() {
         assert(has(t, "budyk_zfs_pool_state{pool=\"tank\",state=\"DEGRADED\"} 1"));
         assert(has(t, "budyk_zfs_pool_online{pool=\"tank\"} 0"));
         assert(has(t, "budyk_zfs_pool_online{pool=\"my.pool\"} 1"));
+        assert(has(t, "budyk_zfs_datasets 2"));
+        assert(has(t, "budyk_zfs_write_bytes_per_second 1048576"));
+        assert(has(t, "budyk_zfs_reads_per_second 2.5"));
+        assert(has(t, "budyk_zfs_read_bytes_per_second 0"));
+        assert(has(t, "budyk_zfs_dataset_write_bytes_per_second{dataset=\"tank/home \\\"dir\\\"\"} 1048576"));
+        assert(has(t, "budyk_zfs_dataset_writes_per_second{dataset=\"tank/home \\\"dir\\\"\"} 8"));
+        assert(has(t, "budyk_zfs_dataset_reads_per_second{dataset=\"tank/vm@snap\"} 2.5"));
+        assert(has(t, "budyk_zfs_dataset_read_bytes_per_second{dataset=\"tank/vm@snap\"} 0"));
+        assert(has(t, "budyk_last_read_timestamp_seconds{group=\"zfs.datasets\"} 800.000"));
         assert(has(t, "budyk_group_present{group=\"zfs\"} 1"));
         // The disk group's totals, read: none for a disk group whose
         // count is 0 but the gauges.
@@ -416,6 +434,7 @@ int main() {
         d->ncores = BUDYK_MAX_CORES;
         for (uint32_t i = 0; i < BUDYK_MAX_CORES; ++i) d->cores[i] = budyk_core_c{1, 1, 1, 1, 1, 1, 1, i};
         d->ndisks = d->nifaces = d->nmounts = d->npools = d->njails = BUDYK_MAX_ENTITIES;
+        d->ndatasets = BUDYK_MAX_ENTITIES;
         for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
             const std::string n = "e" + std::to_string(i);
             d->disks[i] = budyk_disk_dev_c{};
@@ -431,6 +450,10 @@ int main() {
             std::strcpy(d->pools[i].state, "ONLINE");
             d->jails[i] = budyk_jail_c{};
             std::snprintf(d->jails[i].name, sizeof(d->jails[i].name), "%s", n.c_str());
+            d->datasets[i] = budyk_dataset_c{};
+            std::memset(d->datasets[i].name, 'd', 255);
+            d->datasets[i].name[255] = '\0';
+            std::snprintf(d->datasets[i].name + 240, 16, "%s", n.c_str());
         }
         big.update(s, d.get());
         MetricsInfo info;
@@ -439,6 +462,8 @@ int main() {
         validate(t);
         assert(has(t, "budyk_cpu_core_usage_percent{cpu=\"1023\"} 1"));
         assert(has(t, "budyk_network_interface_up{interface=\"e255\"} 0"));
+        assert(has(t, "budyk_zfs_dataset_writes_per_second{dataset=\"" + std::string(240, 'd') +
+                          "e255\"} 0"));
         assert(has(t, "budyk_self_resident_bytes 1"));
         assert(has(t, "budyk_entropy_available_bits 0"));
         assert(has(t, "budyk_cgroup_cpu_limited 0"));

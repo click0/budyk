@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // What the Linux and FreeBSD ZFS collectors share (src/collector/zfs_common.c):
-// arcstats' lines, a pool's state kstat, the ARC's rates and the pools'
-// counts. On both platforms.
+// arcstats' lines, a pool's state kstat, the ARC's rates, the pools'
+// counts, an objset kstat's lines and the datasets' rates. On both
+// platforms.
 
 #include "core/sample_c.h"
 
@@ -15,6 +16,22 @@
 namespace {
 
 bool near(double a, double b) { return std::fabs(a - b) < 1e-9; }
+
+budyk_objset_c objset(const char* name, uint64_t reads, uint64_t nread, uint64_t writes,
+                      uint64_t nwritten) {
+    budyk_objset_c o;
+    std::memset(&o, 0, sizeof(o));
+    if (name != nullptr) {
+        std::snprintf(o.name, sizeof(o.name), "%s", name);
+        o.found |= BUDYK_OBJSET_NAME;
+    }
+    o.reads = reads;
+    o.nread = nread;
+    o.writes = writes;
+    o.nwritten = nwritten;
+    o.found |= BUDYK_OBJSET_COUNTERS;
+    return o;
+}
 
 std::string state_of(const char* text) {
     char out[16];
@@ -182,6 +199,212 @@ int main() {
         }
         budyk_zfs_sysctl_unescape(esc.c_str(), out, sizeof(out));
         assert(plain == out);
+    }
+
+    // 6. An objset kstat's lines (Linux): the dataset's name, the rest of
+    //    its line after the type's padding, blanks included; the four
+    //    counters; the kstat's header lines, the other fields (OpenZFS
+    //    2.2 has zil_* and nunlink*), a name that only starts like one, a
+    //    value that is not a whole decimal uint64, a name of another type
+    //    are not readings.
+    {
+        budyk_objset_c o;
+        std::memset(&o, 0, sizeof(o));
+        assert(budyk_zfs_objset_line("31 1 0x01 7 2160 5214600715 5368281209\n", &o) == 0);
+        assert(budyk_zfs_objset_line("name                            type data\n", &o) == 0);
+        assert(budyk_zfs_objset_line("dataset_name                    7    rpool/ROOT/ubuntu\n", &o) == 1);
+        assert(std::strcmp(o.name, "rpool/ROOT/ubuntu") == 0 && o.found == BUDYK_OBJSET_NAME);
+        // Blanks are a dataset's own, at the start of a component too.
+        assert(budyk_zfs_objset_line("dataset_name                    7     lead/a b \n", &o) == 1);
+        assert(std::strcmp(o.name, " lead/a b ") == 0);
+        assert(budyk_zfs_objset_line("dataset_name 7    tank/x@snap", &o) == 1);   // no newline
+        assert(std::strcmp(o.name, "tank/x@snap") == 0);
+        assert(budyk_zfs_objset_line("dataset_name                    4    123\n", &o) == 0);
+        assert(budyk_zfs_objset_line("dataset_name                    7    \n", &o) == 0);
+        assert(budyk_zfs_objset_line("dataset_name                    7", &o) == 0);
+        assert(std::strcmp(o.name, "tank/x@snap") == 0);
+        assert(budyk_zfs_objset_line("writes                          4    47\n", &o) == 1);
+        assert(budyk_zfs_objset_line("nwritten                        4    13424\n", &o) == 1);
+        assert(budyk_zfs_objset_line("reads                           4    264\n", &o) == 1);
+        assert(budyk_zfs_objset_line("nread                           4    1063552\n", &o) == 1);
+        assert(o.writes == 47 && o.nwritten == 13424 && o.reads == 264 && o.nread == 1063552);
+        assert(o.found == (BUDYK_OBJSET_NAME | BUDYK_OBJSET_COUNTERS));
+        assert(budyk_zfs_objset_line("nunlinks                        4    4\n", &o) == 0);
+        assert(budyk_zfs_objset_line("zil_commit_count                4    9\n", &o) == 0);
+        assert(budyk_zfs_objset_line("readsx                          4    1\n", &o) == 0);
+        assert(budyk_zfs_objset_line("reads                           4    -1\n", &o) == 0);
+        assert(budyk_zfs_objset_line("reads                           4    12x\n", &o) == 0);
+        assert(budyk_zfs_objset_line("reads                           4    99999999999999999999\n", &o) == 0);
+        assert(budyk_zfs_objset_line("reads                           4\n", &o) == 0);
+        assert(budyk_zfs_objset_line("reads                                \n", &o) == 0);
+        assert(budyk_zfs_objset_line("reads x 5\n", &o) == 0);
+        assert(budyk_zfs_objset_line("", &o) == 0);
+        assert(budyk_zfs_objset_line(nullptr, &o) == 0 && budyk_zfs_objset_line("reads 4 1", nullptr) == 0);
+        assert(o.reads == 264);
+        assert(budyk_zfs_objset_line("reads                           4    18446744073709551615\n", &o) == 1);
+        assert(o.reads == UINT64_MAX);
+        // A name past 255 bytes (none is: ZFS's limit) is cut to fit.
+        const std::string longer = "dataset_name                    7    " + std::string(300, 'n') + "\n";
+        assert(budyk_zfs_objset_line(longer.c_str(), &o) == 1);
+        assert(std::strlen(o.name) == 255);
+    }
+
+    // 7. An objset kstat's name: "objset-0x" and up to 16 hex digits.
+    {
+        uint64_t id = 7;
+        assert(budyk_zfs_objset_id("objset-0x36", &id) == 1 && id == 0x36);
+        assert(budyk_zfs_objset_id("objset-0xFFFFffffFFFFffff", &id) == 1 && id == UINT64_MAX);
+        assert(budyk_zfs_objset_id("objset-0x0", &id) == 1 && id == 0);
+        id = 7;
+        assert(budyk_zfs_objset_id("objset-0x", &id) == 0);
+        assert(budyk_zfs_objset_id("objset-0x1ffffffffffffffff", &id) == 0);
+        assert(budyk_zfs_objset_id("objset-0x36 ", &id) == 0);
+        assert(budyk_zfs_objset_id("objset-0xg", &id) == 0);
+        assert(budyk_zfs_objset_id("objset-36", &id) == 0);
+        assert(budyk_zfs_objset_id("state", &id) == 0);
+        assert(budyk_zfs_objset_id(nullptr, &id) == 0 && budyk_zfs_objset_id("objset-0x1", nullptr) == 0);
+        assert(id == 7);
+    }
+
+    // 8. The key: the pool and the number both tell datasets apart.
+    {
+        const uint64_t k = budyk_zfs_dataset_key("tank", 0x36);
+        assert(k == budyk_zfs_dataset_key("tank", 0x36));
+        assert(k != budyk_zfs_dataset_key("tank", 0x37));
+        assert(k != budyk_zfs_dataset_key("tanks", 0x36));
+        assert(k != budyk_zfs_dataset_key("back", 0x36));
+        assert(budyk_zfs_dataset_key("", 0) != budyk_zfs_dataset_key("", 1));
+        assert(budyk_zfs_dataset_key(nullptr, 5) == budyk_zfs_dataset_key("", 5));
+    }
+
+    // 9. A read of the datasets: each one's rates since the previous read
+    //    of its key, the totals what each moved, summed. A first read is
+    //    no rates; a dataset new since the last read, or whose counter
+    //    went back (unmounted and mounted again: the kstat made anew),
+    //    moves nothing; one gone is gone. The list is by name; a dataset
+    //    without every counter is left out, one without its name is
+    //    counted but not listed.
+    {
+        std::unique_ptr<budyk_zfs_ctx_c> ctx(new budyk_zfs_ctx_c());
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        budyk_zfs_c z;
+        std::memset(&z, 0, sizeof(z));
+        const uint64_t a = budyk_zfs_dataset_key("tank", 0x36);
+        const uint64_t b = budyk_zfs_dataset_key("tank", 0x81);
+        const uint64_t c = budyk_zfs_dataset_key("back", 0x36);
+
+        budyk_zfs_datasets_begin(ctx.get(), 10000000000ULL);
+        budyk_objset_c oa = objset("tank/www", 100, 1000000, 50, 2000000);
+        budyk_objset_c ob = objset("tank/db", 10, 4096, 20, 8192);
+        budyk_zfs_add_dataset(ctx.get(), &z, d.get(), a, &oa);
+        budyk_zfs_add_dataset(ctx.get(), &z, d.get(), b, &ob);
+        budyk_objset_c partial = objset("tank/half", 1, 1, 1, 1);
+        partial.found &= ~BUDYK_OBJSET_NWRITTEN;
+        budyk_zfs_add_dataset(ctx.get(), &z, d.get(), c, &partial);
+        budyk_zfs_datasets_end(ctx.get(), &z, d.get());
+        assert(z.datasets == 2 && d->ndatasets == 2);
+        assert(std::strcmp(d->datasets[0].name, "tank/db") == 0);
+        assert(std::strcmp(d->datasets[1].name, "tank/www") == 0);
+        assert(d->datasets[1].read_bytes_per_sec == 0 && d->datasets[1].writes_per_sec == 0.0);
+        assert(z.read_bytes_per_sec == 0 && z.write_bytes_per_sec == 0 && z.reads_per_sec == 0.0);
+        assert(ctx->nds[ctx->ds_cur] == 2);
+
+        // 2 s later: www read 1 MB in 100 reads, wrote 4 MB in 50 writes;
+        // db is gone; back's dataset (no name: FreeBSD without the list)
+        // is new; tank/db's number now has a counter that went back.
+        std::memset(&z, 0, sizeof(z));
+        d->ndatasets = 0;
+        budyk_zfs_datasets_begin(ctx.get(), 12000000000ULL);
+        oa = objset("tank/www", 200, 2000000, 100, 6000000);
+        budyk_objset_c oc = objset(nullptr, 5, 5, 5, 5);
+        ob = objset("tank/db", 1, 1, 30, 9000);           // reads went back
+        budyk_zfs_add_dataset(ctx.get(), &z, d.get(), a, &oa);
+        budyk_zfs_add_dataset(ctx.get(), &z, d.get(), c, &oc);
+        budyk_zfs_add_dataset(ctx.get(), &z, d.get(), b, &ob);
+        budyk_zfs_datasets_end(ctx.get(), &z, d.get());
+        assert(z.datasets == 3 && d->ndatasets == 2);
+        const budyk_dataset_c& db = d->datasets[0];
+        const budyk_dataset_c& www = d->datasets[1];
+        assert(std::strcmp(www.name, "tank/www") == 0);
+        assert(www.read_bytes_per_sec == 500000 && www.write_bytes_per_sec == 2000000);
+        assert(near(www.reads_per_sec, 50.0) && near(www.writes_per_sec, 25.0));
+        assert(std::strcmp(db.name, "tank/db") == 0);
+        assert(db.read_bytes_per_sec == 0 && near(db.reads_per_sec, 0.0));
+        assert(db.write_bytes_per_sec == 404 && near(db.writes_per_sec, 5.0));
+        assert(z.read_bytes_per_sec == 500000 && z.write_bytes_per_sec == 2000404);
+        assert(near(z.reads_per_sec, 50.0) && near(z.writes_per_sec, 30.0));
+
+        // A read not ended is not one: the next has the interval and the
+        // counters of the last one ended.
+        budyk_zfs_datasets_begin(ctx.get(), 13000000000ULL);
+        budyk_objset_c junk = objset("tank/www", 999999, 999999, 999999, 999999);
+        budyk_zfs_add_dataset(ctx.get(), &z, nullptr, a, &junk);
+        std::memset(&z, 0, sizeof(z));
+        budyk_zfs_datasets_begin(ctx.get(), 16000000000ULL);
+        oa = objset("tank/www", 260, 2400000, 100, 6000000);
+        budyk_zfs_add_dataset(ctx.get(), &z, nullptr, a, &oa);
+        budyk_zfs_datasets_end(ctx.get(), &z, nullptr);
+        assert(z.datasets == 1 && z.read_bytes_per_sec == 100000 && near(z.reads_per_sec, 15.0));
+        assert(z.write_bytes_per_sec == 0 && z.writes_per_sec == 0.0);
+
+        // A clock that went back between reads: no rates, as a first read.
+        std::memset(&z, 0, sizeof(z));
+        budyk_zfs_datasets_begin(ctx.get(), 15000000000ULL);
+        oa = objset("tank/www", 300, 3000000, 100, 6000000);
+        budyk_zfs_add_dataset(ctx.get(), &z, d.get(), a, &oa);
+        budyk_zfs_datasets_end(ctx.get(), &z, d.get());
+        assert(z.read_bytes_per_sec == 0 && z.reads_per_sec == 0.0);
+
+        // Forgotten (ZFS unloaded): the next read is a first one.
+        budyk_zfs_datasets_forget(ctx.get());
+        std::memset(&z, 0, sizeof(z));
+        budyk_zfs_datasets_begin(ctx.get(), 20000000000ULL);
+        oa = objset("tank/www", 400, 4000000, 100, 6000000);
+        budyk_zfs_add_dataset(ctx.get(), &z, nullptr, a, &oa);
+        budyk_zfs_datasets_end(ctx.get(), &z, nullptr);
+        assert(z.datasets == 1 && z.read_bytes_per_sec == 0 && z.reads_per_sec == 0.0);
+    }
+
+    // 10. More datasets than the lists hold (BUDYK_MAX_ENTITIES listed)
+    //     and than the totals follow (BUDYK_MAX_COUNTED): every one is
+    //     counted; past the first BUDYK_MAX_COUNTED a dataset's counters
+    //     are not kept, so it moves nothing at the next read. The
+    //     counters are found by key whatever the order they come in.
+    {
+        std::unique_ptr<budyk_zfs_ctx_c> ctx(new budyk_zfs_ctx_c());
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        const uint32_t kMany = BUDYK_MAX_COUNTED + 10;
+        for (int round = 0; round < 2; ++round) {
+            budyk_zfs_c z;
+            std::memset(&z, 0, sizeof(z));
+            d->ndatasets = 0;
+            budyk_zfs_datasets_begin(ctx.get(), round == 0 ? 1000000000ULL : 2000000000ULL);
+            for (uint32_t k = 0; k < kMany; ++k) {
+                // The second round in the other order.
+                const uint32_t i = round == 0 ? k : kMany - 1 - k;
+                char name[32];
+                std::snprintf(name, sizeof(name), "tank/d%05u", i);
+                budyk_objset_c o = objset(name, 0, (uint64_t)round * 1000, 0, 0);
+                budyk_zfs_add_dataset(ctx.get(), &z, d.get(), budyk_zfs_dataset_key("tank", i), &o);
+            }
+            budyk_zfs_datasets_end(ctx.get(), &z, d.get());
+            assert(z.datasets == kMany && d->ndatasets == BUDYK_MAX_ENTITIES);
+            assert(ctx->nds[ctx->ds_cur] == BUDYK_MAX_COUNTED);
+            for (uint32_t i = 1; i < d->ndatasets; ++i) {
+                assert(std::strcmp(d->datasets[i - 1].name, d->datasets[i].name) < 0);
+            }
+            if (round == 1) {
+                // The first round kept d00000 .. d01023: they move, in
+                // whatever order they come; the ten past them do not.
+                assert(z.read_bytes_per_sec == (uint64_t)BUDYK_MAX_COUNTED * 1000);
+                // Listed: the first BUDYK_MAX_ENTITIES that came (d01033
+                // down to d00778), by name.
+                assert(std::strcmp(d->datasets[0].name, "tank/d00778") == 0);
+                assert(d->datasets[0].read_bytes_per_sec == 1000);
+                const budyk_dataset_c& last = d->datasets[BUDYK_MAX_ENTITIES - 1];
+                assert(std::strcmp(last.name, "tank/d01033") == 0 && last.read_bytes_per_sec == 0);
+            }
+        }
     }
 
     std::printf("test_zfs_common: PASS\n");

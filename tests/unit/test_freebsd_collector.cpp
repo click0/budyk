@@ -607,15 +607,16 @@ int main() {
     // 18. ZFS: with zfs.ko loaded, the ARC's limits are the sysctls',
     //     the second read has rates, and each pool listed has a state
     //     (the state kstat found by walking the OIDs: sysctl -a does not
-    //     list it); without it, present = 0 and no error. The pools
-    //     against zpool(8) are tests/smoke/zfs.sh's.
+    //     list it), each dataset listed a name of its pool's; without it,
+    //     present = 0 and no error. The pools against zpool(8) and the
+    //     datasets' I/O against their kstats are tests/smoke/zfs.sh's.
     {
         uint64_t c_max = 0;
         size_t sz = sizeof(c_max);
         const bool loaded =
             sysctlbyname("kstat.zfs.misc.arcstats.c_max", &c_max, &sz, nullptr, 0) == 0;
-        budyk_zfs_ctx_c ctx;
-        std::memset(&ctx, 0, sizeof(ctx));
+        std::unique_ptr<budyk_zfs_ctx_c> zctx(new budyk_zfs_ctx_c());
+        budyk_zfs_ctx_c& ctx = *zctx;
         std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
         budyk_sample_c s;
         std::memset(&s, 0, sizeof(s));
@@ -634,11 +635,27 @@ int main() {
                 assert(std::strcmp(d->pools[i].state, "UNKNOWN") != 0);
                 if (i > 0) assert(std::strcmp(d->pools[i - 1].name, d->pools[i].name) < 0);
             }
-            std::printf("zfs: %u pool(s), ARC %llu of %llu\n", s.zfs.pools,
-                        static_cast<unsigned long long>(s.zfs.arc_size),
+            // Each dataset is of a pool listed: its name is the pool's, or
+            // starts with it and '/' or '@'.
+            assert(d->ndatasets <= s.zfs.datasets && d->ndatasets <= BUDYK_MAX_ENTITIES);
+            for (uint32_t i = 0; i < d->ndatasets; ++i) {
+                const char* name = d->datasets[i].name;
+                bool of_a_pool = false;
+                for (uint32_t k = 0; k < d->npools; ++k) {
+                    const size_t n = std::strlen(d->pools[k].name);
+                    of_a_pool = of_a_pool || (std::strncmp(name, d->pools[k].name, n) == 0 &&
+                                              (name[n] == '\0' || name[n] == '/' || name[n] == '@'));
+                }
+                assert(of_a_pool);
+                if (i > 0) assert(std::strcmp(d->datasets[i - 1].name, name) < 0);
+            }
+            if (s.zfs.datasets <= BUDYK_MAX_ENTITIES) assert(d->ndatasets == s.zfs.datasets);
+            std::printf("zfs: %u pool(s), %u dataset(s), ARC %llu of %llu\n", s.zfs.pools,
+                        s.zfs.datasets, static_cast<unsigned long long>(s.zfs.arc_size),
                         static_cast<unsigned long long>(s.zfs.arc_max));
         } else {
             assert(s.zfs.pools == 0 && d->npools == 0 && ctx.baseline == 0);
+            assert(s.zfs.datasets == 0 && d->ndatasets == 0);
             std::printf("zfs: not loaded\n");
         }
     }

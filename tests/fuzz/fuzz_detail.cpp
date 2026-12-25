@@ -87,6 +87,7 @@ void one_record(const uint8_t* p, size_t n) {
         back.procs.insert(back.procs.end(), part.procs.begin(), part.procs.end());
         back.pools.insert(back.pools.end(), part.pools.begin(), part.pools.end());
         back.jails.insert(back.jails.end(), part.jails.begin(), part.jails.end());
+        back.datasets.insert(back.datasets.end(), part.datasets.begin(), part.datasets.end());
     }
     assert(back.rows() == t.rows());
     for (size_t i = 0; i < t.disks.size(); ++i) {
@@ -108,6 +109,11 @@ void one_record(const uint8_t* p, size_t n) {
         assert(std::strcmp(back.jails[i].path, t.jails[i].path) == 0);
         assert(back.jails[i].processes == t.jails[i].processes);
         assert(back.jails[i].rss_bytes == t.jails[i].rss_bytes);
+    }
+    for (size_t i = 0; i < t.datasets.size(); ++i) {
+        assert(std::strcmp(back.datasets[i].name, t.datasets[i].name) == 0);
+        assert(back.datasets[i].read_bytes_per_sec == t.datasets[i].read_bytes_per_sec);
+        assert(back.datasets[i].write_bytes_per_sec == t.datasets[i].write_bytes_per_sec);
     }
 }
 

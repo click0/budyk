@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The I/O of each ZFS dataset.** The `zfs` group has the datasets'
+  reads and writes, summed: `datasets` (those the kernel counts: a
+  mounted filesystem, a volume, a mounted snapshot),
+  `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`,
+  `writes_per_sec`. The new list `zfs.datasets` has each dataset by name
+  with its own four rates, so a rule can watch one:
+  `zfs.datasets["tank/db"].write_bytes_per_sec > 100e6`. The counts are
+  the I/O applications ask for, from OpenZFS's objset kstats (Linux:
+  `/proc/spl/kstat/zfs/<pool>/objset-0x<id>`; FreeBSD:
+  `kstat.zfs.<pool>.dataset.objset-0x<id>`): a read the ARC answers
+  counts, and a write counts when it is made, before compression. A
+  dataset new since the last read, or mounted anew, moves nothing. The
+  list is in the `full` set, the live `detail`, `/metrics`
+  (`budyk_zfs_dataset_write_bytes_per_second{dataset="tank/db"}` and
+  three more), the dashboard's ZFS card and history, the TUI and the
+  per-entity history (`/api/detail?kind=datasets`, a dataset's mean I/O
+  per fold). It holds the first 256 datasets by name, and the totals
+  follow 1024.
+
+### Changed
+
+- **Records of 774 bytes (codec v13).** The datasets' totals are
+  appended to the `zfs` group. Rings of 0.8.19 and 0.8.20 (734 bytes)
+  and older ones are converted on start. 0.8.20 refuses the new rings
+  (written by a newer budyk), so going back to it means moving them
+  aside. The detail rings keep their format: a dataset is a row of a new
+  kind, which an older budyk skips.
+
 ## [0.8.20] — 2026-12-25
 
 Three more alert channels: Slack (and Mattermost) through an incoming

@@ -10,9 +10,11 @@
 namespace budyk {
 
 /// CollectContext::cut bits besides the MetricDetail ones: the disk and
-/// the network totals followed BUDYK_MAX_COUNTED devices and there were more.
-constexpr uint32_t kCutDiskTotals = 1u << 16;
-constexpr uint32_t kCutNetTotals  = 1u << 17;
+/// the network totals followed BUDYK_MAX_COUNTED devices, the ZFS
+/// datasets' I/O totals as many datasets, and there were more.
+constexpr uint32_t kCutDiskTotals    = 1u << 16;
+constexpr uint32_t kCutNetTotals     = 1u << 17;
+constexpr uint32_t kCutDatasetTotals = 1u << 18;
 
 /// What the stateful collectors (rates from counter deltas) keep across
 /// ticks. Zero-initialise it before the first tick.
@@ -22,7 +24,9 @@ struct CollectContext {
     budyk_net_ctx_c     net{};
     budyk_netstat_ctx_c netstat{};
     budyk_cgroup_ctx_c  cgroup{};
-    budyk_zfs_ctx_c     zfs{};
+    /// The ARC's and each dataset's previous counters (~80 KB, hence the
+    /// heap).
+    std::unique_ptr<budyk_zfs_ctx_c> zfs{new budyk_zfs_ctx_c()};
     /// The jailed processes' previous CPU times (allocated as they come).
     struct JailsCtxFree {
         void operator()(budyk_jails_ctx_c* c) const {
@@ -57,8 +61,8 @@ struct CollectContext {
     uint32_t fs_unreadable = 0;
     /// What was cut short when last checked, logged when it starts: a
     /// list holds BUDYK_MAX_ENTITIES, the totals follow BUDYK_MAX_COUNTED
-    /// devices of each kind (bits: kCutDiskTotals, kCutNetTotals, and the
-    /// MetricDetail bit of the list). A call that does not read a list or
+    /// devices of each kind (bits: kCutDiskTotals, kCutNetTotals,
+    /// kCutDatasetTotals, and the MetricDetail bit of the list). A call that does not read a list or
     /// a group leaves its bit as it was.
     uint32_t cut = 0;
 };

@@ -48,8 +48,9 @@ int main() {
     assert(ctx.detail->collected == kDetailMounts);
     assert(ctx.detail->baseline ==
            (kDetailCores | kDetailDisks | kDetailInterfaces | kDetailProcesses | kDetailPools |
-            kDetailJails));
+            kDetailJails | kDetailDatasets));
     assert(ctx.detail->nprocs == 0 && ctx.detail->npools == 0 && ctx.detail->njails == 0);
+    assert(ctx.detail->ndatasets == 0);
     assert(ctx.detail->ncores == 0 && ctx.detail->ndisks == 0 && ctx.detail->nifaces == 0);
     assert(ctx.detail->nmounts == s.fs.count);
 
@@ -87,13 +88,14 @@ int main() {
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == kDetailAll);
 
     // 5. standard: every group, no list. A list then needs a tick of its
-    //    own (its rates), the mounts, the pools and the jails excepted
-    //    (their groups read on the tick before).
+    //    own (its rates), the mounts, the pools, the jails and the
+    //    datasets excepted (their groups read on the tick before: the
+    //    datasets' counters are kept whenever the zfs group is read).
     s = tick(&ctx, metric_set_standard());
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == 0);
     s = tick(&ctx, metric_set_full());
     assert(s.groups == kGroupsSelectable &&
-           ctx.detail->collected == (kDetailMounts | kDetailPools | kDetailJails));
+           ctx.detail->collected == (kDetailMounts | kDetailPools | kDetailJails | kDetailDatasets));
 
     // 6. A list brings its group; tcp brings udp and icmp (one read).
     CollectContext c2;

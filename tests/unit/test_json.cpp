@@ -95,6 +95,11 @@ int main() {
         s.zfs.arc_hit_percent      = 95.05;
         s.zfs.pools                = 2;
         s.zfs.pools_unhealthy      = 1;
+        s.zfs.datasets             = 4;
+        s.zfs.read_bytes_per_sec   = 1048576;
+        s.zfs.write_bytes_per_sec  = 2048;
+        s.zfs.reads_per_sec        = 12.5;
+        s.zfs.writes_per_sec       = 0.25;
         s.zfs.present              = true;
         s.jails.count              = 3;
         s.jails.vnet               = 1;
@@ -136,7 +141,9 @@ int main() {
                            "\"arc_min\":0,\"arc_max\":8589934592,\"arc_hits_per_sec\":950.5,"
                            "\"arc_misses_per_sec\":49.5,\"arc_hit_percent\":95.05,\"l2_size\":0,"
                            "\"l2_hits_per_sec\":0,\"l2_misses_per_sec\":0,\"pools\":2,"
-                           "\"pools_unhealthy\":1,\"present\":true},\"jails\":{"));
+                           "\"pools_unhealthy\":1,\"datasets\":4,\"read_bytes_per_sec\":1048576,"
+                           "\"write_bytes_per_sec\":2048,\"reads_per_sec\":12.5,"
+                           "\"writes_per_sec\":0.25,\"present\":true},\"jails\":{"));
         assert(contains(j, "\"jails\":{\"count\":3,\"vnet\":1,\"processes\":42,"
                            "\"cpu_percent\":12.5,\"rss_bytes\":1073741824,\"present\":true},"
                            "\"uptime_seconds\":7200.5}"));
@@ -342,11 +349,12 @@ int main() {
         d->ncores = d->ndisks = d->nifaces = d->nmounts = 0;
         assert(detail_to_json(*d) ==
                "{\"collected\":[],\"cores\":[],\"disks\":[],\"interfaces\":[],\"filesystems\":[],"
-               "\"processes\":[],\"pools\":[],\"jails\":[]}");
+               "\"processes\":[],\"pools\":[],\"jails\":[],\"datasets\":[]}");
         d->collected = kDetailAll;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"cpu.cores\",\"disk.devices\","
                                             "\"net.interfaces\",\"fs.mounts\",\"proc.top\","
-                                            "\"zfs.pools\",\"jails.list\"],\"cores\":[]"));
+                                            "\"zfs.pools\",\"jails.list\",\"zfs.datasets\"],"
+                                            "\"cores\":[]"));
         // The processes: names escaped (not UTF-8 included), the state a
         // letter.
         d->nprocs = 2;
@@ -356,7 +364,8 @@ int main() {
                         "\"processes\":[{\"pid\":77,\"name\":\"bad\\ufffd\\\"name\",\"state\":\"R\","
                         "\"threads\":3,\"cpu_percent\":12.5,\"rss_bytes\":4096},"
                         "{\"pid\":1,\"name\":\"init\",\"state\":\"\",\"threads\":1,"
-                        "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[],\"jails\":[]}"));
+                        "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[],\"jails\":[],"
+                        "\"datasets\":[]}"));
         d->nprocs = 0;
         // The pools: a name escaped as the others are (a pool's name is
         // ASCII to ZFS, but the kstat directory's is anyone's bytes).
@@ -365,7 +374,8 @@ int main() {
         d->pools[1] = budyk_pool_c{ "back\"up.1", "DEGRADED" };
         assert(contains(detail_to_json(*d),
                         "\"pools\":[{\"name\":\"tank\",\"state\":\"ONLINE\"},"
-                        "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}],\"jails\":[]}"));
+                        "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}],\"jails\":[],"
+                        "\"datasets\":[]}"));
         d->npools = 0;
         // The jails: their names, hostnames and paths are anyone's bytes
         // (jail(8) takes them as given), escaped and made valid UTF-8.
@@ -387,8 +397,27 @@ int main() {
                         "\"path\":\"/jails/www\",\"vnet\":true,\"processes\":12,"
                         "\"cpu_percent\":2.5,\"rss_bytes\":1048576},"
                         "{\"jid\":7,\"name\":\"b\\\"ad\\ufffd\",\"hostname\":\"\",\"path\":\"\","
-                        "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0}]}"));
+                        "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0}],"
+                        "\"datasets\":[]}"));
         d->njails = 0;
+        // The datasets: a name is the dataset's, blanks and all (ZFS
+        // allows them), escaped as the others are.
+        d->ndatasets = 2;
+        d->datasets[0] = budyk_dataset_c{};
+        std::snprintf(d->datasets[0].name, sizeof(d->datasets[0].name), "tank/home dir");
+        d->datasets[0].read_bytes_per_sec  = 4096;
+        d->datasets[0].write_bytes_per_sec = 1048576;
+        d->datasets[0].reads_per_sec       = 1.5;
+        d->datasets[0].writes_per_sec      = 256.0;
+        d->datasets[1] = budyk_dataset_c{};
+        std::snprintf(d->datasets[1].name, sizeof(d->datasets[1].name), "tank/b\"ad\xFF@snap");
+        assert(contains(detail_to_json(*d),
+                        "\"jails\":[],\"datasets\":[{\"name\":\"tank/home dir\","
+                        "\"read_bytes_per_sec\":4096,\"write_bytes_per_sec\":1048576,"
+                        "\"reads_per_sec\":1.5,\"writes_per_sec\":256},"
+                        "{\"name\":\"tank/b\\\"ad\\ufffd@snap\",\"read_bytes_per_sec\":0,"
+                        "\"write_bytes_per_sec\":0,\"reads_per_sec\":0,\"writes_per_sec\":0}]}"));
+        d->ndatasets = 0;
         d->collected = kDetailDisks | kDetailMounts;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"disk.devices\",\"fs.mounts\"],\"cores\""));
         d->baseline = kDetailCores | kDetailInterfaces;

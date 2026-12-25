@@ -23,6 +23,7 @@ uint32_t kind_bit(uint8_t kind) {
         case DetailKind::Process:   return kDetailProcesses;
         case DetailKind::Pool:      return kDetailPools;
         case DetailKind::Jail:      return kDetailJails;
+        case DetailKind::Dataset:   return kDetailDatasets;
     }
     return 0;
 }
@@ -144,6 +145,11 @@ void body_of(const budyk_jail_c& j, Body* b) {
     b->f32(j.cpu_percent);
     b->u64(j.rss_bytes);
 }
+void body_of(const budyk_dataset_c& x, Body* b) {
+    b->str(x.name, sizeof(x.name));
+    b->u64(x.read_bytes_per_sec); b->u64(x.write_bytes_per_sec);
+    b->f32(x.reads_per_sec);      b->f32(x.writes_per_sec);
+}
 
 // Records of one tick, built one after another in *out.
 class Packer {
@@ -210,7 +216,7 @@ bool DetailTick::empty() const { return rows() == 0; }
 
 size_t DetailTick::rows() const {
     return cores.size() + disks.size() + ifaces.size() + mounts.size() + procs.size() +
-           pools.size() + jails.size();
+           pools.size() + jails.size() + datasets.size();
 }
 
 void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) {
@@ -220,6 +226,7 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
     };
     out->cores.clear(); out->disks.clear(); out->ifaces.clear();
     out->mounts.clear(); out->procs.clear(); out->pools.clear(); out->jails.clear();
+    out->datasets.clear();
     if ((have & kDetailCores) != 0)      take(&out->cores,  d.cores,  d.ncores,  BUDYK_MAX_CORES);
     if ((have & kDetailDisks) != 0)      take(&out->disks,  d.disks,  d.ndisks,  BUDYK_MAX_ENTITIES);
     if ((have & kDetailInterfaces) != 0) take(&out->ifaces, d.ifaces, d.nifaces, BUDYK_MAX_ENTITIES);
@@ -229,6 +236,9 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
     }
     if ((have & kDetailPools) != 0)      take(&out->pools,  d.pools,  d.npools,  BUDYK_MAX_ENTITIES);
     if ((have & kDetailJails) != 0)      take(&out->jails,  d.jails,  d.njails,  BUDYK_MAX_ENTITIES);
+    if ((have & kDetailDatasets) != 0) {
+        take(&out->datasets, d.datasets, d.ndatasets, BUDYK_MAX_ENTITIES);
+    }
 }
 
 int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* records) {
@@ -241,6 +251,7 @@ int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* record
     pk.add(DetailKind::Process,   t.procs);
     pk.add(DetailKind::Pool,      t.pools);
     pk.add(DetailKind::Jail,      t.jails);
+    pk.add(DetailKind::Dataset,   t.datasets);
     *records = pk.finish_all();
     return 0;
 }
@@ -364,6 +375,15 @@ int detail_decode(const void* buf, size_t len, DetailTick* out, uint32_t kinds,
                 x.rss_bytes   = in.u64();
                 if (!in.ok) return -6;
                 if (name.empty() || name == x.name) out->jails.push_back(x);
+                break;
+            }
+            case DetailKind::Dataset: {
+                budyk_dataset_c x{};
+                in.str(x.name, sizeof(x.name));
+                x.read_bytes_per_sec = in.u64(); x.write_bytes_per_sec = in.u64();
+                x.reads_per_sec = in.f32(); x.writes_per_sec = in.f32();
+                if (!in.ok) return -6;
+                if (name.empty() || name == x.name) out->datasets.push_back(x);
                 break;
             }
         }

@@ -174,6 +174,11 @@ h1 button:hover { border-color: var(--muted); }
       <table><thead><tr><th>pool</th><th>state</th></tr></thead>
         <tbody id="pools"></tbody></table>
     </div>
+    <div class="hidden" id="datasetsBox">
+      <h2>ZFS datasets</h2>
+      <table><thead><tr><th>dataset</th><th>read</th><th>write</th><th>ops/s</th></tr></thead>
+        <tbody id="datasets"></tbody></table>
+    </div>
     <div class="hidden" id="jailsBox">
       <h2>Jails</h2>
       <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>path</th></tr></thead>
@@ -401,6 +406,10 @@ function render(s) {
       ((z.l2_size ?? 0) > 0
         ? `   L2ARC ${fmtBytes(z.l2_size)}: ${(z.l2_hits_per_sec ?? 0).toFixed(0)} hits/s, ` +
           `${(z.l2_misses_per_sec ?? 0).toFixed(0)} misses/s`
+        : "") +
+      ((z.datasets ?? 0) > 0
+        ? `   ${z.datasets} dataset(s): read ${fmtBytes(z.read_bytes_per_sec ?? 0)}/s, ` +
+          `write ${fmtBytes(z.write_bytes_per_sec ?? 0)}/s`
         : "");
   }
   // FreeBSD's jails, where there are any: their count and what the
@@ -526,6 +535,9 @@ const METRICS = {
   arc:   { label: "ARC hit %", group: "zfs",
            pick: s => s.zfs?.present ? s.zfs.arc_hit_percent ?? 0 : 0,
            fmt: v => v.toFixed(1) + "%" },
+  zfsio: { label: "ZFS B/s", group: "zfs",
+           pick: s => (s.zfs?.read_bytes_per_sec ?? 0) + (s.zfs?.write_bytes_per_sec ?? 0),
+           fmt: v => fmtBytes(v) + "/s" },
   jails: { label: "Jails CPU %", group: "jails", pick: s => s.jails?.cpu_percent ?? 0,
            fmt: v => v.toFixed(1) + "%" },
 };
@@ -541,7 +553,7 @@ let histMetric = "cpu";
 let histRange  = "6h";
 
 // One device's history (/api/detail): a core, a disk, an interface, a
-// filesystem, a ZFS pool or a jail, each with metrics of its own. The keys are the lists'
+// filesystem, a ZFS pool, a jail or a ZFS dataset, each with metrics of its own. The keys are the lists'
 // names in the detail JSON; `id` is an entry's name in its list, `live`
 // the list's name in "collected".
 const pct  = v => v.toFixed(0) + "%";
@@ -567,6 +579,10 @@ const ENTITIES = {
   jails:       { label: "jail", live: "jails.list", id: e => e.name,
                  metrics: { cpu: { label: "CPU %", pick: e => e.cpu_percent, fmt: v => v.toFixed(1) + "%" },
                             rss: { label: "RSS",   pick: e => e.rss_bytes, fmt: v => fmtBytes(v) } } },
+  datasets:    { label: "dataset", live: "zfs.datasets", id: e => e.name,
+                 metrics: { io:  { label: "B/s",   pick: e => e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
+                            ops: { label: "ops/s", pick: e => e.reads_per_sec + e.writes_per_sec,
+                                   fmt: v => v.toFixed(0) } } },
 };
 // "" the totals, else "<list>:<name>" (a list's name has no colon).
 let histEntity = "";
@@ -1081,6 +1097,16 @@ function renderDetail(d) {
   fillRows("pools", pools, (tr, x) => {
     cell(tr, x.name);
     cell(tr, x.state, x.state === "ONLINE" ? "" : "down");
+  });
+  // The ZFS datasets with I/O counters, where there are any; the names
+  // are the datasets' own.
+  const datasets = Array.isArray(d.datasets) ? d.datasets : [];
+  $("datasetsBox").classList.toggle("hidden", datasets.length === 0);
+  fillRows("datasets", datasets, (tr, x) => {
+    cell(tr, x.name);
+    cell(tr, fmtBytes(x.read_bytes_per_sec ?? 0) + "/s");
+    cell(tr, fmtBytes(x.write_bytes_per_sec ?? 0) + "/s");
+    cell(tr, ((x.reads_per_sec ?? 0) + (x.writes_per_sec ?? 0)).toFixed(0));
   });
   // The jails, where there are any; names, hostnames and paths are the
   // jails' own.

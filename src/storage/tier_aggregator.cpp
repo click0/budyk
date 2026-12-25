@@ -174,12 +174,15 @@ void TierAggregator::add(const Sample& s) {
         last_.cgroup     = s.cgroup;
     }
     if ((g & kGroupZfs) != 0) {
-        const double v[7] = { static_cast<double>(s.zfs.arc_size),
-                              static_cast<double>(s.zfs.arc_target),
-                              static_cast<double>(s.zfs.l2_size),
-                              s.zfs.arc_hits_per_sec, s.zfs.arc_misses_per_sec,
-                              s.zfs.l2_hits_per_sec, s.zfs.l2_misses_per_sec };
-        for (int i = 0; i < 7; ++i) zfs_sum_[i] += v[i];
+        const double v[11] = { static_cast<double>(s.zfs.arc_size),
+                               static_cast<double>(s.zfs.arc_target),
+                               static_cast<double>(s.zfs.l2_size),
+                               s.zfs.arc_hits_per_sec, s.zfs.arc_misses_per_sec,
+                               s.zfs.l2_hits_per_sec, s.zfs.l2_misses_per_sec,
+                               static_cast<double>(s.zfs.read_bytes_per_sec),
+                               static_cast<double>(s.zfs.write_bytes_per_sec),
+                               s.zfs.reads_per_sec, s.zfs.writes_per_sec };
+        for (int i = 0; i < 11; ++i) zfs_sum_[i] += v[i];
         zfs_unhealthy_max_ = std::max(zfs_unhealthy_max_, s.zfs.pools_unhealthy);
         zfs_present_       = zfs_present_ || s.zfs.present;
         last_.zfs          = s.zfs;
@@ -302,6 +305,10 @@ bool TierAggregator::fold(Sample* out) {
     r.zfs.arc_misses_per_sec = zfs_sum_[4] * inv_n(kGroupZfs);
     r.zfs.l2_hits_per_sec    = zfs_sum_[5] * inv_n(kGroupZfs);
     r.zfs.l2_misses_per_sec  = zfs_sum_[6] * inv_n(kGroupZfs);
+    r.zfs.read_bytes_per_sec  = mean_u64(zfs_sum_[7], inv_n(kGroupZfs));
+    r.zfs.write_bytes_per_sec = mean_u64(zfs_sum_[8], inv_n(kGroupZfs));
+    r.zfs.reads_per_sec       = zfs_sum_[9] * inv_n(kGroupZfs);
+    r.zfs.writes_per_sec      = zfs_sum_[10] * inv_n(kGroupZfs);
     // Of the window's lookups, not a mean of the ticks' percentages: a
     // quiet tick's 100 would weigh as much as a busy one's.
     if ((groups & kGroupZfs) != 0) {

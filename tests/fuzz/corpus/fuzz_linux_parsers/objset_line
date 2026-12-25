@@ -1,0 +1,10 @@
+	31 1 0x01 7 2160 5214600715 5368281209
+name                            type data
+dataset_name                    7    tank/home dir@snap
+writes                          4    47
+nwritten                        4    13424
+reads                           4    264
+nread                           4    1063552
+nunlinks                        4    4
+nunlinked                       4    4
+zil_commit_count                4    9

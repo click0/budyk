@@ -1579,10 +1579,11 @@ int main() {
     }
 
     // ZFS: the ARC and the L2ARC from spl/kstat/zfs/arcstats, a pool for
-    // each directory with a state beside it, sorted by name; the
-    // kstat's header lines and the other fields are not read. No ZFS
-    // (no arcstats) is present = 0, not an error; arcstats without its
-    // hits or misses is.
+    // each directory with a state beside it, sorted by name, and a
+    // dataset for each objset kstat in a pool's directory (not in one
+    // without a state), sorted by name; the kstat's header lines and the
+    // other fields are not read. No ZFS (no arcstats) is present = 0,
+    // not an error; arcstats without its hits or misses is.
     {
         Fixture fx;
         auto arcstats = [&](unsigned long long hits, unsigned long long misses,
@@ -1610,10 +1611,29 @@ int main() {
         fx.file("spl/kstat/zfs/alpha/state", "");
         fx.file("spl/kstat/zfs/dbufstats", "x\n");
         fx.file("spl/kstat/zfs/notapool/objset-0x36", "x\n");
+        auto objset = [&](const std::string& path, const std::string& name, unsigned long long reads,
+                          unsigned long long nread, unsigned long long writes,
+                          unsigned long long nwritten) {
+            fx.file(path,
+                    "31 1 0x01 7 2160 5214600715 5368281209\n"
+                    "name                            type data\n"
+                    "dataset_name                    7    " + name + "\n"
+                    "writes                          4    " + std::to_string(writes) + "\n"
+                    "nwritten                        4    " + std::to_string(nwritten) + "\n"
+                    "reads                           4    " + std::to_string(reads) + "\n"
+                    "nread                           4    " + std::to_string(nread) + "\n"
+                    "nunlinks                        4    4\n"
+                    "zil_commit_count                4    9\n");
+        };
+        objset("spl/kstat/zfs/tank/objset-0x36", "tank", 10, 1000, 20, 2000);
+        objset("spl/kstat/zfs/tank/objset-0x81", "tank/home dir", 0, 0, 0, 0);
+        objset("spl/kstat/zfs/back.up 2/objset-0x36", "back.up 2/vol", 5, 5, 5, 5);
+        objset("spl/kstat/zfs/tank/objset-0xzz", "not/one", 1, 1, 1, 1);
+        fx.file("spl/kstat/zfs/tank/objset-0x99", "dataset_name 7 tank/no counters\n");
         budyk_linux_set_proc_root(fx.root.c_str());
 
-        budyk_zfs_ctx_c ctx;
-        std::memset(&ctx, 0, sizeof(ctx));
+        std::unique_ptr<budyk_zfs_ctx_c> zctx(new budyk_zfs_ctx_c());
+        budyk_zfs_ctx_c& ctx = *zctx;
         std::unique_ptr<budyk_sample_c> s(new budyk_sample_c());
         std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
         s->timestamp_nanos = 5000000000000ULL;
@@ -1629,11 +1649,20 @@ int main() {
         assert(std::strcmp(d->pools[1].state, "DEGRADED") == 0);
         assert(std::strcmp(d->pools[2].name, "tank") == 0);
         assert(std::strcmp(d->pools[2].state, "ONLINE") == 0);
+        assert(s->zfs.datasets == 3 && d->ndatasets == 3);
+        assert(std::strcmp(d->datasets[0].name, "back.up 2/vol") == 0);
+        assert(std::strcmp(d->datasets[1].name, "tank") == 0);
+        assert(std::strcmp(d->datasets[2].name, "tank/home dir") == 0);
+        assert(d->datasets[1].read_bytes_per_sec == 0 && s->zfs.read_bytes_per_sec == 0);
 
         arcstats(1008000, 52000, 140);                 // 2 s later
+        objset("spl/kstat/zfs/tank/objset-0x36", "tank", 30, 9000, 60, 1050576);
+        objset("spl/kstat/zfs/tank/objset-0x81", "tank/home dir", 4, 2000, 0, 0);
         s->timestamp_nanos += 2000000000ULL;
         assert(budyk_collect_zfs_linux(&ctx, s.get(), nullptr) == 0);
-        assert(ctx.baseline == 0 && s->zfs.pools == 3);
+        assert(ctx.baseline == 0 && s->zfs.pools == 3 && s->zfs.datasets == 3);
+        assert(s->zfs.read_bytes_per_sec == 5000 && s->zfs.write_bytes_per_sec == 524288);
+        assert(near(s->zfs.reads_per_sec, 12.0) && near(s->zfs.writes_per_sec, 20.0));
         assert(near(s->zfs.arc_hits_per_sec, 4000.0) && near(s->zfs.arc_misses_per_sec, 1000.0));
         assert(near(s->zfs.arc_hit_percent, 80.0) && near(s->zfs.l2_hits_per_sec, 20.0));
 
@@ -1644,9 +1673,12 @@ int main() {
         const std::string gone = "rm -rf '" + fx.root + "/spl'";
         assert(std::system(gone.c_str()) == 0);
         d->npools = 7;
+        d->ndatasets = 7;
         assert(budyk_collect_zfs_linux(&ctx, s.get(), d.get()) == 0);
         assert(!s->zfs.present && s->zfs.pools == 0 && d->npools == 0);
+        assert(s->zfs.datasets == 0 && d->ndatasets == 0);
         assert(ctx.has_prev == 0 && ctx.baseline == 0);
+        assert(ctx.ds_has_prev == 0 && ctx.nds[0] == 0 && ctx.nds[1] == 0);
         assert(budyk_collect_zfs_linux(nullptr, s.get(), d.get()) == -EINVAL);
         budyk_linux_set_proc_root(nullptr);
     }
