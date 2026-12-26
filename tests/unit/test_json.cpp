@@ -107,6 +107,14 @@ int main() {
         s.jails.cpu_percent        = 12.5;
         s.jails.rss_bytes          = 1ULL << 30;
         s.jails.present            = true;
+        s.gpu.count                = 2;
+        s.gpu.max_util_percent     = 97;
+        s.gpu.max_memory_percent   = 62.5;
+        s.gpu.max_celsius          = 71;
+        s.gpu.power_watts          = 512.25;
+        s.gpu.memory_total         = 1ULL << 35;
+        s.gpu.memory_used          = 1ULL << 34;
+        s.gpu.present              = true;
         s.uptime_seconds           = 7200.5;
 
         std::string j = sample_to_json(s);
@@ -146,6 +154,9 @@ int main() {
                            "\"writes_per_sec\":0.25,\"present\":true},\"jails\":{"));
         assert(contains(j, "\"jails\":{\"count\":3,\"vnet\":1,\"processes\":42,"
                            "\"cpu_percent\":12.5,\"rss_bytes\":1073741824,\"present\":true},"
+                           "\"gpu\":{\"count\":2,\"max_util_percent\":97,\"max_memory_percent\":62.5,"
+                           "\"max_celsius\":71,\"power_watts\":512.25,\"memory_total\":34359738368,"
+                           "\"memory_used\":17179869184,\"present\":true},"
                            "\"uptime_seconds\":7200.5}"));
         assert(contains(j, "\"net\":{"));
         assert(contains(j, "\"interface_count\":3"));
@@ -349,11 +360,12 @@ int main() {
         d->ncores = d->ndisks = d->nifaces = d->nmounts = 0;
         assert(detail_to_json(*d) ==
                "{\"collected\":[],\"cores\":[],\"disks\":[],\"interfaces\":[],\"filesystems\":[],"
-               "\"processes\":[],\"pools\":[],\"jails\":[],\"datasets\":[]}");
+               "\"processes\":[],\"pools\":[],\"jails\":[],\"datasets\":[],\"gpus\":[]}");
         d->collected = kDetailAll;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"cpu.cores\",\"disk.devices\","
                                             "\"net.interfaces\",\"fs.mounts\",\"proc.top\","
-                                            "\"zfs.pools\",\"jails.list\",\"zfs.datasets\"],"
+                                            "\"zfs.pools\",\"jails.list\",\"zfs.datasets\","
+                                            "\"gpu.devices\"],"
                                             "\"cores\":[]"));
         // The processes: names escaped (not UTF-8 included), the state a
         // letter.
@@ -365,7 +377,7 @@ int main() {
                         "\"threads\":3,\"cpu_percent\":12.5,\"rss_bytes\":4096},"
                         "{\"pid\":1,\"name\":\"init\",\"state\":\"\",\"threads\":1,"
                         "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[],\"jails\":[],"
-                        "\"datasets\":[]}"));
+                        "\"datasets\":[],\"gpus\":[]}"));
         d->nprocs = 0;
         // The pools: a name escaped as the others are (a pool's name is
         // ASCII to ZFS, but the kstat directory's is anyone's bytes).
@@ -375,7 +387,7 @@ int main() {
         assert(contains(detail_to_json(*d),
                         "\"pools\":[{\"name\":\"tank\",\"state\":\"ONLINE\"},"
                         "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}],\"jails\":[],"
-                        "\"datasets\":[]}"));
+                        "\"datasets\":[],\"gpus\":[]}"));
         d->npools = 0;
         // The jails: their names, hostnames and paths are anyone's bytes
         // (jail(8) takes them as given), escaped and made valid UTF-8.
@@ -402,7 +414,7 @@ int main() {
                         "{\"jid\":7,\"name\":\"b\\\"ad\\ufffd\",\"hostname\":\"\",\"path\":\"\","
                         "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0,"
                         "\"racct\":null,\"net\":null}],"
-                        "\"datasets\":[]}"));
+                        "\"datasets\":[],\"gpus\":[]}"));
         d->jails[0].has_racct = 1;
         for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
             d->jails[0].racct[r]       = static_cast<uint64_t>(r) * 10;
@@ -444,8 +456,34 @@ int main() {
                         "\"read_bytes_per_sec\":4096,\"write_bytes_per_sec\":1048576,"
                         "\"reads_per_sec\":1.5,\"writes_per_sec\":256},"
                         "{\"name\":\"tank/b\\\"ad\\ufffd@snap\",\"read_bytes_per_sec\":0,"
-                        "\"write_bytes_per_sec\":0,\"reads_per_sec\":0,\"writes_per_sec\":0}]}"));
+                        "\"write_bytes_per_sec\":0,\"reads_per_sec\":0,\"writes_per_sec\":0}],\"gpus\":[]}"));
         d->ndatasets = 0;
+        // The GPUs: null for a value the card does not report, whatever
+        // its field holds.
+        d->ngpus = 2;
+        d->gpus[0] = budyk_gpu_c{};
+        std::snprintf(d->gpus[0].name, sizeof(d->gpus[0].name), "Tesla T4, \"rev\" A");
+        std::snprintf(d->gpus[0].uuid, sizeof(d->gpus[0].uuid), "GPU-1");
+        d->gpus[0].found = BUDYK_GPU_ALL;
+        d->gpus[0].util_percent = 40;      d->gpus[0].celsius = 55;
+        d->gpus[0].power_watts = 33.5;     d->gpus[0].power_limit_watts = 70;
+        d->gpus[0].fan_percent = 0;        d->gpus[0].memory_total = 4096;
+        d->gpus[0].memory_used = 1024;
+        d->gpus[1] = budyk_gpu_c{};
+        d->gpus[1].index = 3;
+        d->gpus[1].found = BUDYK_GPU_CELSIUS;
+        d->gpus[1].celsius = 41;
+        d->gpus[1].memory_total = 9;
+        assert(contains(detail_to_json(*d),
+                        "\"datasets\":[],\"gpus\":[{\"index\":0,\"name\":\"Tesla T4, \\\"rev\\\" A\",\"uuid\":\"GPU-1\","
+                        "\"util_percent\":40,\"memory_total\":4096,\"memory_used\":1024,"
+                        "\"memory_percent\":25,\"celsius\":55,\"power_watts\":33.5,"
+                        "\"power_limit_watts\":70,\"fan_percent\":0},"
+                        "{\"index\":3,\"name\":\"\",\"uuid\":\"\",\"util_percent\":null,"
+                        "\"memory_total\":null,\"memory_used\":null,\"memory_percent\":null,"
+                        "\"celsius\":41,\"power_watts\":null,\"power_limit_watts\":null,"
+                        "\"fan_percent\":null}]}"));
+        d->ngpus = 0;
         d->collected = kDetailDisks | kDetailMounts;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"disk.devices\",\"fs.mounts\"],\"cores\""));
         d->baseline = kDetailCores | kDetailInterfaces;

@@ -395,6 +395,34 @@ int main() {
         assert((out.groups & kGroupZfs) == 0 && out.zfs.arc_hit_percent == 0.0 && !out.zfs.present);
     }
 
+    // 11b. The GPUs: the busiest one's utilisation, the watts and the
+    //      memory used a mean, the hottest and the fullest the window's
+    //      most, the count and the memory the last, present if any had it.
+    {
+        TierAggregator agg(Level::L2);
+        for (int i = 0; i < 4; ++i) {
+            Sample x = mk(7100 + static_cast<uint64_t>(i), Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+            x.gpu.count              = i < 3 ? 4 : 3;                        // → 3
+            x.gpu.max_util_percent   = i == 1 ? 100.0 : 0.0;                 // → 25
+            x.gpu.max_memory_percent = i == 2 ? 90.0 : 10.0;                 // → 90
+            x.gpu.max_celsius        = i == 0 ? 83.0 : 40.0;                 // → 83
+            x.gpu.power_watts        = 100.0 * i;                            // → 150
+            x.gpu.memory_total       = 1000;
+            x.gpu.memory_used        = 100 * static_cast<uint64_t>(i + 1);   // → 250
+            x.gpu.present            = i == 1;
+            agg.add(x);
+        }
+        Sample gone = mk(7104, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+        clear_groups(&gone, kGroupGpu);
+        agg.add(gone);
+        Sample out{};
+        assert(agg.fold(&out));
+        assert((out.groups & kGroupGpu) != 0 && out.gpu.present && out.gpu.count == 3);
+        assert(near(out.gpu.max_util_percent, 25.0) && near(out.gpu.max_memory_percent, 90.0));
+        assert(near(out.gpu.max_celsius, 83.0) && near(out.gpu.power_watts, 150.0));
+        assert(out.gpu.memory_total == 1000 && out.gpu.memory_used == 250);
+    }
+
     // 12. Jails: the processes' CPU % and RSS a mean, the processes the
     //     most at once, the count and the VNET ones the last, present if
     //     any had it. A sample without the group is not counted in its

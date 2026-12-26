@@ -398,13 +398,27 @@ int main() {
         Sample s{};
         s.timestamp_nanos = 800 * kSec;
         s.level = static_cast<Level>(kFirstCustomLevel);
-        s.groups = kGroupCpu | kGroupZfs | kGroupDisk;
+        s.groups = kGroupCpu | kGroupZfs | kGroupDisk | kGroupGpu;
         s.cpu.total_percent = std::numeric_limits<double>::quiet_NaN();
         s.cpu.user_percent = std::numeric_limits<double>::infinity();
         s.cpu.system_percent = -std::numeric_limits<double>::infinity();
         s.zfs.present = true; s.zfs.pools = 2; s.zfs.pools_unhealthy = 1; s.zfs.arc_size = 123;
         s.zfs.datasets = 2; s.zfs.write_bytes_per_sec = 1048576; s.zfs.reads_per_sec = 2.5;
-        d->collected = kDetailCores | kDetailDisks | kDetailPools | kDetailDatasets;
+        s.gpu.present = true; s.gpu.count = 2; s.gpu.max_util_percent = 97; s.gpu.power_watts = 65.5;
+        s.gpu.max_celsius = 81; s.gpu.memory_used = 2048;
+        d->collected = kDetailCores | kDetailDisks | kDetailPools | kDetailDatasets | kDetailGpus;
+        d->ngpus = 2;
+        d->gpus[0] = budyk_gpu_c{};
+        std::strcpy(d->gpus[0].name, "Tesla \"T4\"");
+        std::strcpy(d->gpus[0].uuid, "GPU-a");
+        d->gpus[0].found = BUDYK_GPU_ALL;
+        d->gpus[0].util_percent = 97;  d->gpus[0].celsius = 81;      d->gpus[0].power_watts = 65.5;
+        d->gpus[0].fan_percent = 0;    d->gpus[0].memory_used = 2048; d->gpus[0].memory_total = 4096;
+        d->gpus[0].power_limit_watts = 70;
+        d->gpus[1] = budyk_gpu_c{};
+        d->gpus[1].index = 5;
+        d->gpus[1].found = BUDYK_GPU_CELSIUS;
+        d->gpus[1].celsius = 40;
         d->ncores = 1;
         d->cores[0] = budyk_core_c{55, 0, 0, 0, 0, 0, 45, 5};
         d->ndisks = 3;
@@ -461,6 +475,16 @@ int main() {
         assert(has(t, "budyk_zfs_dataset_read_bytes_per_second{dataset=\"tank/vm@snap\"} 0"));
         assert(has(t, "budyk_last_read_timestamp_seconds{group=\"zfs.datasets\"} 800.000"));
         assert(has(t, "budyk_group_present{group=\"zfs\"} 1"));
+        assert(has(t, "budyk_group_present{group=\"gpu\"} 1"));
+        assert(has(t, "budyk_gpus 2") && has(t, "budyk_gpu_max_utilization_percent 97"));
+        assert(has(t, "budyk_gpus_power_watts 65.5") && has(t, "budyk_gpus_memory_used_bytes 2048"));
+        assert(has(t, "budyk_gpu_info{gpu=\"0\",name=\"Tesla \\\"T4\\\"\",uuid=\"GPU-a\"} 1"));
+        assert(has(t, "budyk_gpu_utilization_percent{gpu=\"0\"} 97"));
+        assert(has(t, "budyk_gpu_memory_total_bytes{gpu=\"0\"} 4096"));
+        assert(has(t, "budyk_gpu_power_limit_watts{gpu=\"0\"} 70"));
+        assert(has(t, "budyk_gpu_fan_percent{gpu=\"0\"} 0"));
+        assert(has(t, "budyk_gpu_temperature_celsius{gpu=\"5\"} 40"));
+        assert(!mentions(t, "budyk_gpu_utilization_percent{gpu=\"5\"}"));   // not reported: no series
         // The disk group's totals, read: none for a disk group whose
         // count is 0 but the gauges.
         assert(has(t, "budyk_disks 0"));
@@ -475,7 +499,7 @@ int main() {
         s.groups = kGroupsAll;
         s.entropy.present = s.thermal.present = s.tcp.present = s.udp.present = true;
         s.icmp.present = s.fs.present = s.clock.present = s.cgroup.present = true;
-        s.zfs.present = s.jails.present = true;
+        s.zfs.present = s.jails.present = s.gpu.present = true;
         s.self_.rss_bytes = 1;
         d->collected = kDetailAll;
         d->ncores = BUDYK_MAX_CORES;
@@ -507,6 +531,12 @@ int main() {
             d->datasets[i].name[255] = '\0';
             std::snprintf(d->datasets[i].name + 240, 16, "%s", n.c_str());
         }
+        d->ngpus = BUDYK_MAX_GPUS;
+        for (uint32_t i = 0; i < BUDYK_MAX_GPUS; ++i) {
+            d->gpus[i] = budyk_gpu_c{};
+            d->gpus[i].index = i;
+            d->gpus[i].found = BUDYK_GPU_ALL;
+        }
         big.update(s, d.get());
         MetricsInfo info;
         info.now_ns = 5 * kSec;
@@ -518,6 +548,7 @@ int main() {
                           "e255\"} 0"));
         assert(has(t, "budyk_jail_racct_limit{jail=\"e255\",resource=\"writeiops\"} 9223372036854775807"));
         assert(has(t, "budyk_jail_network_transmit_packets_per_second{jail=\"e255\"} 0"));
+        assert(has(t, "budyk_gpu_power_watts{gpu=\"63\"} 0"));
         assert(has(t, "budyk_self_resident_bytes 1"));
         assert(has(t, "budyk_entropy_available_bits 0"));
         assert(has(t, "budyk_cgroup_cpu_limited 0"));

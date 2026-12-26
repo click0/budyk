@@ -25,6 +25,12 @@ struct Config {
     /// filesystems are then the host's (budyk_linux_set_host_root());
     /// empty, budyk's own mounts. Linux only.
     char host_root[256] = "";
+    /// collection.gpu: the NVIDIA GPUs, read by running nvidia-smi(1)
+    /// (GpuReader), a path or a name looked up in PATH, no more often than
+    /// every gpu_interval_sec. Off, the gpu group says present false.
+    int  gpu_interval_sec    = 5;
+    char gpu_nvidia_smi[256] = "nvidia-smi";
+    bool gpu_enabled         = false;
 
     bool  auth_enabled        = false;
     char  password_hash[256]  = "";

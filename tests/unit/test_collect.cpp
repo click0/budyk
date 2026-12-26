@@ -37,7 +37,8 @@ int main() {
     //    net, tcp, udp, zfs, jails and the cores, disks and interfaces
     //    lists are missing (and zero), and the pools and the jails with
     //    their groups; the mounts are there. file_watch is the serve
-    //    loop's to add.
+    //    loop's to add. The GPUs, with no reader (collection.gpu off),
+    //    are read at once: none, present false.
     CollectContext ctx;
     Sample s = tick(&ctx, metric_set_full());
     assert(s.groups == (kGroupsSelectable & ~kRates));
@@ -45,12 +46,13 @@ int main() {
     assert(s.cpu.total_percent == 0.0 && s.cpu.count == 0);
     assert(s.disk.device_count == 0 && s.net.interface_count == 0 && !s.tcp.present);
     assert(s.mem.total > 0 && s.uptime_seconds > 0.0);
-    assert(ctx.detail->collected == kDetailMounts);
+    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus));
     assert(ctx.detail->baseline ==
            (kDetailCores | kDetailDisks | kDetailInterfaces | kDetailProcesses | kDetailPools |
             kDetailJails | kDetailDatasets));
     assert(ctx.detail->nprocs == 0 && ctx.detail->npools == 0 && ctx.detail->njails == 0);
     assert(ctx.detail->ndatasets == 0);
+    assert(!s.gpu.present && s.gpu.count == 0 && ctx.detail->ngpus == 0);
     assert(ctx.detail->ncores == 0 && ctx.detail->ndisks == 0 && ctx.detail->nifaces == 0);
     assert(ctx.detail->nmounts == s.fs.count);
 
@@ -83,19 +85,20 @@ int main() {
                           kGroupCgroup | kGroupZfs | kGroupJails));
     assert(s.disk.read_bytes_per_sec == 0 && s.disk.device_count == 0);
     assert(s.proc.total > 0);
-    assert(ctx.detail->collected == kDetailMounts);
+    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus));
     s = tick(&ctx, metric_set_full());
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == kDetailAll);
 
     // 5. standard: every group, no list. A list then needs a tick of its
-    //    own (its rates), the mounts, the pools, the jails and the
-    //    datasets excepted (their groups read on the tick before: the
+    //    own (its rates), the mounts, the pools, the jails, the GPUs and
+    //    the datasets excepted (their groups read on the tick before: the
     //    datasets' counters are kept whenever the zfs group is read).
     s = tick(&ctx, metric_set_standard());
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == 0);
     s = tick(&ctx, metric_set_full());
     assert(s.groups == kGroupsSelectable &&
-           ctx.detail->collected == (kDetailMounts | kDetailPools | kDetailJails | kDetailDatasets));
+           ctx.detail->collected == (kDetailMounts | kDetailPools | kDetailJails | kDetailDatasets |
+                                     kDetailGpus));
 
     // 6. A list brings its group; tcp brings udp and icmp (one read).
     CollectContext c2;

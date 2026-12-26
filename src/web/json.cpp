@@ -313,10 +313,53 @@ std::string sample_to_json(const Sample& s) {
     out.append(s.jails.present ? "true" : "false");
     out.append("},");
 
+    out.append("\"gpu\":{");
+    append_kv_uint  (&out, "count",              s.gpu.count);              out.push_back(',');
+    append_kv_double(&out, "max_util_percent",   s.gpu.max_util_percent);   out.push_back(',');
+    append_kv_double(&out, "max_memory_percent", s.gpu.max_memory_percent); out.push_back(',');
+    append_kv_double(&out, "max_celsius",        s.gpu.max_celsius);        out.push_back(',');
+    append_kv_double(&out, "power_watts",        s.gpu.power_watts);        out.push_back(',');
+    append_kv_uint  (&out, "memory_total",       s.gpu.memory_total);       out.push_back(',');
+    append_kv_uint  (&out, "memory_used",        s.gpu.memory_used);
+    out.append(",\"present\":");
+    out.append(s.gpu.present ? "true" : "false");
+    out.append("},");
+
     append_kv_double(&out, "uptime_seconds", s.uptime_seconds);
     out.push_back('}');
     return out;
 }
+
+namespace {
+
+// A GPU; null for a value it does not report.
+void append_gpu(std::string* out, const budyk_gpu_c& x) {
+    const auto value = [&](const char* key, uint32_t bit, double v) {
+        out->push_back(',');
+        if ((x.found & bit) != 0) append_kv_double(out, key, v);
+        else out->append("\"").append(key).append("\":null");
+    };
+    const auto bytes = [&](const char* key, uint64_t v) {
+        out->push_back(',');
+        if ((x.found & BUDYK_GPU_MEMORY) != 0) append_kv_uint(out, key, v);
+        else out->append("\"").append(key).append("\":null");
+    };
+    out->push_back('{');
+    append_kv_uint(out, "index", x.index); out->push_back(',');
+    append_kv_str (out, "name",  x.name);  out->push_back(',');
+    append_kv_str (out, "uuid",  x.uuid);
+    value("util_percent",      BUDYK_GPU_UTIL,        x.util_percent);
+    bytes("memory_total",      x.memory_total);
+    bytes("memory_used",       x.memory_used);
+    value("memory_percent",    BUDYK_GPU_MEMORY,      budyk_gpu_memory_percent(&x));
+    value("celsius",           BUDYK_GPU_CELSIUS,     x.celsius);
+    value("power_watts",       BUDYK_GPU_POWER,       x.power_watts);
+    value("power_limit_watts", BUDYK_GPU_POWER_LIMIT, x.power_limit_watts);
+    value("fan_percent",       BUDYK_GPU_FAN,         x.fan_percent);
+    out->push_back('}');
+}
+
+} // namespace
 
 void append_detail_lists(std::string* out_p, const DetailLists& l) {
     std::string& out = *out_p;
@@ -433,13 +476,19 @@ void append_detail_lists(std::string* out_p, const DetailLists& l) {
         append_kv_double(&out, "writes_per_sec",      x.writes_per_sec);
         out.push_back('}');
     }
+    out.append("],\"gpus\":[");
+    for (size_t i = 0; i < l.ngpus; ++i) {
+        if (i > 0) out.push_back(',');
+        append_gpu(&out, l.gpus[i]);
+    }
     out.push_back(']');
 }
 
 std::string detail_to_json(const budyk_detail_c& d) {
     std::string out;
     out.reserve(256 + d.ncores * 160 + (d.ndisks + d.nifaces) * 200 + d.nmounts * 320 +
-                d.nprocs * 160 + d.npools * 80 + d.njails * 400 + d.ndatasets * 200);
+                d.nprocs * 160 + d.npools * 80 + d.njails * 400 + d.ndatasets * 200 +
+                d.ngpus * 300);
     out.push_back('{');
     append_names(&out, "collected", d.collected, metric_detail_name, kDetailAll);
     if (d.baseline != 0) append_names(&out, "baseline", d.baseline, metric_detail_name, kDetailAll);
@@ -452,6 +501,7 @@ std::string detail_to_json(const budyk_detail_c& d) {
     l.pools  = d.pools;  l.npools  = d.npools;
     l.jails  = d.jails;  l.njails  = d.njails;
     l.datasets = d.datasets; l.ndatasets = d.ndatasets;
+    l.gpus   = d.gpus;   l.ngpus   = d.ngpus;
     append_detail_lists(&out, l);
     out.push_back('}');
     return out;

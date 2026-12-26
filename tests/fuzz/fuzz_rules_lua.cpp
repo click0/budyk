@@ -77,6 +77,12 @@ void fill_detail(budyk_detail_c* d) {
     std::snprintf(d->datasets[0].name, sizeof(d->datasets[0].name), "tank/home dir");
     d->datasets[0].write_bytes_per_sec = 1u << 20;
     // A jail with RACCT and a limit or two, and one without.
+    d->ngpus = 2;
+    std::snprintf(d->gpus[0].name, sizeof(d->gpus[0].name), "Tesla T4");
+    d->gpus[0].found = BUDYK_GPU_ALL;
+    d->gpus[0].util_percent = 97;
+    d->gpus[0].celsius = 81;
+    d->gpus[1].index = 1;                    // reports nothing: nil
     d->njails = 2;
     std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "www");
     d->jails[0].jid = 1;

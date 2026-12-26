@@ -36,14 +36,26 @@ collection:
   # takes precedence.
   # host_root: /host
 
+  # gpu: the NVIDIA GPUs (the gpu group and the gpu.devices list), read
+  # by running the driver's nvidia-smi: off unless asked for. A thread
+  # runs it shortly before the tick that reads the group, no more often
+  # than every `interval`; the ticks in between have the same reading.
+  # nvidia_smi is its name in PATH or its full path. Under the systemd
+  # unit budyk does not see /dev/nvidia*: it needs PrivateDevices=no
+  # (`systemctl edit budyk`).
+  gpu:
+    enabled: false
+    nvidia_smi: nvidia-smi
+    interval: 5
+
   # metrics: what a level reads on each tick. A set or a list of names:
   #   minimal   cpu, mem, swap, load, uptime (in every set: the thresholds
   #             read them)
   #   standard  every group: also disk, net, proc, entropy, self, thermal,
-  #             tcp, udp, icmp, fs, clock, cgroup, zfs, jails
+  #             tcp, udp, icmp, fs, clock, cgroup, zfs, jails, gpu
   #   full      standard and the lists cpu.cores, disk.devices,
   #             net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list,
-  #             zfs.datasets
+  #             zfs.datasets, gpu.devices
   # e.g. [standard, cpu.cores] or [disk, net.interfaces]; a list brings its
   # group. A rule that reads what its level does not collect is skipped
   # for that tick (collected("disk") tells).

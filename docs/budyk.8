@@ -280,6 +280,20 @@ process 1 under that directory and measured there, named as the host
 names them. A directory without that table is reported at start, and
 the filesystems stay the container's own mounts.
 .PP
+With
+.B collection.gpu.enabled
+the NVIDIA GPUs are read by running the driver's
+.BR nvidia\-smi (1)
+.RB ( collection.gpu.nvidia_smi
+is its name in
+.B PATH
+or its full path) shortly before the tick that reads them, no more often
+than every
+.B collection.gpu.interval
+(5 seconds). The ticks do not wait for it; while it fails the group is
+left out and the log says why. Under the systemd unit it needs
+.BR PrivateDevices=no .
+.PP
 A record that reached its slot before a crash but not the index is
 counted in when the daemon starts again (and by
 .BR "budyk fsck \-\-repair" ),

@@ -36,3 +36,9 @@ watch("jail_net", { when = function()
   end
   return jails.list.plain.rx_bytes_per_sec == nil
 end, action = "log" })
+watch("gpu", { when = function()
+  for i, g in pairs(gpu.devices) do
+    if (g.celsius or 0) > 80 and g.util_percent ~= nil then return true end
+  end
+  return gpu.devices[1].memory_percent == nil and gpu.max_celsius >= 0
+end, action = "log" })

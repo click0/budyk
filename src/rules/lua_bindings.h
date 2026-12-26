@@ -15,7 +15,8 @@
 /// With `d`, the per-entity detail goes in as read-only collections inside
 /// the groups: cpu.cores and proc.top (arrays), disk.devices,
 /// net.interfaces, fs.mounts, zfs.pools, zfs.datasets and jails.list
-/// (keyed by name / mount point), those in d->collected. Item
+/// (keyed by name / mount point) and gpu.devices (keyed by the GPU's
+/// index, from 0), those in d->collected. Item
 /// tables are reused while the item is there and dropped when it goes.
 ///
 /// A group the sample lacks (s.groups) and a list `d` lacks (or every list,

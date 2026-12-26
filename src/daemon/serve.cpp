@@ -6,6 +6,7 @@
 #include "core/sample.h"
 #include "core/sample_c.h"
 #include "daemon/collect.h"
+#include "daemon/gpu_reader.h"
 #include "daemon/router.h"
 #include "hot_buffer/hot_buffer.h"
 #include "rules/alert.h"
@@ -484,11 +485,32 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     // hot_mtx too.
     budyk::MetricsSnapshot metrics_snap;
 
+    std::unique_ptr<budyk::GpuReader> gpu;
     {
-        uint32_t lists = cfg.scheduler.l1_metrics.detail | cfg.scheduler.l2_metrics.detail |
-                         cfg.scheduler.l3_metrics.detail;
-        for (const budyk::CustomLevel& lv : cfg.scheduler.custom_levels) lists |= lv.metrics.detail;
+        uint32_t lists  = cfg.scheduler.l1_metrics.detail | cfg.scheduler.l2_metrics.detail |
+                          cfg.scheduler.l3_metrics.detail;
+        uint32_t groups = cfg.scheduler.l1_metrics.groups | cfg.scheduler.l2_metrics.groups |
+                          cfg.scheduler.l3_metrics.groups;
+        for (const budyk::CustomLevel& lv : cfg.scheduler.custom_levels) {
+            lists  |= lv.metrics.detail;
+            groups |= lv.metrics.groups;
+        }
         if ((lists & budyk::kDetailJails) == 0) budyk::stop_jail_traffic(&collect_ctx);
+        if (cfg.gpu_enabled && (groups & budyk::kGroupGpu) == 0) {
+            std::fprintf(stderr, "budyk serve: collection.gpu is on, but no level's metrics have gpu: "
+                                 "the GPUs are not read\n");
+        } else if (cfg.gpu_enabled) {
+            gpu.reset(new budyk::GpuReader(cfg.gpu_nvidia_smi, cfg.gpu_interval_sec));
+            if (const int rc = gpu->start(); rc != 0) {
+                std::fprintf(stderr, "budyk serve: cannot start the thread that reads the GPUs: %s; "
+                                     "they are not read\n", std::strerror(-rc));
+                gpu.reset();
+            } else {
+                std::fprintf(stderr, "budyk serve: the GPUs are read by %s, every %d s at most\n",
+                             cfg.gpu_nvidia_smi, cfg.gpu_interval_sec);
+            }
+        }
+        collect_ctx.gpu = gpu.get();
     }
 
     budyk::Scheduler sched(cfg.scheduler);
@@ -1074,6 +1096,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             // minutes before a client came back).
             collect_ctx.last_groups = 0;
             collect_ctx.last_detail = 0;
+            if (gpu) gpu->expect(0);
             const int idle_ms = warm.cap_sleep_ms(sched.interval_ms(collect_at), now_realtime_ns(),
                                                   kMinWakeGapMs);
             // The watched files are read on this tick too, and on each
@@ -1213,6 +1236,12 @@ int cmd_serve(int argc, char* argv[], const char* version) {
         const int sleep_ms = warm.cap_sleep_ms(
             budyk::sleep_left_ms(sched.interval_ms(next), now_monotonic_ns() - tick_mono_ns),
             now_realtime_ns(), kMinWakeGapMs);
+        // nvidia-smi runs before the tick that reads the GPUs, not in it.
+        if (gpu) {
+            const bool     reads = (sched.metrics(next).groups & budyk::kGroupGpu) != 0;
+            const uint64_t in_ms = static_cast<uint64_t>(sleep_ms > 0 ? sleep_ms : 0);
+            gpu->expect(reads ? now_monotonic_ns() + in_ms * kNsPerMs : 0);
+        }
         {
             const uint64_t tick_ms    = (now_monotonic_ns() - tick_mono_ns) / 1000000ULL;
             const uint64_t collect_ms = (collected_mono_ns - collect_ctx.mono_now_ns) / 1000000ULL;
@@ -1255,6 +1284,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     http.stop();
     ws.close_all();
     if (suggester) suggester->stop();   // a run under way: its child killed
+    if (gpu) gpu->stop(budyk::GpuReader::kDefaultGraceMs);
     // Queued alerts get a few seconds to go out and a running exec()
     // child a moment to finish; then the rest is cancelled, so a stuck
     // channel or command cannot hold the stop.

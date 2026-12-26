@@ -51,7 +51,8 @@ uint64_t take_u64(const uint8_t*& p, size_t& n) {
 }
 
 void one_record(const uint8_t* p, size_t n) {
-    const uint32_t kinds = n > 0 ? p[0] & kDetailAll : kDetailAll;
+    // 0xFF: every kind, those past the byte's eight bits too.
+    const uint32_t kinds = n > 0 && p[0] != 0xFF ? p[0] & kDetailAll : kDetailAll;
     if (n > 0) { ++p; --n; }
     // A name to filter by: a few bytes of the input, or none.
     const size_t name_len = n > 0 ? p[0] % 8 : 0;
@@ -88,6 +89,7 @@ void one_record(const uint8_t* p, size_t n) {
         back.pools.insert(back.pools.end(), part.pools.begin(), part.pools.end());
         back.jails.insert(back.jails.end(), part.jails.begin(), part.jails.end());
         back.datasets.insert(back.datasets.end(), part.datasets.begin(), part.datasets.end());
+        back.gpus.insert(back.gpus.end(), part.gpus.begin(), part.gpus.end());
     }
     assert(back.rows() == t.rows());
     for (size_t i = 0; i < t.disks.size(); ++i) {
@@ -117,6 +119,13 @@ void one_record(const uint8_t* p, size_t n) {
         assert(back.jails[i].has_net == t.jails[i].has_net);
         assert(back.jails[i].rx_bytes_per_sec == t.jails[i].rx_bytes_per_sec);
         assert(back.jails[i].tx_bytes_per_sec == t.jails[i].tx_bytes_per_sec);
+    }
+    for (size_t i = 0; i < t.gpus.size(); ++i) {
+        assert(back.gpus[i].index == t.gpus[i].index && back.gpus[i].found == t.gpus[i].found);
+        assert(std::strcmp(back.gpus[i].name, t.gpus[i].name) == 0);
+        assert(std::strcmp(back.gpus[i].uuid, t.gpus[i].uuid) == 0);
+        assert(back.gpus[i].memory_total == t.gpus[i].memory_total);
+        assert(back.gpus[i].memory_used == t.gpus[i].memory_used);
     }
     for (size_t i = 0; i < t.datasets.size(); ++i) {
         assert(std::strcmp(back.datasets[i].name, t.datasets[i].name) == 0);

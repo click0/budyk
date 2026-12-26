@@ -9,6 +9,8 @@
 
 namespace budyk {
 
+class GpuReader;
+
 /// CollectContext::cut bits besides the MetricDetail ones: the disk and
 /// the network totals followed BUDYK_MAX_COUNTED devices, the ZFS
 /// datasets' I/O totals as many datasets, and there were more.
@@ -35,6 +37,9 @@ struct CollectContext {
         }
     };
     std::unique_ptr<budyk_jails_ctx_c, JailsCtxFree> jails{new budyk_jails_ctx_c()};
+    /// What reads the GPUs (`collection.gpu`); null: off, and the group is
+    /// there with present false. The caller's.
+    GpuReader* gpu = nullptr;
     /// Each core, disk, interface and filesystem, and their previous
     /// counters (~1 MB, hence the heap).
     std::unique_ptr<budyk_detail_c> detail{new budyk_detail_c()};

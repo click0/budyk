@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "daemon/collect.h"
 
+#include "core/clock.h"
+#include "daemon/gpu_reader.h"
+
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -65,13 +68,14 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((lists & kDetailPools)      != 0) want |= kGroupZfs;
     if ((lists & kDetailJails)      != 0) want |= kGroupJails;
     if ((lists & kDetailDatasets)   != 0) want |= kGroupZfs;
+    if ((lists & kDetailGpus)       != 0) want |= kGroupGpu;
     // tcp, udp and icmp come from one read.
     constexpr uint32_t kNetstat = kGroupTcp | kGroupUdp | kGroupIcmp;
     if ((want & kNetstat) != 0) want |= kNetstat;
 
     budyk_detail_c* d = ctx->detail.get();
     d->ncores = d->ndisks = d->nifaces = d->nmounts = d->nprocs = d->npools = d->njails = 0;
-    d->ndatasets = 0;
+    d->ndatasets = d->ngpus = 0;
     auto list = [&](uint32_t bit) { return (lists & bit) != 0 ? d : nullptr; };
     // The zfs collector fills both of its lists, or neither: the one not
     // asked for is emptied below.
@@ -135,6 +139,16 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     (void)run;
     (void)zfs_lists;
 #endif
+
+    // The GPUs: what the reader's last run of nvidia-smi read, taken
+    // without waiting. It logs why it fails itself.
+    bool gpu_waiting = false;
+    if (wants(kGroupGpu) && ctx->gpu != nullptr) {
+        const GpuReader::Result r = ctx->gpu->take(mono != 0 ? mono : now_monotonic_ns(), &c.gpu,
+                                                   list(kDetailGpus));
+        gpu_waiting = r == GpuReader::Result::Waiting;
+        if (r == GpuReader::Result::Failed) failed |= kGroupGpu;
+    }
 
     // More devices than a list holds, or than the totals follow: the
     // rest are left out. Logged when it starts, not on every tick. A
@@ -338,6 +352,14 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     s->jails.cpu_percent      = c.jails.cpu_percent;
     s->jails.rss_bytes        = c.jails.rss_bytes;
     s->jails.present          = (c.jails.present != 0);
+    s->gpu.count              = c.gpu.count;
+    s->gpu.max_util_percent   = c.gpu.max_util_percent;
+    s->gpu.max_memory_percent = c.gpu.max_memory_percent;
+    s->gpu.max_celsius        = c.gpu.max_celsius;
+    s->gpu.power_watts        = c.gpu.power_watts;
+    s->gpu.memory_total       = c.gpu.memory_total;
+    s->gpu.memory_used        = c.gpu.memory_used;
+    s->gpu.present            = (c.gpu.present != 0);
     s->uptime_seconds         = c.uptime_seconds;
 
     constexpr uint32_t kRateGroups = kGroupCpu | kGroupDisk | kGroupNet | kNetstat | kGroupCgroup |
@@ -353,6 +375,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((failed & kGroupProc) != 0) failed_lists |= kDetailProcesses;
     if ((failed & kGroupZfs)  != 0) failed_lists |= kDetailPools | kDetailDatasets;
     if ((failed & kGroupJails) != 0) failed_lists |= kDetailJails;
+    if ((failed & kGroupGpu)  != 0) failed_lists |= kDetailGpus;
     const uint32_t read       = want & ~failed;
     const uint32_t read_lists = lists & ~failed_lists;
     uint32_t have       = read & ~(kRateGroups & ~ctx->last_groups);
@@ -395,6 +418,9 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     // with the group, as the pools do.
     if (ctx->jails->baseline != 0) have &= ~kGroupJails;
     if ((have & kGroupJails) == 0) have_lists &= ~kDetailJails;
+    // No run of nvidia-smi has ended yet, or none in time for this tick.
+    if (gpu_waiting) have &= ~kGroupGpu;
+    if ((have & kGroupGpu) == 0) have_lists &= ~kDetailGpus;
     ctx->last_wall_ns = s->timestamp_nanos;
     ctx->last_mono_ns = mono;
     ctx->last_groups = read;
@@ -412,6 +438,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((have_lists & kDetailPools)      == 0) d->npools  = 0;
     if ((have_lists & kDetailJails)      == 0) d->njails  = 0;
     if ((have_lists & kDetailDatasets)   == 0) d->ndatasets = 0;
+    if ((have_lists & kDetailGpus)       == 0) d->ngpus     = 0;
     d->collected = have_lists;
     d->baseline  = read_lists & ~have_lists;
 }

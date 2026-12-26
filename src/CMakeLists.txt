@@ -33,6 +33,7 @@ if(BUDYK_PLATFORM STREQUAL "freebsd")
         collector/detail.c
         collector/zfs_common.c
         collector/jails_common.c
+        collector/gpu.c
     )
     # libkvm + libdevstat both in base. kvm for swap accounting,
     # devstat for aggregate disk I/O in collector/freebsd/disk.c.
@@ -59,6 +60,7 @@ elseif(BUDYK_PLATFORM STREQUAL "linux")
         collector/detail.c
         collector/zfs_common.c
         collector/jails_common.c
+        collector/gpu.c
     )
 else()
     message(FATAL_ERROR "No collector for platform: ${BUDYK_PLATFORM}")
@@ -229,6 +231,7 @@ add_library(budyk_app STATIC
     daemon/router.cpp
     daemon/serve.cpp
     daemon/suggester.cpp
+    daemon/gpu_reader.cpp
     cli/commands.cpp
     cli/fsck.cpp
 )

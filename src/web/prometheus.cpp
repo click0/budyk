@@ -120,6 +120,7 @@ void MetricsSnapshot::update(const Sample& s, const budyk_detail_c* d) {
     take(kDetailPools,      pools,  d->pools,  d->npools);
     take(kDetailJails,      jails,  d->jails,  d->njails);
     take(kDetailDatasets,   datasets, d->datasets, d->ndatasets);
+    take(kDetailGpus,       gpus,   d->gpus,   d->ngpus);
 }
 
 const char* prometheus_content_type() { return "text/plain; version=0.0.4; charset=utf-8"; }
@@ -151,7 +152,8 @@ uint64_t metrics_max_age_ns(int l1_sec, int l2_sec, int l3_sec, int max_custom_m
 std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
     Out o;
     o.s.reserve(16384 + m.cores.size() * 900 + (m.disks.size() + m.ifaces.size()) * 600 +
-                m.mounts.size() * 1500 + m.pools.size() * 300 + m.jails.size() * 1200);
+                m.mounts.size() * 1500 + m.pools.size() * 300 + m.jails.size() * 1200 +
+                m.gpus.size() * 900);
     const auto fresh = [&](uint64_t ts) {
         return ts != 0 && (info.max_age_ns == 0 || info.now_ns <= ts ||
                            info.now_ns - ts <= info.max_age_ns);
@@ -200,6 +202,7 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
             {kGroupIcmp, s.icmp.present},       {kGroupFs, s.fs.present},
             {kGroupClock, s.clock.present},     {kGroupCgroup, s.cgroup.present},
             {kGroupZfs, s.zfs.present},         {kGroupJails, s.jails.present},
+            {kGroupGpu, s.gpu.present},
         };
         bool head = false;
         for (const auto& p : present) {
@@ -510,6 +513,55 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
                 [](const budyk_dataset_c& x) { return num(x.reads_per_sec); });
         per_row(o, "budyk_zfs_dataset_writes_per_second", "Writes the dataset was asked for.", rows,
                 [](const budyk_dataset_c& x) { return num(x.writes_per_sec); });
+    }
+
+    if (has(kGroupGpu) && s.gpu.present) {
+        const GpuStats& g = s.gpu;
+        o.gauge("budyk_gpus", "GPUs nvidia-smi reads.", num(static_cast<uint64_t>(g.count)));
+        o.gauge("budyk_gpu_max_utilization_percent", "The busiest GPU's utilisation.",
+                num(g.max_util_percent));
+        o.gauge("budyk_gpu_max_memory_used_percent", "The fullest GPU's memory in use, of its own.",
+                num(g.max_memory_percent));
+        o.gauge("budyk_gpu_max_temperature_celsius", "The hottest GPU's temperature.", num(g.max_celsius));
+        o.gauge("budyk_gpus_power_watts", "What the GPUs draw, summed.", num(g.power_watts));
+        o.gauge("budyk_gpus_memory_total_bytes", "The GPUs' memory, summed.", num(g.memory_total));
+        o.gauge("budyk_gpus_memory_used_bytes", "The GPUs' memory in use, summed.", num(g.memory_used));
+    }
+    if (list(kDetailGpus)) {
+        // A family has the GPUs that report the value.
+        const auto with = [&m](uint32_t bit) {
+            std::vector<std::pair<std::string, const budyk_gpu_c*>> rows;
+            for (const auto& r : rows_of(m.gpus, [](const budyk_gpu_c& x) {
+                     return label("gpu", std::to_string(x.index));
+                 })) {
+                if (bit == 0 || (r.second->found & bit) != 0) rows.push_back(r);
+            }
+            return rows;
+        };
+        const auto rows = with(0);
+        if (!rows.empty()) {
+            o.family("budyk_gpu_info", "gauge", "A GPU's name and uuid: always 1.");
+            for (const auto& r : rows) {
+                o.sample("budyk_gpu_info",
+                         r.first + "," + label("name", r.second->name) + "," + label("uuid", r.second->uuid),
+                         "1");
+            }
+        }
+        per_row(o, "budyk_gpu_utilization_percent",
+                "Time a kernel ran on the GPU, of the driver's last sample period.", with(BUDYK_GPU_UTIL),
+                [](const budyk_gpu_c& x) { return num(x.util_percent); });
+        per_row(o, "budyk_gpu_memory_total_bytes", "The GPU's memory.", with(BUDYK_GPU_MEMORY),
+                [](const budyk_gpu_c& x) { return num(x.memory_total); });
+        per_row(o, "budyk_gpu_memory_used_bytes", "The GPU's memory in use.", with(BUDYK_GPU_MEMORY),
+                [](const budyk_gpu_c& x) { return num(x.memory_used); });
+        per_row(o, "budyk_gpu_temperature_celsius", "The GPU's temperature.", with(BUDYK_GPU_CELSIUS),
+                [](const budyk_gpu_c& x) { return num(x.celsius); });
+        per_row(o, "budyk_gpu_power_watts", "What the board draws.", with(BUDYK_GPU_POWER),
+                [](const budyk_gpu_c& x) { return num(x.power_watts); });
+        per_row(o, "budyk_gpu_power_limit_watts", "What the driver lets the board draw.",
+                with(BUDYK_GPU_POWER_LIMIT), [](const budyk_gpu_c& x) { return num(x.power_limit_watts); });
+        per_row(o, "budyk_gpu_fan_percent", "The fan speed asked for; may pass 100.", with(BUDYK_GPU_FAN),
+                [](const budyk_gpu_c& x) { return num(x.fan_percent); });
     }
 
     if (has(kGroupJails) && s.jails.present) {

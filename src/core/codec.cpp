@@ -23,7 +23,8 @@ constexpr uint32_t kVersionV10   = 10;
 constexpr uint32_t kVersionV11   = 11;
 constexpr uint32_t kVersionV12   = 12;
 constexpr uint32_t kVersionV13   = 13;
-constexpr uint32_t kVersionWrite = kVersionV13;
+constexpr uint32_t kVersionV14   = 14;
+constexpr uint32_t kVersionWrite = kVersionV14;
 
 // v1 layout (unchanged — still decoded for records written before the bump).
 constexpr size_t kEncodedSizeV1 =
@@ -122,10 +123,19 @@ constexpr size_t kEncodedSizeV13 =
     + 8 + 8                     // read, write bytes per second
     + 8 + 8;                    // reads, writes per second
 
+// v14 appends the GPUs: how many, present; the busiest's utilisation, the
+// fullest's memory %, the hottest's temperature, the watts; memory total
+// and used (56 bytes).
+constexpr size_t kEncodedSizeV14 =
+      kEncodedSizeV13
+    + 4 + 1 + 3                 // count, present, pad
+    + 4 * 8                     // utilisation %, memory %, celsius, watts
+    + 8 + 8;                    // memory total, used
+
 constexpr size_t kMinSize[] = {
     0, kEncodedSizeV1, kEncodedSizeV2, kEncodedSizeV3, kEncodedSizeV4,
     kEncodedSizeV5, kEncodedSizeV6, kEncodedSizeV7, kEncodedSizeV8, kEncodedSizeV9,
-    kEncodedSizeV10, kEncodedSizeV11, kEncodedSizeV12, kEncodedSizeV13,
+    kEncodedSizeV10, kEncodedSizeV11, kEncodedSizeV12, kEncodedSizeV13, kEncodedSizeV14,
 };
 
 inline void put_u8 (uint8_t*& p, uint8_t  v)         { *p++ = v; }
@@ -142,11 +152,11 @@ inline void     skip   (const uint8_t*& p, size_t n) { p += n; }
 
 } // namespace
 
-size_t sample_max_encoded_size() { return kEncodedSizeV13; }
+size_t sample_max_encoded_size() { return kEncodedSizeV14; }
 
 int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     if (s == nullptr || buf == nullptr || out_len == nullptr) return -1;
-    if (cap < kEncodedSizeV13) return -2;
+    if (cap < kEncodedSizeV14) return -2;
 
     auto* p = static_cast<uint8_t*>(buf);
     std::memcpy(p, kMagic, 8); p += 8;
@@ -311,7 +321,17 @@ int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     put_f64(p, s->zfs.reads_per_sec);
     put_f64(p, s->zfs.writes_per_sec);
 
-    *out_len = kEncodedSizeV13;
+    put_u32(p, s->gpu.count);
+    put_u8 (p, s->gpu.present ? 1 : 0);
+    put_pad(p, 3);
+    put_f64(p, s->gpu.max_util_percent);
+    put_f64(p, s->gpu.max_memory_percent);
+    put_f64(p, s->gpu.max_celsius);
+    put_f64(p, s->gpu.power_watts);
+    put_u64(p, s->gpu.memory_total);
+    put_u64(p, s->gpu.memory_used);
+
+    *out_len = kEncodedSizeV14;
     return 0;
 }
 
@@ -324,7 +344,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     p += 8;
 
     uint32_t version = get_u32(p);
-    if (version < kVersionV1 || version > kVersionV13) return -4;
+    if (version < kVersionV1 || version > kVersionV14) return -4;
     if (len < kMinSize[version])                       return -2;
     (void)get_u32(p);
 
@@ -427,6 +447,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->cgroup = CgroupStats{};
     out->zfs    = ZfsStats{};
     out->jails  = JailsStats{};
+    out->gpu    = GpuStats{};
     if (version < kVersionV8) {
         // Before v8 every group a record held was always collected, and
         // what it holds is its version's: v1 cpu, mem, swap, load and
@@ -545,6 +566,17 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->zfs.write_bytes_per_sec = get_u64(p);
     out->zfs.reads_per_sec       = get_f64(p);
     out->zfs.writes_per_sec      = get_f64(p);
+
+    if (version < kVersionV14) return 0;   // no GPUs before v14
+    out->gpu.count              = get_u32(p);
+    out->gpu.present            = (get_u8(p) != 0);
+    skip(p, 3);
+    out->gpu.max_util_percent   = get_f64(p);
+    out->gpu.max_memory_percent = get_f64(p);
+    out->gpu.max_celsius        = get_f64(p);
+    out->gpu.power_watts        = get_f64(p);
+    out->gpu.memory_total       = get_u64(p);
+    out->gpu.memory_used        = get_u64(p);
     return 0;
 }
 

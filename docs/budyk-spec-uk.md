@@ -120,7 +120,7 @@
 | ZFS: ARC, L2ARC, стан пулів, I/O датасетів (як реалізовано: група `zfs`, списки `zfs.pools` і `zfs.datasets`) | `/proc/spl/kstat/zfs/arcstats`; `/proc/spl/kstat/zfs/<pool>/state` кожного пулу; `/proc/spl/kstat/zfs/<pool>/objset-0x<id>` кожного датасету (`dataset_name`, `reads`, `nread`, `writes`, `nwritten`: змонтованої файлової системи, тому) | `sysctl kstat.zfs.misc.arcstats.*`; `kstat.zfs.<pool>.misc.state` кожного пулу, знайдений обходом OID (`CTL_SYSCTL_NEXTNOSKIP`: стан прихований від `sysctl -a`; крапка в імені пулу записана у вузлі як `%25`); `kstat.zfs.<pool>.dataset.objset-0x<id>.*` кожного датасету | читання файлів / `sysctl(3)` |
 | Jails і що використовують їхні процеси (як реалізовано: група `jails`, список `jails.list`) | немає (jails немає: present false) | `jail_get(2)` від `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet`, де ядро має VIMAGE; jail, що завершується, пропускається); `ki_jid`, `ki_runtime` (CPU % — приріст кожного процесу від минулого читання), `ki_rssize` з `kern.proc.proc`; з увімкненим RACCT і budyk від root — використання кожного jail (`rctl_get_racct(2)`, `jail:<name>:`) і його ліміти, найменша величина власних правил, що обмежують, на весь jail (один `rctl_get_rules(2)`, `jail:`); з budyk від root — мережевий трафік VNET-jail, сума лічильників його інтерфейсів, яку читає процес, що для кожного читання входить у jail (`jail_attach(2)`) | `jail_get(2)` / `sysctlbyname(3)` / `rctl_get_racct(2)` / `getifaddrs(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
-| GPU NVIDIA | nvidia-smi/NVML | NVML на FreeBSD через драйвер — FreeBSD реалізація — заглушка або через `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
+| GPU NVIDIA (як реалізовано: група `gpu`, список `gpu.devices`; `collection.gpu`, типово вимкнено) | `nvidia-smi --query-gpu=... --format=csv,noheader,nounits` драйвера, яку запускає окремий потік трохи раніше за тік, що читає групу, не частіше за `collection.gpu.interval` (5 с); не NVML, якої статичний бінарник не завантажить | та сама програма, з порту драйвера | `fork(2)` / `execvp(3)`, без shell |
 
 ### 2.2. Deliverable фази 2
 `docs/platform-mapping.md` + прототип модуля `collector_freebsd.c` із заглушками всіх функцій, що повертають `ENOSYS`. Це дозволить паралельно розвивати вищі шари.
@@ -375,7 +375,9 @@ arm64 (SIGBUS). Тож індекс — це `std::atomic` у `RingFile`, яки
 найгірший стан пулу (не ONLINE хоч на одному тіку — так і лишається;
 DEGRADED поступається решті), середній I/O датасету, середні CPU і RSS
 jail і найбільше його процесів (його RACCT: середнє швидкостей, `pcpu` і
-I/O, найбільше кількостей, останні ліміти; середнє його мережевого трафіку), середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
+I/O, найбільше кількостей, останні ліміти; середнє його мережевого трафіку),
+середні завантаження, потужність і вентилятор GPU, найвища його температура й
+найбільше зайнятої пам'яті, середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
 живому списку. Заголовок той самий; записи по 1024 байти, тік займає
 стільки, скільки потребують його рядки, кожен із міткою часу тіку
 (рядок ніколи не розривається):
@@ -407,12 +409,17 @@ I/O, найбільше кількостей, останні ліміти; се�
                      (2^64 - 1: немає); u8 мережевий трафік, якщо 1:
                      u64 rx, tx B/s; f32 rx, tx packets/s
   kind 8  датасет    str name; u64 read, write B/s; f32 reads/s, writes/s
+  kind 9  gpu        u32 index; str name, uuid; u8 значення, які є (1
+                     завантаження, 2 пам'ять, 4 температура, 8 потужність,
+                     16 її ліміт, 32 вентилятор); f32 завантаження %, °C,
+                     Вт, ліміт Вт, вентилятор %; u64 пам'ять: усього,
+                     зайнято, байти
   (str: u8 довжина, байти)
 ```
 
 Читач пропускає невідомий йому kind і байти після відомих йому полів,
 тож пізніша версія додає види й дописує поля без нового розміру запису:
-так з'явилися пули, jails і датасети, і budyk, старший за них, їхні рядки пропускає; рядок jail, що закінчується на RSS (до RACCT) чи після RACCT (до трафіку), не має того, що з'явилося пізніше. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
+так з'явилися пули, jails, датасети й GPU, і budyk, старший за них, їхні рядки пропускає; рядок jail, що закінчується на RSS (до RACCT) чи після RACCT (до трафіку), не має того, що з'явилося пізніше. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
 обидва кільця разом, як `/api/range?level=all`), а `budyk fsck`
 перевіряє їх, як і інші кільця.
 
@@ -612,7 +619,7 @@ Milestones (кожний = окрема PR-серія, окремий реліз
 | AGPL-зараження при випадковому копіюванні коду з kula/Netdata | Низька | Критичний | Code review на кожен PR, SPDX-headers у всіх файлах, `scancode-toolkit` у CI |
 | `devstat`/`kinfo_proc` API змінюється між FreeBSD 13→14→15 | Середня | Medium | `#ifdef`-розгалуження по `__FreeBSD_version`, CI на 13/14/15-CURRENT |
 | Memory safety (buffer overflow, use-after-free) у C/C++ | Висока | Критичний | `-fsanitize=address,undefined` у CI, Valgrind на кожен PR, `-D_FORTIFY_SOURCE=2`, `-fstack-protector-strong`. Колектори (C) — максимально прості, без динамічних алокацій |
-| NVML на FreeBSD — обмежена підтримка | Висока | Low | `#ifdef HAVE_NVML`, вимкнений за замовчуванням |
+| NVML на FreeBSD — обмежена підтримка | Висока | Low | `#ifdef HAVE_NVML`, вимкнений за замовчуванням. Як реалізовано: NVML немає на жодній платформі, натомість `nvidia-smi` (§2.1), типово вимкнено |
 | Залежність від mongoose/libyaml зникає або стає непідтримуваною | Низька | Medium | Обидві бібліотеки vendored у `third_party/`, можна форкнути |
 | Проблеми з capsicum-sandboxing на FreeBSD при mmap+sysctl | Низька | Low | Відкласти sandbox до v1.1. Як реалізовано: одноразові команди (`fsck`, `suggest-rules`, `tui`) читають кільця, відповідь LLM і відповіді демона в режимі можливостей, через дескриптори, відкриті й обмежені до входу в нього (з'єднання TUI встановлює допоміжний процес); демон — ні, його колектори читають sysctl, jail і точки монтування за іменем |
 | C++ ABI incompatibility між clang/gcc на різних FreeBSD | Низька | Medium | Static linking за замовчуванням, `-static-libstdc++` |

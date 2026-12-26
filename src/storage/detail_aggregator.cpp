@@ -51,7 +51,7 @@ void DetailAggregator::reset() {
     first_ts_ = last_ts_ = 0;
     proc_ticks_ = 0;
     cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear(); pools_.clear();
-    jails_.clear(); datasets_.clear();
+    jails_.clear(); datasets_.clear(); gpus_.clear(); gpu_at_.clear();
     core_at_.clear(); disk_at_.clear(); iface_at_.clear(); mount_at_.clear(); proc_at_.clear();
     pool_at_.clear(); jail_at_.clear(); dataset_at_.clear();
 }
@@ -195,6 +195,33 @@ void DetailAggregator::add(const DetailTick& t) {
         for (int k = 0; k < 4; ++k) a.sum[k] += v[k];
         ++a.n;
     }
+    for (const auto& x : t.gpus) {
+        auto it = gpu_at_.find(x.index);
+        if (it == gpu_at_.end()) {
+            it = gpu_at_.emplace(x.index, gpus_.size()).first;
+            gpus_.emplace_back();
+            gpus_.back().g.index = x.index;
+        }
+        GpuAcc& a = gpus_[it->second];
+        std::memcpy(a.g.name, x.name, sizeof(a.g.name));
+        std::memcpy(a.g.uuid, x.uuid, sizeof(a.g.uuid));
+        a.g.found |= x.found;
+        const struct { uint32_t bit; double v; } means[3] = {
+            {BUDYK_GPU_UTIL, x.util_percent}, {BUDYK_GPU_POWER, x.power_watts},
+            {BUDYK_GPU_FAN, x.fan_percent},
+        };
+        for (int k = 0; k < 3; ++k) {
+            if ((x.found & means[k].bit) == 0) continue;
+            a.sum[k] += means[k].v;
+            ++a.n[k];
+        }
+        if ((x.found & BUDYK_GPU_CELSIUS) != 0)     a.g.celsius = std::max(a.g.celsius, x.celsius);
+        if ((x.found & BUDYK_GPU_POWER_LIMIT) != 0) a.g.power_limit_watts = x.power_limit_watts;
+        if ((x.found & BUDYK_GPU_MEMORY) != 0) {
+            a.g.memory_total = x.memory_total;
+            a.g.memory_used  = std::max(a.g.memory_used, x.memory_used);
+        }
+    }
 }
 
 bool DetailAggregator::fold(DetailTick* out) {
@@ -277,6 +304,16 @@ bool DetailAggregator::fold(DetailTick* out) {
               [](const budyk_dataset_c& x, const budyk_dataset_c& y) {
                   return std::strcmp(x.name, y.name) < 0;
               });
+
+    for (const auto& a : gpus_) {
+        budyk_gpu_c x = a.g;
+        x.util_percent = a.n[0] > 0 ? a.sum[0] / a.n[0] : 0.0;
+        x.power_watts  = a.n[1] > 0 ? a.sum[1] / a.n[1] : 0.0;
+        x.fan_percent  = a.n[2] > 0 ? a.sum[2] / a.n[2] : 0.0;
+        out->gpus.push_back(x);
+    }
+    std::sort(out->gpus.begin(), out->gpus.end(),
+              [](const budyk_gpu_c& x, const budyk_gpu_c& y) { return x.index < y.index; });
 
     // The top by the window's mean CPU and by RSS, as the live list.
     std::vector<budyk_process_c> all;
