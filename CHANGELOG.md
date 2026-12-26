@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **NVIDIA GPUs.** With `collection.gpu.enabled: true` budyk reads the
+  cards by running the driver's `nvidia-smi`, on Linux and FreeBSD. The
+  new `gpu` group has `count`, `max_util_percent`,
+  `max_memory_percent`, `max_celsius`, `power_watts`, `memory_total` and
+  `memory_used`; the new list `gpu.devices` has each card by its index:
+  its name, uuid, utilisation, memory, temperature, power, power limit
+  and fan speed, `nil` for what it does not report. A rule can watch
+  one: `(gpu.devices[0].celsius or 0) > 85`. They are in the rules, the live
+  `detail` (`"gpus"`), `/metrics` (`budyk_gpu_temperature_celsius{gpu="0"}`
+  and more), the dashboard, the TUI and the per-entity history
+  (`/api/detail?kind=gpus&name=0`). A thread of its own runs
+  `nvidia-smi` shortly before the tick that needs it, every
+  `collection.gpu.interval` (5 s) at most, so no tick waits for the
+  driver; one that hangs does not keep budyk from stopping either. While
+  it fails, the group is left out and the log says why once. The systemd
+  unit hides the device files: it needs `PrivateDevices=no`. Tested
+  against a stand-in that prints the documented output, not on a machine
+  with a GPU. Off by default, and then nothing is run.
+
+### Changed
+
+- The records grow to 830 bytes (codec v14, the `gpu` group). Rings of
+  older releases are converted on start, and 0.8.22 refuses the new
+  ones. A ring of the same size holds 7 % fewer records.
+
 ## [0.8.22] — 2026-12-26
 
 Each VNET jail's network traffic on FreeBSD. With budyk run as root,

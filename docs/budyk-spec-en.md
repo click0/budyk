@@ -120,7 +120,7 @@ This is the critical phase. FreeBSD has **no** `/proc` by default and will **nev
 | ZFS: ARC, L2ARC, pools' health, datasets' I/O (as implemented: the `zfs` group, the `zfs.pools` and `zfs.datasets` lists) | `/proc/spl/kstat/zfs/arcstats`; each pool's `/proc/spl/kstat/zfs/<pool>/state`; each dataset's `/proc/spl/kstat/zfs/<pool>/objset-0x<id>` (`dataset_name`, `reads`, `nread`, `writes`, `nwritten`: a mounted filesystem's, a volume's) | `sysctl kstat.zfs.misc.arcstats.*`; each pool's `kstat.zfs.<pool>.misc.state`, found by walking the OIDs (`CTL_SYSCTL_NEXTNOSKIP`: the state is hidden from `sysctl -a`; a dot in a pool's name is `%25` in its node's); each dataset's `kstat.zfs.<pool>.dataset.objset-0x<id>.*` | file reads / `sysctl(3)` |
 | Jails and what their processes use (as implemented: the `jails` group, the `jails.list` list) | none (no jails: present false) | `jail_get(2)` from `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet` where the kernel has VIMAGE; a dying jail left out); `kern.proc.proc`'s `ki_jid`, `ki_runtime` (the CPU % is each process's change since the last read), `ki_rssize`; with RACCT on and budyk root, each jail's usage (`rctl_get_racct(2)`, `jail:<name>:`) and its limits, the lowest amount of its own rules that enforce, per jail (one `rctl_get_rules(2)`, `jail:`); with budyk root, a VNET jail's network traffic, its interfaces' counters summed by a process that attaches to the jail for each read (`jail_attach(2)`) | `jail_get(2)` / `sysctlbyname(3)` / `rctl_get_racct(2)` / `getifaddrs(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
-| GPU NVIDIA | nvidia-smi/NVML | NVML on FreeBSD via driver — FreeBSD impl is a stub or via `nvidia-smi` exec | NVML SDK headers / `popen("nvidia-smi ...")` |
+| GPU NVIDIA (as implemented: the `gpu` group, the `gpu.devices` list; `collection.gpu`, off by default) | the driver's `nvidia-smi --query-gpu=... --format=csv,noheader,nounits`, run by a thread of its own shortly before the tick that reads the group, no more often than `collection.gpu.interval` (5 s); not NVML, which a static binary cannot load | the same program, from the driver's port | `fork(2)` / `execvp(3)`, no shell |
 
 ### 2.2. Phase 2 Deliverable
 `docs/platform-mapping.md` + prototype module `collector_freebsd.c` with stubs for all functions returning `ENOSYS`. This allows upper layers to be developed in parallel.
@@ -363,7 +363,7 @@ end of its window by a binary search; otherwise it walks from the
 newest record.
 
 The per-entity detail (each core, disk, interface, filesystem, ZFS pool
-and dataset, jail and the top processes, §2.1) has two rings of its own beside `tier2.ring` and
+and dataset, jail, GPU and the top processes, §2.1) has two rings of its own beside `tier2.ring` and
 `tier3.ring`: `tier2-detail.ring` (tier 0x42) at the L2 cadence and
 `tier3-detail.ring` (0x43) at the L1 cadence, `storage.tier2_detail_max_mb`
 (100) and `tier3_detail_max_mb` (50), 0 leaving the ring out. A tick of
@@ -375,7 +375,8 @@ fullest a filesystem was, the worst state a pool was in (not ONLINE at
 any tick: so; DEGRADED giving way to the rest), a dataset's mean I/O, a
 jail's mean CPU and RSS and its most processes (its RACCT: the mean of
 the rates, `pcpu` and the I/O, the most of the amounts, the last
-limits; its network traffic's mean), a process's mean CPU and largest RSS, and the top 10 processes by each, as the live list. The header is the same;
+limits; its network traffic's mean), a GPU's mean utilisation, watts and
+fan speed, its highest temperature and most memory used, a process's mean CPU and largest RSS, and the top 10 processes by each, as the live list. The header is the same;
 the records are 1024 bytes, a tick taking as many as its rows need,
 each with the tick's timestamp (a row is never split):
 
@@ -406,12 +407,16 @@ Detail record (1024 B):
                      (2^64 - 1: none); u8 network traffic, if 1:
                      u64 rx, tx B/s; f32 rx, tx packets/s
   kind 8  dataset    str name; u64 read, write B/s; f32 reads/s, writes/s
+  kind 9  gpu        u32 index; str name, uuid; u8 the values it reports
+                     (1 utilisation, 2 memory, 4 temperature, 8 power,
+                     16 power limit, 32 fan); f32 utilisation %, °C, W,
+                     W limit, fan %; u64 memory total, used bytes
   (str: u8 length, the bytes)
 ```
 
 A reader skips a kind it does not know and the bytes after the fields it
 knows, so a later version adds kinds and appends fields without a new
-record size: the pools, the jails and the datasets came that way, and a
+record size: the pools, the jails, the datasets and the GPUs came that way, and a
 budyk of before them skips their rows; a jail's row that ends at its RSS
 (before RACCT) or after its RACCT (before its traffic) has none of what
 came later. `GET /api/detail` serves them (by kind, by an entity's
@@ -614,7 +619,7 @@ Milestones (each = a separate PR series, a separate `0.x` release):
 | AGPL contamination from accidental code copying from kula/Netdata | Low | Critical | Code review on every PR, SPDX headers in all files, `scancode-toolkit` in CI |
 | `devstat`/`kinfo_proc` API changes between FreeBSD 13→14→15 | Medium | Medium | `#ifdef` branching by `__FreeBSD_version`, CI on 13/14/15-CURRENT |
 | Memory safety (buffer overflow, use-after-free) in C/C++ | High | Critical | `-fsanitize=address,undefined` in CI, Valgrind on every PR, `-D_FORTIFY_SOURCE=2`, `-fstack-protector-strong`. Collectors (C) — maximally simple, no dynamic allocations |
-| NVML on FreeBSD — limited support | High | Low | `#ifdef HAVE_NVML`, disabled by default |
+| NVML on FreeBSD — limited support | High | Low | `#ifdef HAVE_NVML`, disabled by default. As implemented: no NVML on either platform, `nvidia-smi` instead (§2.1), off by default |
 | mongoose/libyaml dependency disappears or becomes unmaintained | Low | Medium | Both libraries vendored in `third_party/`, can be forked |
 | capsicum sandboxing issues on FreeBSD with mmap+sysctl | Low | Low | Defer sandbox to v1.1. As implemented: the one-shot commands (`fsck`, `suggest-rules`, `tui`) read rings, the LLM's reply and the daemon's replies in capability mode, through descriptors opened and limited before it (the TUI's connections made by a helper process); the daemon does not, its collectors reading sysctls, jails and mount points by name |
 | C++ ABI incompatibility between clang/gcc across FreeBSD versions | Low | Medium | Static linking by default, `-static-libstdc++` |

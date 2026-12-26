@@ -413,6 +413,12 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: tests/smoke/jails.sh build/src/budyk
 
+      - name: The GPUs (a stand-in nvidia-smi)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: tests/smoke/gpu.sh build/src/budyk
+
       - name: The Prometheus export (/metrics)
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
@@ -515,6 +521,21 @@ jobs:
           tar xzf "$RUNNER_TEMP/old0820.tar.gz" -C "$RUNNER_TEMP"
           tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.8.20-linux-amd64/budyk" 18793
 
+      # And the v0.8.22 release's (774-byte records, codec v13, the last
+      # before the GPUs).
+      - name: Rings of v0.8.22 converted on start
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/old0822.tar.gz" \
+            https://github.com/click0/budyk/releases/download/v0.8.22/budyk-0.8.22-linux-amd64.tar.gz
+          echo "f3b2a1fa951e23845f2c67694aef43d026d5a2d21b7dacd55313ce0bdfb3d07b  $RUNNER_TEMP/old0822.tar.gz" \
+            | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/old0822.tar.gz" -C "$RUNNER_TEMP"
+          tests/smoke/upgrade.sh build/src/budyk "$RUNNER_TEMP/budyk-0.8.22-linux-amd64/budyk" 18794
+
       # And rings of this build's own record format (the release before
       # this one, when the codec did not change): used as they are, not
       # converted.
@@ -566,6 +587,7 @@ jobs:
           tests/smoke/serve.sh build/src/budyk
           tests/smoke/auth.sh build/src/budyk
           tests/smoke/detail.sh build/src/budyk
+          tests/smoke/gpu.sh build/src/budyk
           tests/smoke/metrics.sh build/src/budyk
 
   # libFuzzer with clang's ASan + UBSan (-DENABLE_FUZZING=ON): the unit
@@ -838,6 +860,7 @@ jobs:
           tests/smoke/cgroup.sh build/src/budyk
           tests/smoke/zfs.sh build/src/budyk
           tests/smoke/jails.sh build/src/budyk
+          tests/smoke/gpu.sh build/src/budyk
           tests/smoke/metrics.sh build/src/budyk
           tests/smoke/cli.sh build/src/budyk
 

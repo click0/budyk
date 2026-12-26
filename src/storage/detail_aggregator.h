@@ -13,7 +13,8 @@ namespace budyk {
 
 /// Folds a window of finer ticks' lists (L3, a custom level, or L2) into
 /// one L2- or L1-level tick for a detail ring, as TierAggregator does the
-/// totals (DetailStore drives it). Per entity (a core by its id, a disk,
+/// totals (DetailStore drives it). Per entity (a core by its id, a GPU
+/// by its index, a disk,
 /// interface, filesystem, ZFS pool, jail or ZFS dataset by its name, a
 /// process by its pid and name), of the ticks it is in:
 ///
@@ -21,16 +22,18 @@ namespace budyk {
 ///          dataset's rates and busy %, a jail's CPU % and RSS, its
 ///          RACCT rates (pcpu, readbps, writebps, readiops, writeiops)
 ///          and a VNET jail's traffic (each over the ticks that read
-///          it): what the window looked like on average
+///          it), a GPU's utilisation, watts and fan %: what the window
+///          looked like on average
 ///   max    a filesystem's used bytes, used %, inodes used and inodes %
 ///          (the fullest it was), a process's RSS and threads, a jail's
 ///          processes and its RACCT amounts (memoryuse, vmemoryuse,
 ///          swapuse, maxproc, nthr, openfiles: the nearest it came to a
-///          limit)
+///          limit), a GPU's temperature and memory used
 ///   min    a filesystem's available bytes
 ///   last   a filesystem's size, inodes, type and device, an interface's
 ///          up flag, a process's state, a jail's jid, hostname, path,
-///          VNET flag and RACCT limits (of the last tick that read RACCT)
+///          VNET flag and RACCT limits (of the last tick that read RACCT),
+///          a GPU's name, uuid, memory total and watts limit
 ///   worst  a pool's state: one not ONLINE at any tick of the window is
 ///          so in the fold, DEGRADED giving way to any other (FAULTED,
 ///          UNAVAIL, ...), the last of those as bad
@@ -39,8 +42,8 @@ namespace budyk {
 /// list, one it was not in counting 0 (it was below the top). The tick
 /// keeps the top BUDYK_TOP_EACH by that mean and by RSS, as the live list
 /// does, CPU first; a window follows at most kMaxProcesses of them. The
-/// lists keep the order their entities came in, cores and jails by id
-/// and pools and datasets by name, as the live lists have them. The result
+/// lists keep the order their entities came in, cores, jails and GPUs by
+/// id and pools and datasets by name, as the live lists have them. The result
 /// has the window's last timestamp, `out_level` and folded = true.
 ///
 /// Single-threaded; fold() returns the window and starts a new one.
@@ -84,6 +87,13 @@ private:
         double   net[4] = {0, 0, 0, 0};
     };
     struct DatasetAcc { budyk_dataset_c last{}; double sum[4] = {0, 0, 0, 0}; uint32_t n = 0; };
+    /// Each value of the ticks that had it: the sums and counts of the
+    /// means (utilisation, watts, fan), the largest of the others.
+    struct GpuAcc {
+        budyk_gpu_c g{};
+        double      sum[3] = {0, 0, 0};
+        uint32_t    n[3]   = {0, 0, 0};
+    };
 
     Level    out_level_;
     size_t   n_        = 0;
@@ -99,7 +109,8 @@ private:
     std::vector<PoolAcc>  pools_;
     std::vector<JailAcc>  jails_;
     std::vector<DatasetAcc> datasets_;
-    std::unordered_map<uint32_t, size_t>    core_at_;
+    std::vector<GpuAcc>     gpus_;
+    std::unordered_map<uint32_t, size_t>    core_at_, gpu_at_;
     std::unordered_map<std::string, size_t> disk_at_, iface_at_, mount_at_, proc_at_, pool_at_,
                                             jail_at_, dataset_at_;
 };

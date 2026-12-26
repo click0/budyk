@@ -1118,6 +1118,17 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                 }
             }
 
+            // The GPUs, where nvidia-smi reads them (collection.gpu).
+            if (tui_detail::sample_has_group(b, "gpu") &&
+                sample_number(b, "gpu", "present") != 0.0) {
+                ::mvprintw(row++, 0, "GPU    %5.1f%% busiest   %.1f%% memory   %.0f C   %.0f W   (%.0f)",
+                           sample_number(b, "gpu", "max_util_percent"),
+                           sample_number(b, "gpu", "max_memory_percent"),
+                           sample_number(b, "gpu", "max_celsius"),
+                           sample_number(b, "gpu", "power_watts"),
+                           sample_number(b, "gpu", "count"));
+            }
+
             // The top processes, as many as the window has rows for.
             const auto top = tui_detail::parse_processes(b);
             if (!top.empty() && LINES > row + 2) {

@@ -436,6 +436,14 @@ int main() {
             std::snprintf(dl.name, sizeof(dl.name), "tank/my fs@snap");
             dl.write_bytes_per_sec = ts == 1005 ? 1048576 : 0;
             t.datasets.push_back(dl);
+            for (uint32_t i = 0; i < 2; ++i) {
+                budyk_gpu_c gl{};
+                gl.index = i;
+                std::snprintf(gl.name, sizeof(gl.name), "Tesla T4");
+                gl.found = BUDYK_GPU_UTIL;
+                gl.util_percent = ts == 1006 ? 75.0 + i : 1.0;
+                t.gpus.push_back(gl);
+            }
             return t;
         };
         for (uint64_t ts = 1000; ts < 1010; ++ts) assert(w.ds.store(tick(ts, ts == 1009)) == 0);
@@ -469,6 +477,12 @@ int main() {
         r = w.handler(get("/api/detail?kind=zfs.datasets&limit=1"));        // the rules' name
         assert(r.status == 200 && has(r.body, "\"count\":1") && has(r.body, "\"jails\":[]") &&
                has(r.body, "\"name\":\"tank/my fs@snap\""));
+        r = w.handler(get("/api/detail?kind=gpus&name=1&since=1006&until=1006"));   // by its index
+        assert(r.status == 200 && has(r.body, "\"count\":1") && !has(r.body, "my fs") &&
+               has(r.body, "\"gpus\":[{\"index\":1,\"name\":\"Tesla T4\",\"uuid\":\"\",\"util_percent\":76,"
+                           "\"memory_total\":null,"));
+        r = w.handler(get("/api/detail?kind=gpu.devices&limit=1"));         // the rules' name
+        assert(r.status == 200 && has(r.body, "\"index\":0,") && has(r.body, "\"index\":1,"));
         r = w.handler(get("/api/detail?kind=processes&until=1004&limit=1"));
         assert(r.status == 200 && has(r.body, "\"count\":1,\"ticks\":[{\"ts\":1004,"));
         r = w.handler(get("/api/detail?name=nothing"));
@@ -477,7 +491,7 @@ int main() {
         assert(r.status == 200 && has(r.body, "\"count\":0"));
         r = w.handler(get("/api/detail?kind=disks,bogus"));
         assert(r.status == 400 && has(r.body, "unknown kind 'bogus'") &&
-               has(r.body, "processes, pools, jails, datasets)"));
+               has(r.body, "processes, pools, jails, datasets, gpus)"));
         r = w.handler(get("/api/detail?kind=%22%3C"));                     // escaped in the reply
         assert(r.status == 400 && has(r.body, "unknown kind '\\\"<'"));
         r = w.handler(get("/api/detail?level=L3"));
@@ -763,9 +777,9 @@ int main() {
         assert(has(r.body, "\"name\":\"L3\",\"interval_ms\":1000,\"priority\":30,"
                            "\"builtin\":true,\"collects\":true,\"metrics\":[\"cpu\","));
         assert(has(r.body, "\"tcp\",\"udp\",\"fs\",\"clock\",\"icmp\",\"cgroup\",\"zfs\","
-                           "\"jails\",\"cpu.cores\",\"disk.devices\",\"net.interfaces\","
+                           "\"jails\",\"gpu\",\"cpu.cores\",\"disk.devices\",\"net.interfaces\","
                            "\"fs.mounts\",\"proc.top\",\"zfs.pools\",\"jails.list\","
-                           "\"zfs.datasets\"]}"));
+                           "\"zfs.datasets\",\"gpu.devices\"]}"));
         assert(has(r.body, "{\"id\":4,\"name\":\"burst\",\"interval_ms\":300,\"priority\":40,"
                            "\"builtin\":false,\"collects\":true,"
                            "\"metrics\":[\"cpu\",\"mem\",\"swap\",\"load\",\"disk\",\"uptime\","

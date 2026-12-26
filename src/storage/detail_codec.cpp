@@ -24,6 +24,7 @@ uint32_t kind_bit(uint8_t kind) {
         case DetailKind::Pool:      return kDetailPools;
         case DetailKind::Jail:      return kDetailJails;
         case DetailKind::Dataset:   return kDetailDatasets;
+        case DetailKind::Gpu:       return kDetailGpus;
     }
     return 0;
 }
@@ -171,6 +172,15 @@ void body_of(const budyk_dataset_c& x, Body* b) {
     b->u64(x.read_bytes_per_sec); b->u64(x.write_bytes_per_sec);
     b->f32(x.reads_per_sec);      b->f32(x.writes_per_sec);
 }
+void body_of(const budyk_gpu_c& x, Body* b) {
+    b->u32(x.index);
+    b->str(x.name, sizeof(x.name));
+    b->str(x.uuid, sizeof(x.uuid));
+    b->u8(static_cast<uint8_t>(x.found & BUDYK_GPU_ALL));
+    b->f32(x.util_percent);      b->f32(x.celsius);    b->f32(x.power_watts);
+    b->f32(x.power_limit_watts); b->f32(x.fan_percent);
+    b->u64(x.memory_total);      b->u64(x.memory_used);
+}
 
 // Records of one tick, built one after another in *out.
 class Packer {
@@ -237,7 +247,7 @@ bool DetailTick::empty() const { return rows() == 0; }
 
 size_t DetailTick::rows() const {
     return cores.size() + disks.size() + ifaces.size() + mounts.size() + procs.size() +
-           pools.size() + jails.size() + datasets.size();
+           pools.size() + jails.size() + datasets.size() + gpus.size();
 }
 
 void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) {
@@ -247,7 +257,7 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
     };
     out->cores.clear(); out->disks.clear(); out->ifaces.clear();
     out->mounts.clear(); out->procs.clear(); out->pools.clear(); out->jails.clear();
-    out->datasets.clear();
+    out->datasets.clear(); out->gpus.clear();
     if ((have & kDetailCores) != 0)      take(&out->cores,  d.cores,  d.ncores,  BUDYK_MAX_CORES);
     if ((have & kDetailDisks) != 0)      take(&out->disks,  d.disks,  d.ndisks,  BUDYK_MAX_ENTITIES);
     if ((have & kDetailInterfaces) != 0) take(&out->ifaces, d.ifaces, d.nifaces, BUDYK_MAX_ENTITIES);
@@ -260,6 +270,7 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
     if ((have & kDetailDatasets) != 0) {
         take(&out->datasets, d.datasets, d.ndatasets, BUDYK_MAX_ENTITIES);
     }
+    if ((have & kDetailGpus) != 0)       take(&out->gpus,   d.gpus,   d.ngpus,   BUDYK_MAX_GPUS);
 }
 
 int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* records) {
@@ -273,6 +284,7 @@ int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* record
     pk.add(DetailKind::Pool,      t.pools);
     pk.add(DetailKind::Jail,      t.jails);
     pk.add(DetailKind::Dataset,   t.datasets);
+    pk.add(DetailKind::Gpu,       t.gpus);
     *records = pk.finish_all();
     return 0;
 }
@@ -419,6 +431,19 @@ int detail_decode(const void* buf, size_t len, DetailTick* out, uint32_t kinds,
                 x.reads_per_sec = in.f32(); x.writes_per_sec = in.f32();
                 if (!in.ok) return -6;
                 if (name.empty() || name == x.name) out->datasets.push_back(x);
+                break;
+            }
+            case DetailKind::Gpu: {
+                budyk_gpu_c x{};
+                x.index = in.u32();
+                in.str(x.name, sizeof(x.name));
+                in.str(x.uuid, sizeof(x.uuid));
+                x.found = in.u8() & BUDYK_GPU_ALL;
+                x.util_percent      = in.f32(); x.celsius     = in.f32(); x.power_watts = in.f32();
+                x.power_limit_watts = in.f32(); x.fan_percent = in.f32();
+                x.memory_total      = in.u64(); x.memory_used = in.u64();
+                if (!in.ok) return -6;
+                if (name.empty() || name == std::to_string(x.index)) out->gpus.push_back(x);
                 break;
             }
         }

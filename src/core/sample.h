@@ -172,6 +172,20 @@ struct JailsStats {
     bool     present;
 };
 
+/// The NVIDIA GPUs, as nvidia-smi(1) reads them (`collection.gpu`; off by
+/// default). present is false while it is off, and the rest 0. A value no
+/// GPU reports (a card with no power sensor) is 0.
+struct GpuStats {
+    uint32_t count;               ///< GPUs
+    double   max_util_percent;    ///< the busiest GPU's: the time a kernel ran on it
+    double   max_memory_percent;  ///< the fullest GPU's memory in use, of its own
+    double   max_celsius;         ///< the hottest GPU's
+    double   power_watts;         ///< what they draw, summed
+    uint64_t memory_total;        ///< bytes, summed
+    uint64_t memory_used;         ///< bytes, summed
+    bool     present;
+};
+
 /// Which metric groups a sample carries (Sample::groups). Every group is
 /// collected today; a record from before codec v8 has the v7 groups.
 enum MetricGroup : uint32_t {
@@ -195,9 +209,10 @@ enum MetricGroup : uint32_t {
     kGroupCgroup    = 1u << 17,
     kGroupZfs       = 1u << 18,
     kGroupJails     = 1u << 19,
+    kGroupGpu       = 1u << 20,
 };
 constexpr uint32_t kGroupsV7  = (1u << 12) - 1;    ///< cpu .. uptime
-constexpr uint32_t kGroupsAll = (1u << 20) - 1;
+constexpr uint32_t kGroupsAll = (1u << 21) - 1;
 
 /// Entropy pool state — L3 / active tier (spec §3.3.3).
 /// On platforms without an entropy_avail surface (currently FreeBSD),
@@ -264,6 +279,7 @@ struct Sample {
     CgroupStats cgroup;
     ZfsStats   zfs;
     JailsStats jails;
+    GpuStats   gpu;
     uint32_t   groups;        ///< MetricGroup bits
     /// Groups this tick read for the first time in a row: a rate's
     /// baseline, so not in `groups` yet. This tick's only: not stored.

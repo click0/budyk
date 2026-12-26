@@ -59,6 +59,10 @@ void TierAggregator::reset() {
     for (double& v : jails_sum_) v = 0.0;
     jails_processes_max_ = 0;
     jails_present_ = false;
+    for (double& v : gpu_sum_) v = 0.0;
+    gpu_memory_max_  = 0.0;
+    gpu_celsius_max_ = 0.0;
+    gpu_present_     = false;
     proc_max_    = ProcessStats{};
     tcp_         = TcpStats{};
     udp_present_ = false;
@@ -194,6 +198,15 @@ void TierAggregator::add(const Sample& s) {
         jails_present_       = jails_present_ || s.jails.present;
         last_.jails          = s.jails;
     }
+    if ((g & kGroupGpu) != 0) {
+        gpu_sum_[0] += s.gpu.max_util_percent;
+        gpu_sum_[1] += s.gpu.power_watts;
+        gpu_sum_[2] += static_cast<double>(s.gpu.memory_used);
+        gpu_memory_max_  = std::max(gpu_memory_max_, s.gpu.max_memory_percent);
+        gpu_celsius_max_ = std::max(gpu_celsius_max_, s.gpu.max_celsius);
+        gpu_present_     = gpu_present_ || s.gpu.present;
+        last_.gpu        = s.gpu;
+    }
     if ((g & kGroupFs) != 0) {
         fs_max_.max_used_percent        = std::max(fs_max_.max_used_percent, s.fs.max_used_percent);
         fs_max_.max_inodes_used_percent = std::max(fs_max_.max_inodes_used_percent,
@@ -321,6 +334,12 @@ bool TierAggregator::fold(Sample* out) {
     r.jails.rss_bytes        = mean_u64(jails_sum_[1], inv_n(kGroupJails));
     r.jails.processes        = jails_processes_max_;
     r.jails.present          = jails_present_;
+    r.gpu.max_util_percent   = gpu_sum_[0] * inv_n(kGroupGpu);
+    r.gpu.power_watts        = gpu_sum_[1] * inv_n(kGroupGpu);
+    r.gpu.memory_used        = mean_u64(gpu_sum_[2], inv_n(kGroupGpu));
+    r.gpu.max_memory_percent = gpu_memory_max_;
+    r.gpu.max_celsius        = gpu_celsius_max_;
+    r.gpu.present            = gpu_present_;
     r.fs.max_used_percent        = fs_max_.max_used_percent;
     r.fs.max_inodes_used_percent = fs_max_.max_inodes_used_percent;
     r.fs.present                 = fs_max_.present;

@@ -513,6 +513,46 @@ void bind_datasets(lua_State* L, int zfs_idx, const budyk_detail_c* d) {
     lua_pop(L, 2);
 }
 
+void bind_gpus(lua_State* L, int gpu_idx, const budyk_detail_c* d) {
+    push_collection(L, gpu_idx, "gpu.devices", "devices", has(d, budyk::kDetailGpus));
+    const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
+    for (uint32_t i = 0; d != nullptr && i < d->ngpus; ++i) {
+        const budyk_gpu_c& x = d->gpus[i];
+        lua_pushinteger(L, static_cast<lua_Integer>(x.index));
+        push_item(L, items, data, "gpu.devices");
+        set_integer(L, "index", static_cast<lua_Integer>(x.index));
+        lua_pushstring(L, x.name);
+        lua_setfield(L, -2, "name");
+        lua_pushstring(L, x.uuid);
+        lua_setfield(L, -2, "uuid");
+        // A value the GPU does not report is nil. Set every tick: the
+        // item's table outlives it.
+        const struct { const char* name; uint32_t bit; double v; } values[] = {
+            {"util_percent",      BUDYK_GPU_UTIL,        x.util_percent},
+            {"memory_percent",    BUDYK_GPU_MEMORY,      budyk_gpu_memory_percent(&x)},
+            {"celsius",           BUDYK_GPU_CELSIUS,     x.celsius},
+            {"power_watts",       BUDYK_GPU_POWER,       x.power_watts},
+            {"power_limit_watts", BUDYK_GPU_POWER_LIMIT, x.power_limit_watts},
+            {"fan_percent",       BUDYK_GPU_FAN,         x.fan_percent},
+        };
+        for (const auto& v : values) {
+            if ((x.found & v.bit) != 0) lua_pushnumber(L, v.v); else lua_pushnil(L);
+            lua_setfield(L, -2, v.name);
+        }
+        const struct { const char* name; uint64_t v; } bytes[] = {
+            {"memory_total", x.memory_total}, {"memory_used", x.memory_used},
+        };
+        for (const auto& v : bytes) {
+            if ((x.found & BUDYK_GPU_MEMORY) != 0) lua_pushinteger(L, static_cast<lua_Integer>(v.v));
+            else lua_pushnil(L);
+            lua_setfield(L, -2, v.name);
+        }
+        lua_pop(L, 1);
+    }
+    drop_stale_items(L, items, data);
+    lua_pop(L, 2);
+}
+
 void bind_jails(lua_State* L, int jails_idx, const budyk_detail_c* d) {
     push_collection(L, jails_idx, "jails.list", "list", has(d, budyk::kDetailJails));
     const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
@@ -784,6 +824,19 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     bind_jails(L, -1, d);
     lua_pop(L, 1);
 
+    // gpu — the NVIDIA GPUs, as nvidia-smi reads them (collection.gpu).
+    push_group_data(L, "gpu", state_of(s.groups, s.baseline, budyk::kGroupGpu));
+    set_integer(L, "count",              static_cast<lua_Integer>(s.gpu.count));
+    set_number (L, "max_util_percent",   s.gpu.max_util_percent);
+    set_number (L, "max_memory_percent", s.gpu.max_memory_percent);
+    set_number (L, "max_celsius",        s.gpu.max_celsius);
+    set_number (L, "power_watts",        s.gpu.power_watts);
+    set_integer(L, "memory_total",       static_cast<lua_Integer>(s.gpu.memory_total));
+    set_integer(L, "memory_used",        static_cast<lua_Integer>(s.gpu.memory_used));
+    set_boolean(L, "present",            s.gpu.present);
+    bind_gpus(L, -1, d);
+    lua_pop(L, 1);
+
     lua_pushnumber(L, s.uptime_seconds);
     set_global(L, "uptime_seconds");
 }
@@ -857,8 +910,8 @@ namespace {
 // as set: a rule's assignment is found and undone against it.
 const char* const kBound[] = {
     "cpu", "mem", "swap", "load", "disk", "net", "proc", "entropy", "self_",
-    "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "zfs", "jails", "files",
-    "uptime_seconds",
+    "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "zfs", "jails", "gpu",
+    "files", "uptime_seconds",
 };
 constexpr const char* kBoundRegKey = "budyk.bound";
 } // namespace

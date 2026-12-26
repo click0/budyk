@@ -1809,6 +1809,78 @@ int main() {
         e.shutdown();
     }
 
+    // N+7c3. gpu: the totals, and each GPU by its index (from 0) in
+    //        gpu.devices; a value the card does not report is nil, and
+    //        back to nil on the tick it stops reporting one. Assigning to
+    //        gpu is the rule's error.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('hot', { cooldown = 0, action = 'log', when = function()\n"
+            "  local a, b = gpu.devices[0], gpu.devices[1]\n"
+            "  return gpu.present and gpu.count == 2 and gpu.max_util_percent == 97\n"
+            "     and gpu.max_memory_percent == 50 and gpu.max_celsius == 81\n"
+            "     and gpu.power_watts == 65.5 and gpu.memory_total == 4096\n"
+            "     and gpu.memory_used == 2048 and gpu.devices[2] == nil\n"
+            "     and a.index == 0 and a.name == 'Tesla T4' and a.uuid == 'GPU-a'\n"
+            "     and a.util_percent == 97 and a.celsius == 81 and a.power_watts == 65.5\n"
+            "     and a.power_limit_watts == 70 and a.fan_percent == 30\n"
+            "     and a.memory_total == 4096 and a.memory_used == 2048 and a.memory_percent == 50\n"
+            "     and b.name == 'old' and b.util_percent == nil and b.memory_total == nil\n"
+            "     and b.memory_percent == nil and b.celsius == nil and b.fan_percent == nil\n"
+            "end })\n"
+            "watch('silent', { cooldown = 0, action = 'log', when = function()\n"
+            "  local n = 0\n"
+            "  for i, g in pairs(gpu.devices) do if g.util_percent == nil then n = n + 1 end end\n"
+            "  return n == 2\n"
+            "end })\n"
+            "watch('write', { cooldown = 0, action = 'log', when = function()\n"
+            "  gpu = {}\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.gpu.present = true;
+        x.gpu.count = 2;
+        x.gpu.max_util_percent = 97;
+        x.gpu.max_memory_percent = 50;
+        x.gpu.max_celsius = 81;
+        x.gpu.power_watts = 65.5;
+        x.gpu.memory_total = 4096;
+        x.gpu.memory_used = 2048;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailGpus;
+        d->ngpus = 2;
+        d->gpus[0] = budyk_gpu_c{};
+        std::snprintf(d->gpus[0].name, sizeof(d->gpus[0].name), "Tesla T4");
+        std::snprintf(d->gpus[0].uuid, sizeof(d->gpus[0].uuid), "GPU-a");
+        d->gpus[0].found = BUDYK_GPU_ALL;
+        d->gpus[0].util_percent = 97;
+        d->gpus[0].celsius = 81;
+        d->gpus[0].power_watts = 65.5;
+        d->gpus[0].power_limit_watts = 70;
+        d->gpus[0].fan_percent = 30;
+        d->gpus[0].memory_total = 4096;
+        d->gpus[0].memory_used = 2048;
+        d->gpus[1] = budyk_gpu_c{};
+        d->gpus[1].index = 1;
+        std::snprintf(d->gpus[1].name, sizeof(d->gpus[1].name), "old");
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[0].last_error.empty() && e.rules()[0].last_skip.empty());
+        assert(!e.rules()[2].last_error.empty());
+        d->gpus[0].found = BUDYK_GPU_ALL & ~BUDYK_GPU_UTIL;      // the item's table is reused
+        x.gpu.count = 3;                                         // 'hot' is out of it
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[1].last_error.empty());
+        d->collected = 0;
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[1].last_skip.find("gpu.devices is not collected at this level") !=
+               std::string::npos);
+        clear_groups(&x, kGroupGpu);
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[0].last_skip.find("is not collected at this level") != std::string::npos);
+        e.shutdown();
+    }
+
     // N+7d. jails: their count and what their processes use, each jail
     //       by name in jails.list (jid, hostname, path, vnet, processes,
     //       cpu_percent, rss_bytes) where the level lists them; a

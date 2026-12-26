@@ -26,6 +26,7 @@ void clear_groups(Sample* s, uint32_t groups) {
     if ((groups & kGroupCgroup)    != 0) s->cgroup     = CgroupStats{};
     if ((groups & kGroupZfs)       != 0) s->zfs        = ZfsStats{};
     if ((groups & kGroupJails)     != 0) s->jails      = JailsStats{};
+    if ((groups & kGroupGpu)       != 0) s->gpu        = GpuStats{};
     s->groups &= ~groups;
 }
 
@@ -51,6 +52,7 @@ void copy_groups(Sample* dst, const Sample& src, uint32_t groups) {
     if ((groups & kGroupCgroup)    != 0) dst->cgroup     = src.cgroup;
     if ((groups & kGroupZfs)       != 0) dst->zfs        = src.zfs;
     if ((groups & kGroupJails)     != 0) dst->jails      = src.jails;
+    if ((groups & kGroupGpu)       != 0) dst->gpu        = src.gpu;
     dst->groups |= groups & kGroupsAll;
 }
 
@@ -76,4 +78,9 @@ extern "C" const char* budyk_racct_name(int i) {
 
 extern "C" const char* budyk_racct_limit_name(int i) {
     return i >= 0 && i < BUDYK_RACCT_COUNT ? kRacctLimitNames[i] : nullptr;
+}
+
+extern "C" double budyk_gpu_memory_percent(const budyk_gpu_c* g) {
+    if (g == nullptr || (g->found & BUDYK_GPU_MEMORY) == 0 || g->memory_total == 0) return 0.0;
+    return 100.0 * static_cast<double>(g->memory_used) / static_cast<double>(g->memory_total);
 }

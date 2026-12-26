@@ -146,6 +146,17 @@ the code still differ, the code wins and this file says how.
   The detail row has it after RACCT. Why none is logged once per change
   (`log_jails_net()`: EPERM not root, which the rc.d service's default
   user is; ESRCH no helper left).
+  The `gpu` group is the NVIDIA GPUs (`collection.gpu`, off by default;
+  off is present = false): `nvidia-smi --query-gpu=BUDYK_GPU_QUERY
+  --format=csv,noheader,nounits` (a static binary cannot load NVML),
+  a line per card, parsed by `budyk_gpu_line()` (`src/collector/gpu.c`;
+  the name last, as it may hold a comma; a value a card does not report
+  is words, left out of `budyk_gpu_c::found`: nil in Lua, null in JSON,
+  no series), summed by `budyk_gpus_add()`. `GpuReader`
+  (`src/daemon/gpu_reader.*`, Threads and I/O below) runs it;
+  `collect_one()` takes its last reading: `Waiting` is a baseline,
+  `Failed` leaves the group out (the reader logs why itself). A card is
+  named by its index (`gpu.devices[0]`, `/api/detail?kind=gpus&name=0`).
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -357,6 +368,17 @@ There is no event-loop library (no libuv, kqueue or epoll). The daemon is:
   `exec()`. Bounded FIFO of 256 jobs, started on first use, cancelled on
   shutdown after a grace period. Both survive a SIGHUP rules reload.
   A third, `suggest` (one job), runs the dashboard's rule suggestions.
+- **The GPU reader** (`GpuReader`, only with `collection.gpu` on and a
+  level that reads the group): a thread that runs `nvidia-smi`, 20 s at
+  most, through `exec_command()`. Before each sleep the loop tells it
+  when the next tick that reads the GPUs is (`expect()`, 0 for none);
+  the run starts 1.5 times the last one's length and 0.25 s before that,
+  no sooner than `interval` after the last began, 60 s after one that
+  failed. A tick takes the last reading, one older than two intervals
+  (and 2 s and a run) being none, and never waits. Its state is a
+  `shared_ptr` the thread holds too: a child no signal ends (a driver
+  that hangs) leaves the thread behind when `stop()`'s grace is over,
+  not budyk.
 - **Children:** `exec_command()` forks with `/dev/null` stdio, a new
   process group, rlimits, a timeout, a cancel flag and a minimal
   environment (PATH, HOME, LANG, LC_*, TZ, TMPDIR, the proxy and the CA
@@ -416,7 +438,8 @@ src/config/        — YAML config loader (libyaml)
 src/daemon/        — the daemon: serve.cpp (loop, signals, reload, shutdown),
                      router.cpp (HTTP routes behind RouterDeps, testable without
                      a socket), collect.cpp (C collectors → Sample),
-                     suggester.cpp (the dashboard's suggest-rules child)
+                     suggester.cpp (the dashboard's suggest-rules child),
+                     gpu_reader.cpp (the thread that runs nvidia-smi)
 src/cli/           — the one-shot commands: hash-password, suggest-rules,
                      watch-files, tui, fsck (fsck.cpp)
 src/main.cpp       — dispatch only
@@ -492,6 +515,9 @@ tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one
                                          # VNET one's traffic (a ping flood) against its
                                          # netstat(1), the helper's end with budyk;
                                          # Linux: present false
+tests/smoke/gpu.sh build/src/budyk       # collection.gpu against a stand-in nvidia-smi: its
+                                         # values everywhere, the ticks on time, a driver
+                                         # gone, one that hangs, off and unread
 tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
                                          # the API; scrapes leave an idle budyk at L1;
                                          # the token with a password, too short a token
@@ -644,9 +670,9 @@ The gates a local build does not show:
    folded); `write_idx` is advanced only after the `pwrite`. A codec
    version only appends fields; a ring of smaller (older) records is
    converted on start (`convert_ring()`, tests/smoke/upgrade.sh against
-   v0.6.4, v0.7.0, v0.8.12, v0.8.17, v0.8.18 and v0.8.20, and against the
+   v0.6.4, v0.7.0, v0.8.12, v0.8.17, v0.8.18, v0.8.20 and v0.8.22, and against the
    build itself: rings of the same record format are used as they are;
-   codec v13, 774-byte records, since the datasets' I/O). On start
+   codec v14, 830-byte records, since the GPUs). On start
    `TierManager::init()` also counts in a record that reached its slot but
    not the index (`count_unindexed()`), so a daemon crash loses no stored
    record (`tests/smoke/crash.sh`, `fsck.sh`). `budyk serve` holds an
@@ -703,6 +729,10 @@ The gates a local build does not show:
   folded into one), and none at all while only L1 at its default
   `standard` set collects: a stretch is there at the finest of L2 and
   L1 that read its lists.
+- The GPUs are NVIDIA's only, read through `nvidia-smi` and tested
+  against a stand-in that prints its documented output: neither CI nor
+  the development machine has a GPU. The Docker image cannot run it
+  (glibc's, on Alpine).
 - FreeBSD 13, among the spec's targets, is neither built nor tested: its
   last release, 13.5, reached its end of life on 30 April 2026.
 - A 32-bit FreeBSD kernel (i386, armv7) counts `struct icmpstat`'s

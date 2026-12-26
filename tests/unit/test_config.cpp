@@ -709,6 +709,26 @@ int main(int argc, char** argv) {
         assert(same(b.scheduler.custom_levels[0].metrics, metric_set_full()));
     }
 
+    // collection.gpu: off unless asked for; the program's path, and an
+    // interval with a unit or none, a value that does not read or is out
+    // of range said with its full name; a key that is not one too.
+    {
+        Config c = {};
+        assert(!c.gpu_enabled && std::strcmp(c.gpu_nvidia_smi, "nvidia-smi") == 0);
+        assert(c.gpu_interval_sec == 5);
+        assert(stderr_of("collection:\n  gpu:\n    enabled: True\n"
+                         "    nvidia_smi: /usr/local/bin/nvidia-smi\n    interval: 1m\n", &c).empty());
+        assert(c.gpu_enabled && c.gpu_interval_sec == 60);
+        assert(std::strcmp(c.gpu_nvidia_smi, "/usr/local/bin/nvidia-smi") == 0);
+        Config b = {};
+        assert(has(stderr_of("collection: { gpu: { enabled: perhaps } }\n", &b), "collection.gpu.enabled"));
+        assert(!b.gpu_enabled);
+        assert(has(stderr_of("collection: { gpu: { interval: 0 } }\n", &b), "collection.gpu.interval"));
+        assert(b.gpu_interval_sec == 5);
+        assert(has(stderr_of("collection: { gpu: { nvidia_smi_path: x } }\n", &b),
+                   "collection.gpu.nvidia_smi_path"));
+    }
+
     // collection.host_root: where a container has the host's root, read
     // as given (serve checks it); unset is "", one too long is reported
     // and the value before kept.

@@ -364,7 +364,7 @@ void test_codec_damage() {
 
     // A kind of a later version is skipped, and so are the bytes a later
     // version appends to a row this one knows.
-    r = good; r[row0] = 9; recrc(r.data(), r.size());
+    r = good; r[row0] = 10; recrc(r.data(), r.size());
     d = DetailTick{};
     assert(detail_decode(r.data(), r.size(), &d) == 0 && d.cores.size() == 1 && d.cores[0].id == 1);
     {
@@ -995,6 +995,139 @@ void test_datasets() {
     rmrf(dir);
 }
 
+budyk_gpu_c gpu(uint32_t index, uint32_t found, double util, double celsius, double watts,
+                uint64_t used) {
+    budyk_gpu_c x{};
+    x.index = index;
+    x.found = found;
+    std::snprintf(x.name, sizeof(x.name), "Tesla T4, %u", index);
+    std::snprintf(x.uuid, sizeof(x.uuid), "GPU-%u", index);
+    x.util_percent = util;
+    x.celsius      = celsius;
+    x.power_watts  = watts;
+    x.power_limit_watts = 70;
+    x.fan_percent  = 30;
+    x.memory_total = 16ULL << 30;
+    x.memory_used  = used;
+    return x;
+}
+
+void test_gpus() {
+    // The codec: every value, by kind and by name (the index).
+    DetailTick t = full_tick(8, Level::L2);
+    t.gpus = {gpu(0, BUDYK_GPU_ALL, 97.5, 71, 65.25, 5ULL << 30),
+              gpu(12, BUDYK_GPU_CELSIUS | BUDYK_GPU_MEMORY, 0, 40, 0, 1)};
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(recs.data(), recs.size(), &d) == 0);
+    assert(d.rows() == 12 && d.gpus.size() == 2);
+    const budyk_gpu_c& g = d.gpus[0];
+    assert(g.index == 0 && g.found == BUDYK_GPU_ALL && std::strcmp(g.name, "Tesla T4, 0") == 0);
+    assert(std::strcmp(g.uuid, "GPU-0") == 0 && g.util_percent == 97.5 && g.celsius == 71);
+    assert(g.power_watts == 65.25 && g.power_limit_watts == 70 && g.fan_percent == 30);
+    assert(g.memory_total == 16ULL << 30 && g.memory_used == 5ULL << 30);
+    assert(d.gpus[1].found == (BUDYK_GPU_CELSIUS | BUDYK_GPU_MEMORY));
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailGpus) == 0 && d.rows() == 2);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailGpus, "12") == 0);
+    assert(d.rows() == 1 && d.gpus[0].index == 12);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), recs.size(), &d, kDetailAll & ~kDetailGpus) == 0);
+    assert(d.rows() == 10 && d.gpus.empty());
+
+    // One that ends inside its fields is cut short; the most of them,
+    // with the longest names, take several records.
+    budyk_gpu_c big = gpu(0, BUDYK_GPU_ALL, 1, 1, 1, 1);
+    std::memset(big.name, 'n', sizeof(big.name) - 1);
+    std::memset(big.uuid, 'u', sizeof(big.uuid) - 1);
+    DetailTick l;
+    l.timestamp_nanos = 1;
+    l.level = Level::L1;
+    for (uint32_t i = 0; i < BUDYK_MAX_GPUS; ++i) { big.index = i; l.gpus.push_back(big); }
+    recs.clear();
+    assert(detail_encode(l, &recs, &n) == 0 && n > 1);
+    d = DetailTick{};
+    for (size_t k = 0; k < n; ++k) {
+        assert(detail_decode(recs.data() + k * kDetailRecordSize, kDetailRecordSize, &d) == 0);
+    }
+    assert(d.gpus.size() == BUDYK_MAX_GPUS && d.gpus.back().index == BUDYK_MAX_GPUS - 1);
+    assert(std::strlen(d.gpus.back().name) == sizeof(big.name) - 1);
+    assert(std::strlen(d.gpus.back().uuid) == sizeof(big.uuid) - 1);
+    uint8_t* row = recs.data() + kRecordHeaderSize + 3;
+    const size_t body = 4 + sizeof(big.name) + sizeof(big.uuid) + 1 + 5 * 4 + 2 * 8;
+    assert(row[0] == static_cast<uint8_t>(DetailKind::Gpu) &&
+           static_cast<size_t>(row[1] | row[2] << 8) == body);
+    row[1] = static_cast<uint8_t>((body - 1) & 0xFF);
+    row[2] = static_cast<uint8_t>((body - 1) >> 8);
+    recrc(recs.data(), kDetailRecordSize);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d) == -6 && d.gpus.empty());
+
+    // detail_tick_from(): the GPUs when this tick read them.
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    std::memset(c.get(), 0, sizeof(*c));
+    c->ngpus = 1;
+    c->gpus[0] = gpu(3, BUDYK_GPU_UTIL, 5, 0, 0, 0);
+    c->collected = kDetailPools;
+    DetailTick f;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.gpus.empty());
+    c->collected = kDetailGpus;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.gpus.size() == 1 && f.gpus[0].index == 3);
+    c->ngpus = 9999;
+    detail_tick_from(*c, kDetailGpus, &f);
+    assert(f.gpus.size() == BUDYK_MAX_GPUS);
+
+    // The fold, by index: utilisation, watts and fan a mean of the ticks
+    // that had them, the temperature and the memory used the most, and a
+    // value no tick had is still not there.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    const uint32_t no_fan = BUDYK_GPU_ALL & ~BUDYK_GPU_FAN;
+    a.gpus = {gpu(1, no_fan, 10, 50, 20, 100), gpu(0, BUDYK_GPU_CELSIUS, 99, 30, 99, 99)};
+    b.gpus = {gpu(1, no_fan & ~BUDYK_GPU_UTIL, 1000, 80, 40, 900)};
+    e.gpus = {gpu(1, no_fan, 30, 60, 60, 300)};
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.folded && out.gpus.size() == 2);
+    assert(out.gpus[0].index == 0 && out.gpus[0].found == BUDYK_GPU_CELSIUS);
+    assert(out.gpus[0].celsius == 30 && out.gpus[0].util_percent == 0 && out.gpus[0].memory_used == 0);
+    const budyk_gpu_c& m = out.gpus[1];
+    assert(m.index == 1 && m.found == no_fan && std::strcmp(m.uuid, "GPU-1") == 0);
+    assert(m.util_percent == 20 && m.power_watts == 40 && m.fan_percent == 0);
+    assert(m.celsius == 80 && m.memory_used == 900 && m.memory_total == 16ULL << 30);
+    assert(m.power_limit_watts == 70);
+    agg.add(e);                            // a new window: the last one's gone
+    assert(agg.fold(&out) && out.gpus.size() == 1 && out.gpus[0].celsius == 60);
+
+    // The store: an L2 tick's GPUs on disk and back, by index.
+    const std::string dir = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(dir.c_str(), 1, 1) == 0);
+    assert(ds.store(t) == 0);
+    std::vector<DetailTick> got;
+    assert(ds.query(Level::L2, 0, 0, 10, kDetailGpus, "0", &got) == 1);
+    assert(got.size() == 1 && got[0].gpus.size() == 1 && got[0].rows() == 1);
+    assert(got[0].gpus[0].util_percent == 97.5);
+    // Over two records of one tick: joined.
+    got.clear();
+    l.timestamp_nanos = 9;
+    l.level = Level::L2;
+    assert(ds.store(l) == 0);
+    assert(ds.query(Level::L2, 9, 9, 10, kDetailGpus, "", &got) == 1);
+    assert(got.size() == 1 && got[0].gpus.size() == BUDYK_MAX_GPUS);
+    ds.close();
+    rmrf(dir);
+}
+
 void test_store_off_and_args() {
     assert(DetailStore::capacity_for_mb(0) == 0);
     assert(DetailStore::capacity_for_mb(-1) == 0);
@@ -1443,6 +1576,7 @@ int main() {
     test_jails_racct();
     test_jails_net();
     test_datasets();
+    test_gpus();
     test_store_off_and_args();
     test_store_and_query();
     test_store_multi_record_ticks();

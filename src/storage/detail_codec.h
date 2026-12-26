@@ -2,7 +2,7 @@
 #pragma once
 /// @file
 /// The per-entity detail on disk: a tick's lists (each core, disk,
-/// interface, filesystem, ZFS pool, jail, ZFS dataset and the top
+/// interface, filesystem, ZFS pool, jail, ZFS dataset, GPU and the top
 /// processes), as rows packed into
 /// fixed-size records of the detail rings (`tier2-detail.ring`,
 /// `tier3-detail.ring`; DetailStore). A tick's rows take as many records
@@ -39,8 +39,11 @@
 ///                UINT64_MAX no limit); u8 traffic read and, when 1, u64
 ///                rx, tx B/s; f32 rx, tx packets/s
 ///     dataset    str name; u64 read, write B/s; f32 reads/s, writes/s
+///     gpu        u32 index; str name, uuid; u8 the values it has
+///                (BUDYK_GPU_* bits); f32 utilisation %, celsius, watts,
+///                watts limit, fan %; u64 memory total, used
 ///
-/// The pool, jail and dataset rows came after the first release of the
+/// The pool, jail, dataset and GPU rows came after the first release of the
 /// format: a reader of an older one skips them, as it would any kind it
 /// does not know. A jail's RACCT came after its row, and its traffic
 /// after that: a row that ends before one has none, and a reader of
@@ -69,7 +72,7 @@ constexpr uint8_t  kDetailPayloadVersion = 1;
 /// A row's kind byte.
 enum class DetailKind : uint8_t {
     Core = 1, Disk = 2, Interface = 3, Mount = 4, Process = 5, Pool = 6, Jail = 7,
-    Dataset = 8,
+    Dataset = 8, Gpu = 9,
 };
 
 /// One tick's lists, as stored: those the tick collected (each list in
@@ -86,6 +89,7 @@ struct DetailTick {
     std::vector<budyk_pool_c>     pools;
     std::vector<budyk_jail_c>     jails;
     std::vector<budyk_dataset_c>  datasets;
+    std::vector<budyk_gpu_c>      gpus;
 
     /// No row in any list.
     bool   empty() const;
@@ -112,7 +116,8 @@ int detail_record_head(const void* buf, size_t len, uint64_t* ts, uint8_t* level
 /// folded flag, its rows appended to `out`'s lists. A row of a kind not
 /// in `kinds` (MetricDetail bits), or whose name is not `name` when that
 /// is not empty (a core's id, a disk's or interface's name, a mount
-/// point, a process's, a pool's, a jail's or a dataset's name), is
+/// point, a process's, a pool's, a jail's or a dataset's name, a GPU's
+/// index), is
 /// skipped. 0, a detail_record_head() code,
 /// or -6 for a row that runs past the record or is shorter than its
 /// kind's fields (the rows before it stay in `out`).

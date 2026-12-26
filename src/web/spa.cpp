@@ -142,6 +142,7 @@ h1 button:hover { border-color: var(--muted); }
     <div class="row" id="clockRow" data-group="clock"><span class="label">Clock</span><span class="muted" id="clock">--</span> <span class="value">&nbsp;</span></div>
     <div class="row hidden" id="zfsRow"><span class="label">ZFS</span><span class="muted" id="zfs">--</span> <span class="value">&nbsp;</span></div>
     <div class="row hidden" id="jailsRow"><span class="label">Jails</span><span class="muted" id="jails">--</span> <span class="value">&nbsp;</span></div>
+    <div class="row hidden" id="gpuRow"><span class="label">GPU</span><span class="muted" id="gpu">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="entropyRow" data-group="entropy"><span class="label">Entropy</span><span class="muted" id="entropy">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="thermalRow" data-group="thermal"><span class="label">Thermal</span><span class="muted" id="thermal">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="fileWatchRow"><span class="label">Files</span><span class="muted" id="fileWatch">--</span> <span class="value">&nbsp;</span></div>
@@ -184,6 +185,11 @@ h1 button:hover { border-color: var(--muted); }
       <h2>Jails</h2>
       <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>net in</th><th>net out</th><th>nearest limit</th><th>path</th></tr></thead>
         <tbody id="jailList"></tbody></table>
+    </div>
+    <div class="hidden" id="gpusBox">
+      <h2>GPUs</h2>
+      <table><thead><tr><th>GPU</th><th>name</th><th>busy</th><th>memory</th><th>of</th><th>temp</th><th>power</th><th>limit</th><th>fan</th></tr></thead>
+        <tbody id="gpus"></tbody></table>
     </div>
   </div>
 
@@ -423,6 +429,16 @@ function render(s) {
       `${j.count} jail(s)` + ((j.vnet ?? 0) > 0 ? ` (${j.vnet} VNET)` : "") +
       ` · ${j.processes ?? 0} procs · CPU ${pc(j.cpu_percent)} · RSS ${fmtBytes(j.rss_bytes ?? 0)}`;
   }
+  // The GPUs, where nvidia-smi reads them (collection.gpu).
+  const g = s.gpu;
+  const gOn = collected(s, "gpu") && g?.present;
+  show("gpuRow", gOn);
+  if (gOn) {
+    $("gpu").textContent =
+      `${g.count ?? 0} GPU(s) · busiest ${pc(g.max_util_percent)} · memory ` +
+      `${fmtBytes(g.memory_used ?? 0)} of ${fmtBytes(g.memory_total ?? 0)} · ` +
+      `${(g.max_celsius ?? 0).toFixed(0)} °C · ${(g.power_watts ?? 0).toFixed(0)} W`;
+  }
   show("clockRow", s.clock?.present);
   if (s.clock?.present) {
     $("clock").textContent = (s.clock.synced ? "synchronised" : "NOT synchronised") +
@@ -541,6 +557,8 @@ const METRICS = {
            fmt: v => fmtBytes(v) + "/s" },
   jails: { label: "Jails CPU %", group: "jails", pick: s => s.jails?.cpu_percent ?? 0,
            fmt: v => v.toFixed(1) + "%" },
+  gpu:   { label: "GPU %", group: "gpu", pick: s => s.gpu?.max_util_percent ?? 0,
+           fmt: v => v.toFixed(0) + "%" },
 };
 // Range presets → window in ms. loadHistory reads every level's ring for
 // the window (level=all), thinned server-side to fit the chart.
@@ -554,8 +572,8 @@ let histMetric = "cpu";
 let histRange  = "6h";
 
 // One device's history (/api/detail): a core, a disk, an interface, a
-// filesystem, a ZFS pool, a jail or a ZFS dataset, each with metrics of its own. The keys are the lists'
-// names in the detail JSON; `id` is an entry's name in its list, `live`
+// filesystem, a ZFS pool, a jail, a ZFS dataset or a GPU, each with metrics
+// of its own. The keys are the lists' names in the detail JSON; `id` is an entry's name in its list, `live`
 // the list's name in "collected".
 const pct  = v => v.toFixed(0) + "%";
 const rate = v => fmtBytes(v) + "/s";
@@ -591,6 +609,12 @@ const ENTITIES = {
                  metrics: { io:  { label: "B/s",   pick: e => e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
                             ops: { label: "ops/s", pick: e => e.reads_per_sec + e.writes_per_sec,
                                    fmt: v => v.toFixed(0) } } },
+  // null (a gap) for a value the card does not report.
+  gpus:        { label: "GPU", live: "gpu.devices", id: e => String(e.index),
+                 metrics: { util:  { label: "busy %",   pick: e => e.util_percent, fmt: pct },
+                            mem:   { label: "memory %", pick: e => e.memory_percent, fmt: pct },
+                            temp:  { label: "°C",       pick: e => e.celsius, fmt: v => v.toFixed(0) + " °C" },
+                            power: { label: "W",        pick: e => e.power_watts, fmt: v => v.toFixed(0) + " W" } } },
 };
 // "" the totals, else "<list>:<name>" (a list's name has no colon).
 let histEntity = "";
@@ -1115,6 +1139,21 @@ function renderDetail(d) {
     cell(tr, fmtBytes(x.read_bytes_per_sec ?? 0) + "/s");
     cell(tr, fmtBytes(x.write_bytes_per_sec ?? 0) + "/s");
     cell(tr, ((x.reads_per_sec ?? 0) + (x.writes_per_sec ?? 0)).toFixed(0));
+  });
+  // The GPUs, where there are any; "--" for what a card does not report.
+  const gpus = Array.isArray(d.gpus) ? d.gpus : [];
+  $("gpusBox").classList.toggle("hidden", gpus.length === 0);
+  fillRows("gpus", gpus, (tr, x) => {
+    const opt = (v, f) => cell(tr, v == null ? "--" : f(v), v == null ? "muted" : "");
+    cell(tr, String(x.index));
+    cell(tr, x.name || "", "muted");
+    opt(x.util_percent, v => v.toFixed(0) + "%");
+    opt(x.memory_used, v => fmtBytes(v) + ` (${(x.memory_percent ?? 0).toFixed(0)}%)`);
+    opt(x.memory_total, v => fmtBytes(v));
+    opt(x.celsius, v => v.toFixed(0) + " °C");
+    opt(x.power_watts, v => v.toFixed(0) + " W");
+    opt(x.power_limit_watts, v => v.toFixed(0) + " W");
+    opt(x.fan_percent, v => v.toFixed(0) + "%");
   });
   // The jails, where there are any; names, hostnames and paths are the
   // jails' own.

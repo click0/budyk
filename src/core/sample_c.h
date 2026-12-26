@@ -173,6 +173,18 @@ typedef struct {
     uint8_t  present;                   /**< 0 = no jails here (Linux) */
 } budyk_jails_c;
 
+/** The NVIDIA GPUs, summed up (budyk::GpuStats). */
+typedef struct {
+    double   max_util_percent;          /**< the busiest GPU's */
+    double   max_memory_percent;        /**< the fullest GPU's memory in use */
+    double   max_celsius;               /**< the hottest GPU's */
+    double   power_watts;               /**< summed */
+    uint64_t memory_total;              /**< bytes, summed */
+    uint64_t memory_used;               /**< bytes, summed */
+    uint32_t count;
+    uint8_t  present;                   /**< 0 = collection.gpu is off */
+} budyk_gpus_c;
+
 typedef struct {
     uint64_t rss_bytes;
     uint64_t peak_rss_bytes;
@@ -207,6 +219,7 @@ typedef struct {
     budyk_cgroup_c  cgroup;
     budyk_zfs_c     zfs;
     budyk_jails_c   jails;
+    budyk_gpus_c    gpu;
     double          uptime_seconds;
 } budyk_sample_c;
 
@@ -400,6 +413,33 @@ typedef struct {
     double   tx_packets_per_sec;
 } budyk_jail_c;
 
+#define BUDYK_MAX_GPUS 64      /**< GPUs a list holds, and the totals count */
+
+/** A GPU, as nvidia-smi(1) reads it. A value it does not report (`[N/A]`:
+ * a passively cooled card has no fan) has no bit in `found` and is 0. */
+typedef struct {
+    char     name[96];                  /**< `NVIDIA GeForce RTX 4090` */
+    char     uuid[64];                  /**< `GPU-` and the card's own; empty if not told */
+    uint32_t index;                     /**< from 0; may change across a reboot */
+    uint32_t found;                     /**< BUDYK_GPU_* bits */
+    double   util_percent;              /**< the time a kernel ran on it, of the driver's last sample period */
+    double   celsius;
+    double   power_watts;               /**< the board's draw */
+    double   power_limit_watts;
+    double   fan_percent;               /**< the speed asked for; may pass 100 */
+    uint64_t memory_total;              /**< bytes */
+    uint64_t memory_used;               /**< bytes */
+} budyk_gpu_c;
+#define BUDYK_GPU_UTIL        (1u << 0)
+#define BUDYK_GPU_CELSIUS     (1u << 1)
+#define BUDYK_GPU_POWER       (1u << 2)
+#define BUDYK_GPU_POWER_LIMIT (1u << 3)
+#define BUDYK_GPU_FAN         (1u << 4)
+#define BUDYK_GPU_MEMORY      (1u << 5)  /**< both the total and the used */
+#define BUDYK_GPU_ALL         ((1u << 6) - 1)
+/** Its memory in use, % of its own; 0 when it does not say. */
+double budyk_gpu_memory_percent(const budyk_gpu_c* g);
+
 /** An entity's cumulative counters at the previous tick, by name. */
 typedef struct {
     char     name[32];
@@ -424,7 +464,7 @@ typedef struct {
     uint32_t         baseline;
     /** How many of each list this tick has; the 32-bit fields go
      * together, so the struct is not padded between them. */
-    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools, njails, ndatasets;
+    uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools, njails, ndatasets, ngpus;
     /** For the rates: entries in disk_prev / iface_prev, in each
      * proc_track, and in the candidates. */
     uint32_t         ndisk_prev, niface_prev;
@@ -444,6 +484,8 @@ typedef struct {
     budyk_jail_c     jails[BUDYK_MAX_ENTITIES];
     /** The ZFS datasets with I/O counters, by name. */
     budyk_dataset_c  datasets[BUDYK_MAX_ENTITIES];
+    /** The GPUs, by index. */
+    budyk_gpu_c      gpus[BUDYK_MAX_GPUS];
 
     /** Across ticks, for the rates. */
     uint64_t            core_prev[BUDYK_MAX_CORES][7];   /**< 6 parts, total */
@@ -876,6 +918,20 @@ void budyk_jails_net_forget(budyk_jails_ctx_c* ctx);
 /** Releases ctx's reads (and on FreeBSD ends the traffic helper); it is
  * then as zeroed, ready for a first read. */
 void budyk_jails_ctx_free(budyk_jails_ctx_c* ctx);
+
+/** What nvidia-smi(1) is asked of each GPU (`--query-gpu=`), in the
+ * order budyk_gpu_line() reads: the name last, as it may hold a comma. */
+#define BUDYK_GPU_QUERY \
+    "index,uuid,utilization.gpu,memory.total,memory.used,temperature.gpu," \
+    "power.draw,power.limit,fan.speed,name"
+/** One line of its answer (`--format=csv,noheader,nounits`) into *g: 1,
+ * or 0 for a line that is not a GPU's (it does not begin with an index,
+ * or ends before the name). A value that is not a number (`[N/A]`), or
+ * not one it can be (a utilisation over 100, a temperature no sensor
+ * reads), is not found. src/collector/gpu.c. */
+int  budyk_gpu_line(const char* line, budyk_gpu_c* g);
+/** One GPU counted into the totals `t`, zeroed before the first. */
+void budyk_gpus_add(budyk_gpus_c* t, const budyk_gpu_c* g);
 
 /** RACCT resource `i`'s name, as rctl(8) writes it (`memoryuse`), and
  * the name of its limit (`memoryuse_limit`); NULL past
