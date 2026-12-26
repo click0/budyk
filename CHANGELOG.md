@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.22] — 2026-12-26
+
+Each VNET jail's network traffic on FreeBSD. With budyk run as root,
+a jail with a network stack of its own has the bytes and packets a
+second its interfaces receive and send, in the rules, `/metrics`, the
+dashboard, the TUI and the per-entity history. The port's service runs
+as the user `budyk`, not root, and then has none. The rings keep their
+format: those of 0.8.21 are used as they are.
+
 ### Added
 
 - **A VNET jail's network traffic (FreeBSD).** With budyk run as root,
@@ -3350,6 +3359,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.22]: https://github.com/click0/budyk/releases/tag/v0.8.22
 [0.8.21]: https://github.com/click0/budyk/releases/tag/v0.8.21
 [0.8.20]: https://github.com/click0/budyk/releases/tag/v0.8.20
 [0.8.19]: https://github.com/click0/budyk/releases/tag/v0.8.19
