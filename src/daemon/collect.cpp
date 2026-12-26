@@ -13,6 +13,11 @@ namespace {
 // first of them whose own did not read.
 void log_jails_net(CollectContext* ctx) {
     const budyk_jails_ctx_c& j = *ctx->jails;
+    // A tick with no VNET jail to read says nothing, nor does it have
+    // the reason said again when one is started anew.
+    bool vnet = false;
+    for (uint32_t i = 0; i < ctx->detail->njails && !vnet; ++i) vnet = ctx->detail->jails[i].vnet != 0;
+    if (!vnet) return;
     const int e = j.net_errno;
     if (e == ETIMEDOUT) {
         // Taken a tick later: said once, not at each such tick.
