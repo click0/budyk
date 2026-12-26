@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // What the TUI reads off the daemon's replies (any server it is pointed
 // at, or anyone between): the HTTP reply, its cookie and Retry-After,
-// and the /api/samples (its processes, the jail nearest a limit),
-// /api/levels and /api/health bodies.
+// and the /api/samples (its processes, the jail nearest a limit
+// and the one with the most traffic), /api/levels and /api/health bodies.
 
 #include "tui/tui.h"
 
@@ -37,6 +37,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         assert(lim.limit > 0);
         (void)fit_columns(lim.jail, 24);
     }
+    JailTraffic net;
+    if (busiest_jail_net(s, &net)) (void)fit_columns(net.jail, 24);
     const auto levels = parse_levels(s);
     (void)level_label(levels, 3);
     (void)json_quote(s);

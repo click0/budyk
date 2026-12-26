@@ -550,6 +550,24 @@ void bind_jails(lua_State* L, int jails_idx, const budyk_detail_c* d) {
             }
             lua_setfield(L, -2, budyk_racct_limit_name(r));
         }
+        // A VNET jail's traffic, as an interface's rates; nil without
+        // (net false).
+        const bool net = x.has_net != 0;
+        set_boolean(L, "net", net);
+        const struct { const char* name; uint64_t v; } bytes[] = {
+            {"rx_bytes_per_sec", x.rx_bytes_per_sec}, {"tx_bytes_per_sec", x.tx_bytes_per_sec},
+        };
+        for (const auto& r : bytes) {
+            if (net) lua_pushinteger(L, static_cast<lua_Integer>(r.v)); else lua_pushnil(L);
+            lua_setfield(L, -2, r.name);
+        }
+        const struct { const char* name; double v; } packets[] = {
+            {"rx_packets_per_sec", x.rx_packets_per_sec}, {"tx_packets_per_sec", x.tx_packets_per_sec},
+        };
+        for (const auto& r : packets) {
+            if (net) lua_pushnumber(L, r.v); else lua_pushnil(L);
+            lua_setfield(L, -2, r.name);
+        }
         lua_pop(L, 1);
     }
     drop_stale_items(L, items, data);

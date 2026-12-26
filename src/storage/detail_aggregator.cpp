@@ -173,6 +173,13 @@ void DetailAggregator::add(const DetailTick& t) {
             }
             ++a.racct_n;
         }
+        if (j.has_net != 0) {
+            a.net[0] += static_cast<double>(j.rx_bytes_per_sec);
+            a.net[1] += static_cast<double>(j.tx_bytes_per_sec);
+            a.net[2] += j.rx_packets_per_sec;
+            a.net[3] += j.tx_packets_per_sec;
+            ++a.net_n;
+        }
     }
     for (const auto& x : t.datasets) {
         auto it = dataset_at_.find(x.name);
@@ -247,6 +254,12 @@ bool DetailAggregator::fold(DetailTick* out) {
             j.racct[r]       = a.racct_n > 0 ? whole(v) : 0;
             j.racct_limit[r] = a.racct_n > 0 ? a.racct_limit[r] : BUDYK_RACCT_NO_LIMIT;
         }
+        const double net_n = a.net_n > 0 ? a.net_n : 1;   // none read: the sums are 0
+        j.has_net            = a.net_n > 0 ? 1 : 0;
+        j.rx_bytes_per_sec   = whole(a.net[0] / net_n);
+        j.tx_bytes_per_sec   = whole(a.net[1] / net_n);
+        j.rx_packets_per_sec = a.net[2] / net_n;
+        j.tx_packets_per_sec = a.net[3] / net_n;
         out->jails.push_back(j);
     }
     std::sort(out->jails.begin(), out->jails.end(),

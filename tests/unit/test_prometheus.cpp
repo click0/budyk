@@ -321,6 +321,23 @@ int main() {
         assert(has(t2, "budyk_jail_racct_limit{jail=\"www\",resource=\"pcpu\"} 50"));
         assert(!mentions(t2, "budyk_jail_racct_limit{jail=\"www\",resource=\"nthr\"}"));
         assert(mentions(t2, "# TYPE budyk_jail_racct_limit gauge\nbudyk_jail_racct_limit{"));
+
+        // A VNET jail's traffic: the jails that have it, and no family
+        // where none has.
+        assert(!mentions(t2, "budyk_jail_network"));
+        d->jails[0].has_net = 1;
+        d->jails[0].rx_bytes_per_sec = 1500;
+        d->jails[0].tx_bytes_per_sec = 64;
+        d->jails[0].rx_packets_per_sec = 2.5;
+        d->jails[0].tx_packets_per_sec = 1;
+        m.update(s, d.get());
+        t2 = prometheus_text(m, info);
+        validate(t2);
+        assert(has(t2, "budyk_jail_network_receive_bytes_per_second{jail=\"www\"} 1500"));
+        assert(has(t2, "budyk_jail_network_transmit_bytes_per_second{jail=\"www\"} 64"));
+        assert(has(t2, "budyk_jail_network_receive_packets_per_second{jail=\"www\"} 2.5"));
+        assert(has(t2, "budyk_jail_network_transmit_packets_per_second{jail=\"www\"} 1"));
+        assert(!mentions(t2, "_per_second{jail=\"plain\"}"));
     }
 
     // 7. A later tick of mem alone, no lists: cpu and the lists are still
@@ -480,6 +497,7 @@ int main() {
             std::strcpy(d->pools[i].state, "ONLINE");
             d->jails[i] = budyk_jail_c{};
             std::snprintf(d->jails[i].name, sizeof(d->jails[i].name), "%s", n.c_str());
+            d->jails[i].has_net = 1;
             d->jails[i].has_racct = 1;   // with every resource limited
             for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
                 d->jails[i].racct[r] = d->jails[i].racct_limit[r] = UINT64_MAX / 2;
@@ -499,6 +517,7 @@ int main() {
         assert(has(t, "budyk_zfs_dataset_writes_per_second{dataset=\"" + std::string(240, 'd') +
                           "e255\"} 0"));
         assert(has(t, "budyk_jail_racct_limit{jail=\"e255\",resource=\"writeiops\"} 9223372036854775807"));
+        assert(has(t, "budyk_jail_network_transmit_packets_per_second{jail=\"e255\"} 0"));
         assert(has(t, "budyk_self_resident_bytes 1"));
         assert(has(t, "budyk_entropy_available_bits 0"));
         assert(has(t, "budyk_cgroup_cpu_limited 0"));

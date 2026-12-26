@@ -654,6 +654,36 @@ bool nearest_jail_limit(const std::string& body, JailLimit* out) {
     }
 }
 
+bool busiest_jail_net(const std::string& body, JailTraffic* out) {
+    if (out == nullptr) return false;
+    const size_t at = body.find("\"jails\":[");
+    if (at == std::string::npos) return false;
+    JsonScan j{body, at + 8};
+    if (!j.take('[') || j.take(']')) return false;
+    bool found = false;
+    for (;;) {
+        JailTraffic t;
+        bool net = false;
+        const bool ok = j.object([&](const std::string& key) {
+            if (key == "name") return j.str(&t.jail);
+            if (key != "net" || j.peek('n')) return false;   // null: skipped
+            net = true;
+            return j.object([&](const std::string& rate) {
+                if (rate == "rx_bytes_per_sec") return j.number(&t.rx);
+                if (rate == "tx_bytes_per_sec") return j.number(&t.tx);
+                return false;
+            });
+        });
+        if (!ok) return false;
+        if (net && (!found || t.rx + t.tx > out->rx + out->tx)) {
+            *out  = t;
+            found = true;
+        }
+        if (j.take(']')) return found;
+        if (!j.take(',')) return false;
+    }
+}
+
 std::string fit_columns(const std::string& s, int width) {
     std::string out;
     int cols = 0;
@@ -1076,6 +1106,15 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                                name.c_str(), res.c_str(),
                                amount(lim.used).c_str(), amount(lim.limit).c_str(),
                                lim.used / lim.limit * 100.0);
+                }
+                // The VNET jail with the most traffic, where it is read.
+                tui_detail::JailTraffic net;
+                if (tui_detail::busiest_jail_net(b, &net)) {
+                    std::string name = tui_detail::fit_columns(net.jail, 24);
+                    while (!name.empty() && name.back() == ' ') name.pop_back();
+                    ::mvprintw(row++, 0, "       most traffic: %s in %s/s, out %s/s", name.c_str(),
+                               fmt_bytes(as_count<uint64_t>(net.rx)).c_str(),
+                               fmt_bytes(as_count<uint64_t>(net.tx)).c_str());
                 }
             }
 

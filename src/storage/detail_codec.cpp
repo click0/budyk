@@ -30,7 +30,7 @@ uint32_t kind_bit(uint8_t kind) {
 
 // A row's body, built before it is placed.
 struct Body {
-    uint8_t b[1024];   // a row is at most some 970 bytes (kMaxJailBody)
+    uint8_t b[1024];   // a row is at most some 990 bytes (kMaxJailBody)
     size_t  n = 0;
     void u8(uint8_t v)   { b[n++] = v; }
     void u16(uint16_t v) { b[n++] = static_cast<uint8_t>(v & 0xFFu); b[n++] = static_cast<uint8_t>(v >> 8); }
@@ -147,13 +147,22 @@ void body_of(const budyk_jail_c& j, Body* b) {
     // Appended since: its RACCT, a flag and, when set, the usage and the
     // limits of each resource.
     b->u8(j.has_racct != 0 ? 1 : 0);
-    if (j.has_racct == 0) return;
-    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) b->u64(j.racct[r]);
-    for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) b->u64(j.racct_limit[r]);
+    if (j.has_racct != 0) {
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) b->u64(j.racct[r]);
+        for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) b->u64(j.racct_limit[r]);
+    }
+    // And since that, its traffic: a flag and, when set, the rates.
+    b->u8(j.has_net != 0 ? 1 : 0);
+    if (j.has_net != 0) {
+        b->u64(j.rx_bytes_per_sec);   b->u64(j.tx_bytes_per_sec);
+        b->f32(j.rx_packets_per_sec); b->f32(j.tx_packets_per_sec);
+    }
 }
-// The largest row, a jail's with its RACCT and a name, hostname and path
-// of 255 bytes each, fits in a record: a row is never split.
-constexpr size_t kMaxJailBody = 4 + 3 * 256 + 1 + 4 + 4 + 8 + 1 + 2 * 8 * BUDYK_RACCT_COUNT;
+// The largest row, a jail's with its RACCT, its traffic and a name,
+// hostname and path of 255 bytes each, fits in a record: a row is never
+// split.
+constexpr size_t kMaxJailBody = 4 + 3 * 256 + 1 + 4 + 4 + 8 + 1 + 2 * 8 * BUDYK_RACCT_COUNT +
+                                1 + 2 * 8 + 2 * 4;
 static_assert(kRecordHeaderSize + kPayloadHead + kRowHead + kMaxJailBody <= kDetailRecordSize,
               "a jail's row does not fit in a detail record");
 static_assert(kMaxJailBody <= sizeof(Body::b), "a jail's row does not fit in a Body");
@@ -390,6 +399,14 @@ int detail_decode(const void* buf, size_t len, DetailTick* out, uint32_t kinds,
                 for (int k = 0; k < BUDYK_RACCT_COUNT; ++k) x.racct[k] = x.has_racct != 0 ? in.u64() : 0;
                 for (int k = 0; k < BUDYK_RACCT_COUNT; ++k) {
                     x.racct_limit[k] = x.has_racct != 0 ? in.u64() : BUDYK_RACCT_NO_LIMIT;
+                }
+                // One of before the traffic ends here.
+                x.has_net = in.ok && in.n > 0 && in.u8() != 0 ? 1 : 0;
+                if (x.has_net != 0) {
+                    x.rx_bytes_per_sec   = in.u64();
+                    x.tx_bytes_per_sec   = in.u64();
+                    x.rx_packets_per_sec = in.f32();
+                    x.tx_packets_per_sec = in.f32();
                 }
                 if (!in.ok) return -6;
                 if (name.empty() || name == x.name) out->jails.push_back(x);

@@ -153,6 +153,9 @@ jobs:
 
           echo "::group::Run ctest"
           ctest --test-dir build --output-on-failure
+          # As root too: the helper that reads the VNET jails' traffic
+          # starts for root only.
+          sudo build/tests/test_freebsd_collector
           echo "::endgroup::"
 
           echo "::group::Static build + ctest (the release configuration)"

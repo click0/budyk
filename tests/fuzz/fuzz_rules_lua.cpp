@@ -88,6 +88,10 @@ void fill_detail(budyk_detail_c* d) {
     }
     d->jails[0].racct_limit[BUDYK_RACCT_MEMORYUSE] = 120;
     d->jails[0].racct_limit[BUDYK_RACCT_PCPU] = 800;
+    d->jails[0].vnet = 1;
+    d->jails[0].has_net = 1;
+    d->jails[0].rx_bytes_per_sec = 4096;
+    d->jails[0].tx_packets_per_sec = 1.5;
     std::snprintf(d->jails[1].name, sizeof(d->jails[1].name), "plain");
     d->jails[1].jid = 2;
     for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) d->jails[1].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;

@@ -1919,6 +1919,44 @@ int main() {
         e.shutdown();
     }
 
+    // N+7d3. A VNET jail's traffic, flat in its entry: `net` and the four
+    //        rates, nil without, also after a tick that had them.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('busy', { cooldown = 0, action = 'log', when = function()\n"
+            "  local w = jails.list.www\n"
+            "  return w.net and w.rx_bytes_per_sec == 4096 and math.type(w.rx_bytes_per_sec) == 'integer'\n"
+            "     and w.tx_bytes_per_sec > 1000 and w.rx_packets_per_sec == 2.5 and w.tx_packets_per_sec == 0\n"
+            "end })\n"
+            "watch('none', { cooldown = 0, action = 'log', when = function()\n"
+            "  local w = jails.list.www\n"
+            "  return w.net == false and w.rx_bytes_per_sec == nil and w.tx_bytes_per_sec == nil\n"
+            "     and w.rx_packets_per_sec == nil and w.tx_packets_per_sec == nil and w.vnet\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.jails.present = true;
+        x.jails.count = 1;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailJails;
+        d->njails = 1;
+        d->jails[0] = budyk_jail_c{};
+        std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "www");
+        d->jails[0].vnet = 1;
+        d->jails[0].has_net = 1;
+        d->jails[0].rx_bytes_per_sec = 4096;
+        d->jails[0].tx_bytes_per_sec = 1001;
+        d->jails[0].rx_packets_per_sec = 2.5;
+        assert(e.eval_tick(x, d.get()) == 1);
+        d->jails[0].tx_bytes_per_sec = 1000;
+        assert(e.eval_tick(x, d.get()) == 0);
+        d->jails[0].has_net = 0;
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[0].last_error.empty() && e.rules()[1].last_error.empty());
+        e.shutdown();
+    }
+
     // N+8. A "strict globals" guard on _G (a __newindex that raises for
     //      an undeclared global) does not trip the bind: the sample
     //      globals and `files` are raw-set. The bind used to call it

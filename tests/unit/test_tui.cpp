@@ -218,6 +218,33 @@ int main() {
         assert(!nearest_jail_limit(body, nullptr));
     }
 
+    // 7c. busiest_jail_net: the VNET jail with the most in and out
+    //     together; a jail without its traffic (null) does not count.
+    {
+        const std::string body =
+            "{\"count\":1,\"samples\":[{\"ts\":1,\"jails\":{\"count\":4,\"present\":true}}],"
+            "\"detail\":{\"jails\":[{\"jid\":1,\"name\":\"off\",\"racct\":null,\"net\":null},"
+            "{\"jid\":2,\"name\":\"in\",\"net\":{\"rx_bytes_per_sec\":900,\"tx_bytes_per_sec\":50,"
+            "\"rx_packets_per_sec\":99999.5,\"tx_packets_per_sec\":1}},"
+            "{\"jid\":3,\"name\":\"o\\\"t\",\"racct\":{\"limits\":{}},"
+            "\"net\":{\"rx_bytes_per_sec\":100,\"tx_bytes_per_sec\":2000}},"
+            "{\"jid\":4,\"name\":\"z\",\"net\":{\"rx_bytes_per_sec\":0,\"tx_bytes_per_sec\":0}}],"
+            "\"datasets\":[]}}";
+        JailTraffic t;
+        assert(busiest_jail_net(body, &t));
+        assert(t.jail == "o\"t" && t.rx == 100.0 && t.tx == 2000.0);
+        // One with none at all is still a reading.
+        assert(busiest_jail_net("{\"jails\":[{\"name\":\"z\",\"net\":{\"rx_bytes_per_sec\":0}}]}", &t));
+        assert(t.jail == "z" && t.rx == 0.0 && t.tx == 0.0);
+        assert(!busiest_jail_net("{\"jails\":[{\"name\":\"a\",\"net\":null}]}", &t));
+        assert(!busiest_jail_net("{\"jails\":[{\"name\":\"a\",\"racct\":null}]}", &t));   // 0.8.21's
+        assert(!busiest_jail_net("{\"jails\":[]}", &t));
+        assert(!busiest_jail_net("{\"jails\":{\"count\":1}}", &t));
+        assert(!busiest_jail_net(body.substr(0, body.size() - 30), &t));
+        assert(!busiest_jail_net("{\"jails\":[{\"name\":\"a\",\"net\":{\"rx_bytes_per_sec\":x}}]}", &t));
+        assert(!busiest_jail_net(body, nullptr));
+    }
+
     // 8. health_hostname: the name /api/health gives, unescaped.
     {
         assert(health_hostname("{\"status\":\"ok\",\"version\":\"1\",\"hostname\":\"db-1\"}\n") == "db-1");

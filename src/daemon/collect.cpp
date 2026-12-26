@@ -7,6 +7,45 @@
 
 namespace budyk {
 
+namespace {
+
+// Why the VNET jails have no traffic, logged when it changes, and the
+// first of them whose own did not read.
+void log_jails_net(CollectContext* ctx) {
+    const budyk_jails_ctx_c& j = *ctx->jails;
+    const int e = j.net_errno;
+    if (e == ETIMEDOUT) {
+        // Taken a tick later: said once, not at each such tick.
+        if (!ctx->jails_net_late) {
+            std::fprintf(stderr, "budyk: the VNET jails' traffic took longer to read than a tick "
+                                 "waits: it may be a tick late, or missing from one\n");
+        }
+        ctx->jails_net_late = true;
+        return;
+    }
+    if (e != ctx->jails_net) {
+        if (e == EPERM) {
+            std::fprintf(stderr, "budyk: the VNET jails' traffic is root's to read (jail_attach: %s): "
+                                 "none for them while budyk runs as another user\n", std::strerror(e));
+        } else if (e == ESRCH) {
+            std::fprintf(stderr, "budyk: no helper to read the VNET jails' traffic: none for them "
+                                 "until budyk is started again\n");
+        } else if (e != 0) {
+            std::fprintf(stderr, "budyk: reading the VNET jails' traffic failed: %s\n", std::strerror(e));
+        }
+        ctx->jails_net = e;
+    }
+    if (j.net_jail_errno != 0 &&
+        (j.net_jail_errno != ctx->jails_net_jail_errno || j.net_jail != ctx->jails_net_jail)) {
+        std::fprintf(stderr, "budyk: the traffic of the jail with jid %u does not read: %s\n",
+                     j.net_jail, std::strerror(j.net_jail_errno));
+        ctx->jails_net_jail_errno = j.net_jail_errno;
+        ctx->jails_net_jail       = j.net_jail;
+    }
+}
+
+} // namespace
+
 void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     budyk_sample_c c{};
     c.timestamp_nanos = s->timestamp_nanos;
@@ -46,6 +85,10 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
         }
         failed |= groups;
     };
+
+    // The VNET jails' counters are read with the list only: a rate since
+    // an older read than the last tick's is not this interval's.
+    if ((ctx->last_detail & kDetailJails) == 0) budyk_jails_net_forget(ctx->jails.get());
 
 #if defined(BUDYK_LINUX)
     run(kGroupCpu, budyk_collect_cpu_linux_ex(&ctx->cpu, &c, list(kDetailCores)));
@@ -183,6 +226,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
             }
             ctx->jails_racct = e;
         }
+        log_jails_net(ctx);
     }
     ctx->cut = (ctx->cut & ~checked) | cut;
 
@@ -365,6 +409,27 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((have_lists & kDetailDatasets)   == 0) d->ndatasets = 0;
     d->collected = have_lists;
     d->baseline  = read_lists & ~have_lists;
+}
+
+void start_jail_traffic(CollectContext* ctx) {
+#if defined(BUDYK_FREEBSD)
+    const int rc = budyk_jail_net_start(ctx->jails.get());
+    // Not root, or a kernel without VNET: said when a VNET jail is there.
+    if (rc != 0 && rc != -EPERM && rc != -ENOTSUP) {
+        std::fprintf(stderr, "budyk serve: cannot start the helper that reads the VNET jails' "
+                             "traffic: %s; none for them\n", std::strerror(-rc));
+    }
+#else
+    (void)ctx;
+#endif
+}
+
+void stop_jail_traffic(CollectContext* ctx) {
+#if defined(BUDYK_FREEBSD)
+    budyk_jail_net_stop(ctx->jails.get());
+#else
+    (void)ctx;
+#endif
 }
 
 int set_host_root(const char* root, std::string* why) {

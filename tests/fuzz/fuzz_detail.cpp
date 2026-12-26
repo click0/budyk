@@ -114,6 +114,9 @@ void one_record(const uint8_t* p, size_t n) {
             assert(back.jails[i].racct[r] == t.jails[i].racct[r]);
             assert(back.jails[i].racct_limit[r] == t.jails[i].racct_limit[r]);
         }
+        assert(back.jails[i].has_net == t.jails[i].has_net);
+        assert(back.jails[i].rx_bytes_per_sec == t.jails[i].rx_bytes_per_sec);
+        assert(back.jails[i].tx_bytes_per_sec == t.jails[i].tx_bytes_per_sec);
     }
     for (size_t i = 0; i < t.datasets.size(); ++i) {
         assert(std::strcmp(back.datasets[i].name, t.datasets[i].name) == 0);

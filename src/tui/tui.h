@@ -79,6 +79,18 @@ struct JailLimit {
 /// read, none set), or the list is not one (cut off, malformed).
 bool nearest_jail_limit(const std::string& body, JailLimit* out);
 
+/// The VNET jail with the most traffic, in and out together, in the same
+/// list.
+struct JailTraffic {
+    std::string jail;            ///< its name, unescaped
+    double      rx = 0.0;        ///< bytes a second into it
+    double      tx = 0.0;        ///< and out of it
+};
+
+/// The busiest, or false: no jail's traffic was read, or the list is not
+/// one.
+bool busiest_jail_net(const std::string& body, JailTraffic* out);
+
 /// `s` in `width` columns of the terminal, cut and padded with spaces:
 /// each character by its width in the current locale (setlocale), and a
 /// byte that is no character there, or a control character, as '?'.

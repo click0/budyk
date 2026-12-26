@@ -88,6 +88,20 @@ void append_racct(std::string* out, const budyk_jail_c& x) {
     out->append("}}");
 }
 
+// "net":null, or the rates of a VNET jail's network stack.
+void append_jail_net(std::string* out, const budyk_jail_c& x) {
+    if (x.has_net == 0) {
+        out->append("\"net\":null");
+        return;
+    }
+    out->append("\"net\":{");
+    append_kv_uint  (out, "rx_bytes_per_sec",   x.rx_bytes_per_sec);   out->push_back(',');
+    append_kv_uint  (out, "tx_bytes_per_sec",   x.tx_bytes_per_sec);   out->push_back(',');
+    append_kv_double(out, "rx_packets_per_sec", x.rx_packets_per_sec); out->push_back(',');
+    append_kv_double(out, "tx_packets_per_sec", x.tx_packets_per_sec);
+    out->push_back('}');
+}
+
 // "key":["name",...], — the name of each bit of `bits` up to `last`.
 void append_names(std::string* out, const char* key, uint32_t bits,
                   const char* (*name_of)(uint32_t), uint32_t last) {
@@ -403,7 +417,8 @@ void append_detail_lists(std::string* out_p, const DetailLists& l) {
         append_kv_uint  (&out, "processes",   x.processes);   out.push_back(',');
         append_kv_double(&out, "cpu_percent", x.cpu_percent); out.push_back(',');
         append_kv_uint  (&out, "rss_bytes",   x.rss_bytes);   out.push_back(',');
-        append_racct    (&out, x);
+        append_racct    (&out, x);                            out.push_back(',');
+        append_jail_net (&out, x);
         out.push_back('}');
     }
     out.append("],\"datasets\":[");

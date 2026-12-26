@@ -72,7 +72,70 @@ void budyk_jails_ctx_free(budyk_jails_ctx_c* ctx) {
     free(ctx->procs[0]);
     free(ctx->procs[1]);
     free(ctx->racct_rules);
+    free(ctx->net_prev);
+#ifdef BUDYK_FREEBSD
+    budyk_jail_net_stop(ctx);
+#endif
     memset(ctx, 0, sizeof(*ctx));
+}
+
+void budyk_jails_net_forget(budyk_jails_ctx_c* ctx) {
+    ctx->nnet_prev = 0;
+    ctx->net_drop  = ctx->net_owed;
+}
+
+/* The rate of a counter that went from `prev` to `now` in `dns` ns. */
+static double net_rate(uint64_t now, uint64_t prev, uint64_t dns) {
+    return (double)(now - prev) * 1e9 / (double)dns;
+}
+
+static uint64_t net_bytes(uint64_t now, uint64_t prev, uint64_t dns) {
+    const double v = net_rate(now, prev, dns);
+    return v >= 1.8e19 ? UINT64_MAX : (uint64_t)v;
+}
+
+void budyk_jails_net_apply(budyk_jails_ctx_c* ctx, budyk_detail_c* d,
+                           const budyk_jail_net_c* v, uint32_t n) {
+    if (ctx == NULL) return;
+    if (v == NULL) n = 0;
+    if (n > BUDYK_MAX_ENTITIES) n = BUDYK_MAX_ENTITIES;
+    for (uint32_t i = 0; d != NULL && i < d->njails; ++i) {
+        budyk_jail_c* x = &d->jails[i];
+        x->has_net = 0;
+        x->rx_bytes_per_sec   = x->tx_bytes_per_sec   = 0;
+        x->rx_packets_per_sec = x->tx_packets_per_sec = 0;
+    }
+    if (ctx->net_prev == NULL && n > 0) {
+        ctx->net_prev = (budyk_jail_net_c*)malloc(BUDYK_MAX_ENTITIES * sizeof(*ctx->net_prev));
+        ctx->nnet_prev = 0;
+        if (ctx->net_prev == NULL) return;   /* no rates without a previous read */
+    }
+    uint32_t p = 0;                          /* both by jid */
+    for (uint32_t i = 0; i < n; ++i) {
+        const budyk_jail_net_c* now = &v[i];
+        if (now->err != 0) continue;
+        while (p < ctx->nnet_prev && ctx->net_prev[p].jid < now->jid) ++p;
+        if (p == ctx->nnet_prev || ctx->net_prev[p].jid != now->jid) continue;
+        const budyk_jail_net_c* was = &ctx->net_prev[p];
+        if (now->ifaces_id != was->ifaces_id || now->at_ns <= was->at_ns ||
+            now->rx_bytes < was->rx_bytes || now->tx_bytes < was->tx_bytes ||
+            now->rx_packets < was->rx_packets || now->tx_packets < was->tx_packets) continue;
+        budyk_jail_c* x = find_jail(d, now->jid);
+        if (x == NULL || x->vnet == 0) continue;
+        const uint64_t dns = now->at_ns - was->at_ns;
+        x->has_net = 1;
+        x->rx_bytes_per_sec   = net_bytes(now->rx_bytes, was->rx_bytes, dns);
+        x->tx_bytes_per_sec   = net_bytes(now->tx_bytes, was->tx_bytes, dns);
+        x->rx_packets_per_sec = net_rate(now->rx_packets, was->rx_packets, dns);
+        x->tx_packets_per_sec = net_rate(now->tx_packets, was->tx_packets, dns);
+    }
+    /* This read is the next one's previous: those that read, by jid. */
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (v[i].err != 0 || (kept > 0 && ctx->net_prev[kept - 1].jid >= v[i].jid)) continue;
+        ctx->net_prev[kept++] = v[i];
+    }
+    ctx->nnet_prev = kept;
 }
 
 /* The previous read of pid `pid` started at `start`, or NULL. */

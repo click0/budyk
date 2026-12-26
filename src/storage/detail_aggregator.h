@@ -19,8 +19,9 @@ namespace budyk {
 ///
 ///   mean   a core's percentages, a disk's, an interface's and a
 ///          dataset's rates and busy %, a jail's CPU % and RSS, its
-///          RACCT rates (pcpu, readbps, writebps, readiops, writeiops):
-///          what the window looked like on average
+///          RACCT rates (pcpu, readbps, writebps, readiops, writeiops)
+///          and a VNET jail's traffic (each over the ticks that read
+///          it): what the window looked like on average
 ///   max    a filesystem's used bytes, used %, inodes used and inodes %
 ///          (the fullest it was), a process's RSS and threads, a jail's
 ///          processes and its RACCT amounts (memoryuse, vmemoryuse,
@@ -77,6 +78,10 @@ private:
         uint32_t racct_n = 0;
         double   racct[BUDYK_RACCT_COUNT] = {};
         uint64_t racct_limit[BUDYK_RACCT_COUNT] = {};
+        /// The ticks that read its traffic, and the sums of the rates:
+        /// rx and tx bytes, rx and tx packets.
+        uint32_t net_n = 0;
+        double   net[4] = {0, 0, 0, 0};
     };
     struct DatasetAcc { budyk_dataset_c last{}; double sum[4] = {0, 0, 0, 0}; uint32_t n = 0; };
 
