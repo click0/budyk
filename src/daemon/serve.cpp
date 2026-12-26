@@ -248,6 +248,12 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     // flags and write to the wake pipe when there is one.
     install_signal_handlers();
 
+    // The VNET jails' traffic (FreeBSD, as root) is read by a helper
+    // whose children go into the jails: forked here, before the config's
+    // secrets are in memory and before any thread.
+    budyk::CollectContext collect_ctx;
+    budyk::start_jail_traffic(&collect_ctx);
+
     budyk::Config cfg;
     std::string cfg_err;
     if (budyk::config_load(config_path, &cfg, &cfg_err) != 0) {
@@ -477,6 +483,13 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     // Each group's and list's newest reading, for /metrics; under
     // hot_mtx too.
     budyk::MetricsSnapshot metrics_snap;
+
+    {
+        uint32_t lists = cfg.scheduler.l1_metrics.detail | cfg.scheduler.l2_metrics.detail |
+                         cfg.scheduler.l3_metrics.detail;
+        for (const budyk::CustomLevel& lv : cfg.scheduler.custom_levels) lists |= lv.metrics.detail;
+        if ((lists & budyk::kDetailJails) == 0) budyk::stop_jail_traffic(&collect_ctx);
+    }
 
     budyk::Scheduler sched(cfg.scheduler);
 
@@ -835,8 +848,6 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             "budyk serve: collection.mode on-demand: collecting only while a client is "
             "connected; nothing is written to the rings\n");
     }
-
-    budyk::CollectContext collect_ctx;
 
     // File watcher — init once before the loop, add every configured
     // path. Init failures (kernel unable to allocate inotify/kqueue)

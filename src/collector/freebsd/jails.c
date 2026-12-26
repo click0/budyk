@@ -6,7 +6,8 @@
  * or jails' processes (then the group is left out, as the proc group
  * is). Each listed jail's RACCT, its usage and its rctl(8) limits, does:
  * rctl_get_racct(2) and rctl_get_rules(2) are EPERM for any other user,
- * and ENOSYS while RACCT is off (kern.racct.enable=0, a loader tunable). */
+ * and ENOSYS while RACCT is off (kern.racct.enable=0, a loader tunable).
+ * So does a VNET jail's traffic: jail_net.c's helper reads it. */
 
 #include "core/sample_c.h"
 
@@ -142,6 +143,7 @@ int budyk_collect_jails_freebsd(budyk_jails_ctx_c* ctx, budyk_sample_c* s, budyk
     memset(&s->jails, 0, sizeof(s->jails));
     if (d != NULL) d->njails = 0;
     ctx->racct_errno = 0;
+    ctx->net_errno   = 0;
 
     /* Other users' processes, or the jails', hidden from budyk's user:
      * the sums would be of what it may see. */
@@ -199,6 +201,10 @@ int budyk_collect_jails_freebsd(budyk_jails_ctx_c* ctx, budyk_sample_c* s, budyk
     free(procs);
 
     read_racct(ctx, d);
+    /* After the processes and RACCT: the helper's children are in the
+     * jails while they read. */
+    const int net = budyk_jail_net_read(ctx, d, 100);
+    if (net != 0) ctx->net_errno = -net;
 
     const int ncpu = sysctl_int("hw.ncpu", 1);
     budyk_jails_end(ctx, &s->jails, d, ncpu > 0 ? (uint32_t)ncpu : 1u);

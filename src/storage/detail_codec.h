@@ -36,13 +36,15 @@
 ///                processes; f32 CPU %; u64 RSS bytes; u8 RACCT read
 ///                and, when 1, u64 each resource's usage and u64 its
 ///                limit (BUDYK_RACCT_COUNT each, in BUDYK_RACCT_* order;
-///                UINT64_MAX no limit)
+///                UINT64_MAX no limit); u8 traffic read and, when 1, u64
+///                rx, tx B/s; f32 rx, tx packets/s
 ///     dataset    str name; u64 read, write B/s; f32 reads/s, writes/s
 ///
 /// The pool, jail and dataset rows came after the first release of the
 /// format: a reader of an older one skips them, as it would any kind it
-/// does not know. A jail's RACCT came after its row: a row that ends
-/// before it has none, and a reader of before skips it.
+/// does not know. A jail's RACCT came after its row, and its traffic
+/// after that: a row that ends before one has none, and a reader of
+/// before skips it.
 
 #include "core/sample.h"
 #include "core/sample_c.h"
@@ -58,8 +60,9 @@ namespace budyk {
 /// whose cadence it keeps (`tier2-detail.ring` 0x42, `tier3-detail.ring`
 /// 0x43).
 constexpr uint8_t  kDetailRingTier       = 0x40;
-/// The size of a detail ring's records; a row is at most some 970 bytes
-/// (a jail's name, hostname and path of 255 each, and its RACCT).
+/// The size of a detail ring's records; a row is at most some 990 bytes
+/// (a jail's name, hostname and path of 255 each, its RACCT and its
+/// traffic).
 constexpr uint32_t kDetailRecordSize     = 1024;
 constexpr uint8_t  kDetailPayloadVersion = 1;
 

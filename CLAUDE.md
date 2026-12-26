@@ -132,6 +132,20 @@ the code still differ, the code wins and this file says how.
   reboots 15.1's VM with it on, 14.5's has it off. The detail row
   appends it (an older row has none); its fold is the rates' mean, the
   amounts' most, the last limits.
+  A VNET jail's traffic (`has_net`, four rates; per jail only, no total)
+  is its own network stack's counters, which only a process attached to
+  the jail reads (`jail_attach(2)`, root, no way back):
+  `src/collector/freebsd/jail_net.c`, a helper process (Threads and I/O
+  below). `budyk_freebsd_net_sum()` sums the links
+  (`budyk_freebsd_iface_jail_link()`: a device's, an epair's, an
+  ngeth's; with none, all but the loopback) and hashes their indexes
+  and epochs; `budyk_jails_net_apply()` makes the rates between two
+  reads by jid, none across a changed hash, a counter gone back, a
+  failed read or ticks without the list
+  (`budyk_jails_net_forget()`). A jail on the host's stack has none.
+  The detail row has it after RACCT. Why none is logged once per change
+  (`log_jails_net()`: EPERM not root, which the rc.d service's default
+  user is; ESRCH no helper left).
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -355,6 +369,18 @@ There is no event-loop library (no libuv, kqueue or epoll). The daemon is:
   cancelled by the stop flag (`LuaEngine::set_stop_flag`), and the
   tick runs no further rule once it is set. Every descriptor the daemon
   opens is close-on-exec; `tests/smoke/serve.sh` checks that.
+- **The jail traffic helper (FreeBSD, root, VIMAGE):** `serve` forks it
+  (`start_jail_traffic()`, pdfork(2)) before `config_load()`, so it holds
+  no secret, and before any thread; `stop_jail_traffic()` ends it when no
+  level reads `jails.list`. The tick sends it the VNET jails' jids over a
+  socketpair and waits 100 ms at most for the counters; a later reply is
+  the next tick's, and one that took longer than that has the next read
+  asked at once. For each jail it forks a child (1 s, then SIGKILL; at
+  most 16 left behind) which sets PROC_TRACE_CTL_DISABLE, so that the
+  jail's root cannot trace it, attaches, sums and exits: nothing of
+  budyk's stays in a jail (one left there would keep a removed jail
+  dying). The process descriptors end them all with budyk, SIGKILL
+  included (`tests/smoke/jails.sh`).
 - **Shared state:** the hot buffer under a mutex; the ring files via
   `pread`/`pwrite` plus the write index, an atomic in `RingFile` (`widx_`)
   that the writer also copies into the mmap'd header after each `pwrite`
@@ -462,7 +488,9 @@ tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two
 tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one VNET)
                                          # against jls(8) and ps(1), a busy loop's CPU,
                                          # a rule's alert, the history; RACCT: why none,
-                                         # or (on) rctl(8)'s rules and usage as root;
+                                         # or (on) rctl(8)'s rules and usage as root; the
+                                         # VNET one's traffic (a ping flood) against its
+                                         # netstat(1), the helper's end with budyk;
                                          # Linux: present false
 tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
                                          # the API; scrapes leave an idle budyk at L1;

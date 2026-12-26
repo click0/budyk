@@ -21,6 +21,15 @@
 #   - a rule on jails.list["<name>"].memoryuse_limit and math.huge for
 #     none raises its alert, /metrics has the limits, the L2 history has
 #     the RACCT.
+# The VNET jail's traffic, a ping flood through an epair(4) into it:
+# budyk run as this user says that it is root's to read and every jail's
+# is null; run as root,
+#   - the second jail's rates are its own netstat(1)'s, the first, on the
+#     host's network stack, has none; a rule on them raises its alert,
+#     /metrics has them, the L2 history too;
+#   - the helper that reads them is budyk's child, cannot be traced,
+#     keeps no removed jail dying, ends with budyk killed (SIGKILL) and
+#     is not kept where no level reads jails.list.
 # On Linux the group is there with present false and no list. FreeBSD
 # needs root or sudo without a password; without it, it says so and
 # passes.
@@ -48,6 +57,9 @@ DSUDO=
 LOOP=
 MADE=
 RULES=
+EPA=
+EPB=
+PING=
 stop() {
     if [ -n "$PID" ]; then
         $DSUDO kill "$PID" 2> /dev/null || true
@@ -69,6 +81,9 @@ cleanup() {
         $SUDO jail -r "$B" 2> /dev/null || true
     fi
     if [ -n "$LOOP" ]; then $SUDO kill "$LOOP" 2> /dev/null || true; fi
+    if [ -n "$PING" ]; then $SUDO kill "$PING" 2> /dev/null || true; fi
+    # Its other end goes with it, back from the jail.
+    if [ -n "$EPA" ]; then $SUDO ifconfig "$EPA" destroy 2> /dev/null || true; fi
     $SUDO rm -rf "$DIR"
 }
 trap cleanup EXIT
@@ -83,6 +98,11 @@ watch('jail_limit', { cooldown = 1000, action = alert, when = function()
   return a ~= nil and b ~= nil and a.racct and a.memoryuse > 0
      and a.memoryuse < 0.9 * a.memoryuse_limit and a.memoryuse_limit == 1073741824
      and a.nthr_limit == math.huge and b.pcpu_limit == 400 and b.memoryuse_limit == math.huge
+end })
+watch('jail_net', { cooldown = 1000, action = alert, when = function()
+  local a, b = jails.list['$A'], jails.list['$B']
+  return a ~= nil and b ~= nil and not a.net and a.rx_bytes_per_sec == nil
+     and b.net and b.rx_bytes_per_sec > 50000 and b.tx_packets_per_sec > 10
 end })
 EOF
 cat > "$DIR/config.yaml" <<EOF
@@ -145,23 +165,35 @@ VNET=
 if [ "$(sysctl -n kern.features.vimage 2> /dev/null || echo 0)" = 1 ]; then VNET=vnet; fi
 $SUDO jail -c name="$A" path=/ host.hostname=a.budyk.test persist
 MADE=1
-$SUDO jail -c name="$B" path=/ host.hostname=b.budyk.test $VNET persist
+if [ -n "$VNET" ]; then
+    EPA=$($SUDO ifconfig epair create)
+    EPB=${EPA%a}b
+fi
+$SUDO jail -c name="$B" path=/ host.hostname=b.budyk.test $VNET ${EPB:+vnet.interface="$EPB"} persist
+if [ -n "$VNET" ]; then
+    $SUDO ifconfig "$EPA" inet 10.213.8.1/30 up
+    $SUDO jexec "$B" ifconfig "$EPB" inet 10.213.8.2/30 up
+    # Some 200 a second of 1442 bytes, and their replies.
+    $SUDO ping -q -i 0.005 -s 1400 10.213.8.2 > /dev/null 2>&1 &
+    PING=$!
+fi
 # jexec attaches and execs: the shell's loop runs in the jail.
 $SUDO jexec "$A" /bin/sh -c 'while :; do :; done' &
 LOOP=$!
 $SUDO jexec "$B" /bin/sleep 600 > /dev/null 2>&1 &
 start
 
-# check present|gone racct|none: the newest sample read after now has
-# the jails jls(8) lists (and B or not, as $1 says), each with ps(1)'s
-# processes, and RACCT or none, as $2 says; $A busy.
+# check present|gone racct|none net|none: the newest sample read after
+# now has the jails jls(8) lists (and B or not, as $1 says), each with
+# ps(1)'s processes, RACCT or none, as $2 says, and, as $3 says, the VNET
+# jails' traffic or none; $A busy.
 check() {
     # vnet is a parameter only a kernel with VIMAGE knows.
     $SUDO jls -n jid name host.hostname path ${VNET:+vnet} > "$DIR/jls"
-    python3 - "$PORT" "$A" "$B" "$1" "$DIR/jls" "$(sysctl -n hw.ncpu)" "$SUDO" "$2" <<'EOF'
+    python3 - "$PORT" "$A" "$B" "$1" "$DIR/jls" "$(sysctl -n hw.ncpu)" "$SUDO" "$2" "$3" <<'EOF'
 import json, subprocess, sys, time, urllib.request
 
-port, a, b, want_b, jls_file, ncpu, sudo, racct = sys.argv[1:9]
+port, a, b, want_b, jls_file, ncpu, sudo, racct, net = sys.argv[1:10]
 ncpu = int(ncpu)
 jls = {}
 for line in open(jls_file).read().splitlines():
@@ -178,6 +210,9 @@ def ps_jids():
             n[int(j)] = n.get(int(j), 0) + 1
     return n
 
+def has_net(x):
+    return x.get("net") is not None
+
 start = time.time()
 last = None
 while time.time() - start < 20:
@@ -188,7 +223,8 @@ while time.time() - start < 20:
         got = {x["name"]: x for x in det.get("jails", [])}
         last = (s["jails"], got)
         if (b in got) == (want_b == "present") and a in got and got[a]["cpu_percent"] > 0 and \
-                all((x.get("racct") is not None) == (racct == "racct") for x in got.values()):
+                all((x.get("racct") is not None) == (racct == "racct") for x in got.values()) and \
+                all(has_net(x) == (net == "net" and x["vnet"]) for x in got.values()):
             break
     time.sleep(0.3)
 else:
@@ -222,6 +258,8 @@ ok(got[a]["rss_bytes"] > 0 and j["rss_bytes"] >= got[a]["rss_bytes"],
    "%s: RSS %d, the jails' %d" % (a, got[a]["rss_bytes"], j["rss_bytes"]))
 ok(all((x.get("racct") is not None) == (racct == "racct") for x in got.values()),
    "every jail's RACCT: %s" % ("read" if racct == "racct" else "null"))
+ok(all("net" in x and has_net(x) == (net == "net" and x["vnet"]) for x in got.values()),
+   "the jails' traffic: %s" % ("the VNET ones' read" if net == "net" else "null"))
 sys.exit(1 if fail else 0)
 EOF
 }
@@ -235,25 +273,37 @@ elif [ "$(id -u)" -eq 0 ]; then
 else
     FIRST=none; WHY="the jails' RACCT is root's"
 fi
-
-echo "== $A (a busy loop) and $B ($VNET${VNET:+, }a sleep) made"
-check present "$FIRST"
-if [ -n "$WHY" ]; then
-    if grep -q "$WHY" "$DIR/log"; then
-        echo "ok   the daemon says: $(grep "$WHY" "$DIR/log" | head -1)"
+NET=none
+NETWHY=
+if [ -n "$VNET" ]; then
+    if [ "$(id -u)" -eq 0 ]; then NET=net; else NETWHY="the VNET jails' traffic is root's to read"; fi
+fi
+# says WHAT: the daemon's log has it.
+says() {
+    if grep -q "$1" "$DIR/log"; then
+        echo "ok   the daemon says: $(grep "$1" "$DIR/log" | head -1)"
     else
-        echo "FAIL: the daemon did not say \"$WHY\":"
+        echo "FAIL: the daemon did not say \"$1\":"
         cat "$DIR/log"
         exit 1
     fi
-fi
-i=0
-until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"jail_busy"'; do
-    i=$((i + 1))
-    [ "$i" -lt 30 ] || { echo "FAIL: no jail_busy alert"; cat "$DIR/log"; exit 1; }
-    sleep 0.2
-done
-echo "ok   the rule on jails.list['$A'] raised its alert"
+}
+# raised RULE WHAT: its alert, within 6 s.
+raised() {
+    i=0
+    until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q "\"rule\":\"$1\""; do
+        i=$((i + 1))
+        [ "$i" -lt 30 ] || { echo "FAIL: no $1 alert"; cat "$DIR/log"; exit 1; }
+        sleep 0.2
+    done
+    echo "ok   the rule on $2 raised its alert"
+}
+
+echo "== $A (a busy loop) and $B ($VNET${VNET:+, }a sleep) made"
+check present "$FIRST" "$NET"
+if [ -n "$WHY" ]; then says "$WHY"; fi
+if [ -n "$NETWHY" ]; then says "$NETWHY"; fi
+raised jail_busy "jails.list['$A']"
 
 # The busy jail's history: a folded L2 tick from after now has it, alone,
 # with its CPU.
@@ -278,9 +328,18 @@ print("FAIL: no folded L2 tick of %s busy in 15 s; the last: %s" % (name, last))
 sys.exit(1)
 EOF
 
-if [ "$RACCT" = 1 ]; then
-    echo "== RACCT: rctl rules on $A and $B, budyk as root"
+NEXT=$FIRST
+if [ "$RACCT" = 1 ] || [ -n "$VNET" ]; then
+    echo "== budyk as root"
     stop
+    if [ "$RACCT" = 1 ]; then NEXT=racct; fi
+    if [ -n "$VNET" ]; then NET=net; fi
+    start "$SUDO"
+    check present "$NEXT" "$NET"
+fi
+
+if [ "$RACCT" = 1 ]; then
+    echo "== RACCT: rctl rules on $A and $B"
     RULES=1
     $SUDO rctl -a "jail:$A:memoryuse:deny=1g"
     $SUDO rctl -a "jail:$A:memoryuse:log=64m"           # tells: no limit
@@ -289,8 +348,7 @@ if [ "$RACCT" = 1 ]; then
     $SUDO rctl -a "jail:$A:openfiles:sigterm=100000"
     $SUDO rctl -a "jail:$B:vmemoryuse:deny=8g"
     $SUDO rctl -a "jail:$B:pcpu:deny=400"
-    start "$SUDO"
-    check present racct
+    sleep 2.5   # read by a tick from here on
     python3 - "$PORT" "$A" "$B" "$SUDO" <<'EOF'
 import json, subprocess, sys, time, urllib.parse, urllib.request
 
@@ -363,30 +421,150 @@ ok(last is not None and last["limits"].get("memoryuse") == 1073741824 and last["
    "the L2 history has %s's RACCT: %s" % (a, last))
 sys.exit(1 if fail else 0)
 EOF
-    i=0
-    until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"jail_limit"'; do
-        i=$((i + 1))
-        [ "$i" -lt 30 ] || { echo "FAIL: no jail_limit alert"; cat "$DIR/log"; exit 1; }
-        sleep 0.2
-    done
-    echo "ok   the rule on $A's memoryuse_limit and math.huge raised its alert"
+    raised jail_limit "$A's memoryuse_limit and math.huge"
     if grep -q "the jails' RACCT" "$DIR/log"; then
         echo "FAIL: budyk as root says:"
         grep "the jails' RACCT" "$DIR/log"
         exit 1
     fi
-    NEXT=racct
-else
-    NEXT=none
+fi
+
+if [ -n "$VNET" ]; then
+    echo "== the VNET jail's traffic: a ping flood into $B"
+    python3 - "$PORT" "$A" "$B" "$SUDO" "$EPB" <<'EOF'
+import json, subprocess, sys, time, urllib.parse, urllib.request
+
+port, a, b, sudo, ifb = sys.argv[1:6]
+fail = False
+def ok(cond, what):
+    global fail
+    print(("ok   " if cond else "FAIL: ") + what)
+    fail = fail or not cond
+
+KEYS = ("rx_bytes_per_sec", "tx_bytes_per_sec", "rx_packets_per_sec", "tx_packets_per_sec")
+
+def netstat():
+    """The epair's counters in the jail, as netstat(1) there has them."""
+    out = subprocess.run(([sudo] if sudo else []) + ["jexec", b, "netstat", "-I", ifb, "-bn",
+                                                     "--libxo", "json"],
+                         capture_output=True, text=True, check=True).stdout
+    for x in json.loads(out)["statistics"]["interface"]:
+        if x["network"].startswith("<Link"):
+            return time.time(), [int(x[k]) for k in ("received-bytes", "sent-bytes",
+                                                     "received-packets", "sent-packets")]
+    raise SystemExit("FAIL: no link line of %s in netstat: %s" % (ifb, out))
+
+# Every tick's rates over some 8 s, and the jail's own counters over them.
+t0, n0 = netstat()
+seen = {}
+others = None
+while time.time() - t0 < 8:
+    d = json.loads(urllib.request.urlopen("http://127.0.0.1:%s/api/samples" % port, timeout=5).read())
+    ts = d["samples"][-1]["ts"] / 1e9
+    got = {x["name"]: x for x in d.get("detail", {}).get("jails", [])}
+    # A tick's rates are of the second before it.
+    if ts > t0 + 1.2:
+        others = others or got[a]["net"]
+        if got[b]["net"] is not None:
+            seen[ts] = got[b]["net"]
+    time.sleep(0.25)
+t1, n1 = netstat()
+ok(others is None, "%s, on the host's network stack, has none" % a)
+ok(len(seen) >= 3, "%d ticks with %s's traffic" % (len(seen), b))
+for i, k in enumerate(KEYS):
+    want = (n1[i] - n0[i]) / (t1 - t0)
+    mean = sum(v[k] for v in seen.values()) / max(len(seen), 1)
+    ok(want > 0 and abs(mean - want) <= 0.25 * want, "%s %.0f, netstat's in the jail %.0f" % (k, mean, want))
+
+m = urllib.request.urlopen("http://127.0.0.1:%s/metrics" % port, timeout=5).read().decode().splitlines()
+for f in ("receive_bytes", "transmit_bytes", "receive_packets", "transmit_packets"):
+    head = "budyk_jail_network_%s_per_second{jail=" % f
+    ok([l.split("} ")[0] for l in m if l.startswith(head)] == ['%s"%s"' % (head, b)],
+       "/metrics: %s\"%s\"}, and no other jail's" % (head, b))
+
+# The history: a folded L2 tick from after now has the traffic.
+url = "http://127.0.0.1:%s/api/detail?level=L2&kind=jails&name=%s&since=%d" % (
+    port, urllib.parse.quote(b, safe=""), int(time.time() * 1e9))
+start = time.time()
+last = None
+while time.time() - start < 15 and last is None:
+    for t in json.loads(urllib.request.urlopen(url, timeout=5).read())["ticks"]:
+        if t.get("folded") and t["jails"] and t["jails"][0].get("net"):
+            last = t["jails"][0]["net"]
+    time.sleep(0.5)
+ok(last is not None and last["rx_bytes_per_sec"] > 50000 and last["tx_packets_per_sec"] > 10,
+   "the L2 history has %s's traffic: %s" % (b, last))
+sys.exit(1 if fail else 0)
+EOF
+    raised jail_net "$B's traffic"
+    if grep -q "none for them\|does not read\|traffic failed" "$DIR/log"; then
+        echo "FAIL: budyk as root says:"
+        cat "$DIR/log"
+        exit 1
+    fi
+    # The helper: the daemon's one child (its command line is not
+    # sudo's), and not to be traced (P2_NOTRACE, 0x2 of ps's flags2).
+    DAEMON=$(pgrep -f "^$BIN serve --config $CONF")
+    HELPER=$(pgrep -P "$DAEMON" || true)
+    if [ -z "$HELPER" ] || ! ps -ww -o command= -p "$HELPER" | grep -q "jail traffic"; then
+        echo "FAIL: no helper of budyk's (pid $DAEMON):"
+        ps -axww -o pid,ppid,command | grep budyk
+        exit 1
+    fi
+    F2=$(ps -o flags2= -p "$HELPER" | tr -d ' ')
+    if [ $((0x$F2 & 2)) -eq 0 ]; then echo "FAIL: the helper can be traced (flags2 $F2)"; exit 1; fi
+    echo "ok   the helper: $(ps -ww -o command= -p "$HELPER"), not to be traced (flags2 $F2)"
 fi
 
 echo "== $B removed"
 $SUDO jail -r "$B"
-check gone "$NEXT"
+# Gone, not left dying by something of budyk's in it.
+i=0
+while $SUDO jls -d name | grep -qx "$B"; do
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "FAIL: $B is still dying after 10 s"; exit 1; }
+    sleep 0.2
+done
+echo "ok   $B is gone, not dying"
+check gone "$NEXT" "$NET"
 
 if grep -q "collecting jails failed" "$DIR/log"; then
     echo "FAIL: the jails collector failed:"
     grep "collecting jails" "$DIR/log"
     exit 1
+fi
+
+if [ -n "$VNET" ]; then
+    echo "== the helper ends with budyk"
+    # gone PID: it is no more, within 5 s.
+    gone() {
+        i=0
+        while $SUDO kill -0 "$1" 2> /dev/null; do
+            i=$((i + 1))
+            [ "$i" -lt 25 ] || { echo "FAIL: the helper (pid $1) outlived budyk"; exit 1; }
+            sleep 0.2
+        done
+    }
+    $SUDO kill -9 "$DAEMON"
+    wait "$PID" 2> /dev/null || true
+    PID=
+    gone "$HELPER"
+    echo "ok   budyk killed (SIGKILL): the helper is gone"
+    start "$SUDO"
+    HELPER=$(pgrep -P "$(pgrep -f "^$BIN serve --config $CONF")")
+    stop
+    gone "$HELPER"
+    echo "ok   budyk stopped: the helper is gone"
+    # No level reads jails.list: none is kept.
+    sed -e 's/l2: {/l1: { metrics: minimal }\
+  l2: { metrics: minimal,/' -e 's/l3: {/l3: { metrics: minimal,/' "$DIR/config.yaml" > "$DIR/minimal.yaml"
+    mv "$DIR/minimal.yaml" "$DIR/config.yaml"
+    start "$SUDO"
+    if pgrep -P "$(pgrep -f "^$BIN serve --config $CONF")"; then
+        echo "FAIL: a helper with no level that reads jails.list"
+        cat "$CONF"
+        exit 1
+    fi
+    echo "ok   no level reads jails.list: no helper"
 fi
 echo "jails smoke test: OK"

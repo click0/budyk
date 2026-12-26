@@ -114,8 +114,8 @@ budyk serve (один процес на сервер)
   станами, TCP, UDP і ICMP, заповнення файлових систем (місце та inode),
   синхронізація годинника, ентропія, температура, аптайм, ліміти cgroup
   контейнера, ZFS (ARC, L2ARC, стан кожного пулу, I/O кожного датасету), jails FreeBSD
-  (кожен jail, CPU та пам'ять його процесів, а з RACCT — його
-  використання проти лімітів rctl(8)), а також власні
+  (кожен jail, CPU та пам'ять його процесів, мережевий трафік VNET-jail,
+  а з RACCT — його використання проти лімітів rctl(8)), а також власні
   CPU та RSS budyk; кожне ядро, диск, інтерфейс, файлова система й
   найактивніші процеси за CPU та за пам'яттю — у реальному часі і з
   власною історією.
@@ -666,7 +666,8 @@ watch("swap_under_load", {
 (`read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`,
 `writes_per_sec`; ім'я знімка — з його `@`) і `jails.list["www"]` (`jid`,
 `hostname`, `path`, `vnet`, `processes`, `cpu_percent` від CPU хоста,
-`rss_bytes` і `racct`: прочитаний RACCT jail, див. нижче). `disk.devices`, `net.interfaces`, `fs.mounts`,
+`rss_bytes`, `racct` і `net`: прочитані RACCT і мережевий трафік jail,
+див. нижче). `disk.devices`, `net.interfaces`, `fs.mounts`,
 `zfs.pools`, `zfs.datasets` і `jails.list` містять перші 256 кожного
 виду в порядку ядра (пули й датасети — за іменем, jails — за jid), а підсумки
 дисків, мережі й датасетів враховують 1024 пристрої чи датасети кожного виду; якщо їх більше,
@@ -710,6 +711,37 @@ watch("jail_near_memory_limit", {
         end
         return false
     end,
+    severity = "warning",
+})
+```
+
+**Мережевий трафік VNET-jail (FreeBSD).** Коли budyk працює від root,
+запис `jails.list` jail із власним мережевим стеком (`vnet`) має `net`
+true і `rx_bytes_per_sec`, `tx_bytes_per_sec`, `rx_packets_per_sec`,
+`tx_packets_per_sec`: що отримали й відправили інтерфейси цього jail. Це
+його кінець epair(4) чи пари netgraph і передані йому мережеві карти, а
+не bridge, VLAN чи тунель над ними; якщо нічого з цього нема — усі
+інтерфейси, крім loopback. На першому тіку, після зміни інтерфейсів
+jail і для jail на мережевому стеку хоста, чий трафік FreeBSD окремо не
+рахує, `net` хибне, а швидкості — `nil`. Ці лічильники бачить лише
+процес усередині jail, тому budyk, ще не прочитавши конфіг, запускає
+допоміжний процес (`budyk: jail traffic` у ps(1)), а той за кожного
+читання на мить посилає дочірній процес у кожен VNET-jail; root цього
+jail трасувати його не може. Тік чекає на них щонайбільше 100 мс: коли
+jail багато або якийсь не відповідає, швидкості запізнюються на тік або
+їх у ньому немає. Від іншого користувача budyk один раз пише, що трафік
+читає лише root. Якщо жоден рівень не читає `jails.list`, допоміжного
+процесу немає.
+
+```lua
+watch("jail_sends_a_lot", {
+    when = function()
+        for name, j in pairs(jails.list) do
+            if j.net and j.tx_bytes_per_sec > 50e6 then return true end
+        end
+        return false
+    end,
+    for_ticks = 60,
     severity = "warning",
 })
 ```
@@ -828,8 +860,8 @@ budyk fsck --repair /var/db/budyk      # коли демон зупинено
 рівні згортаються в один тік на інтервал L2 і на інтервал L1: для
 кожної сутності — середнє швидкостей і відсотків, найбільша
 заповненість файлової системи, найгірший стан пулу, середній I/O датасету, середні CPU і RSS
-jail і найбільше його процесів (і його RACCT: середнє швидкостей,
-найбільше кількостей, останні ліміти), топ-10 процесів за середнім CPU і за
+jail і найбільше його процесів (його RACCT: середнє швидкостей,
+найбільше кількостей, останні ліміти; його трафік: середнє), топ-10 процесів за середнім CPU і за
 найбільшим RSS. Записи по 1 КіБ; тік невеликого сервера займає три-чотири,
 тож 100 МіБ вміщують приблизно тиждень його тіків L2.
 
@@ -899,7 +931,9 @@ alert channel(s)» лічить лише канали, які можуть на�
   `budyk_zfs_dataset_write_bytes_per_second{dataset="tank/home"}`,
   `budyk_jail_cpu_percent{jail="www"}`; з RACCT —
   `budyk_jail_racct{jail="www",resource="memoryuse"}` і, для кожного
-  ліміту, `budyk_jail_racct_limit{jail="www",resource="memoryuse"}`.
+  ліміту, `budyk_jail_racct_limit{jail="www",resource="memoryuse"}`; для
+  VNET-jail — `budyk_jail_network_receive_bytes_per_second{jail="www"}`
+  і ще три.
 
 Топ процесів не віддається: їхні pid з'являються і зникають.
 

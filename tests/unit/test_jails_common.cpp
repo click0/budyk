@@ -13,6 +13,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -317,8 +318,104 @@ int main() {
         d->njails = 0;
     }
 
+    // 8. The VNET jails' traffic: rates between two reads of a jail's
+    //    counters, by jid; none on the first, nor when its interfaces
+    //    changed, a counter went back, the read failed or the jail is not
+    //    a VNET one; the next read goes on from this one.
+    {
+        d->njails = 0;
+        budyk_jails_c j3{};
+        budyk_jails_add_jail(&j3, d.get(), 2, "a", "", "/", 1);
+        budyk_jails_add_jail(&j3, d.get(), 5, "b", "", "/", 1);
+        budyk_jails_add_jail(&j3, d.get(), 9, "host", "", "/", 0);
+        auto rd = [](uint32_t jid, uint64_t at, uint64_t id, uint64_t rx, uint64_t tx,
+                     uint64_t rxp, uint64_t txp, int32_t err) {
+            budyk_jail_net_c v{};
+            v.jid = jid; v.at_ns = at; v.ifaces_id = id; v.rx_bytes = rx; v.tx_bytes = tx;
+            v.rx_packets = rxp; v.tx_packets = txp; v.err = err;
+            return v;
+        };
+        const budyk_jail_c& a = d->jails[0];
+        const budyk_jail_c& b = d->jails[1];
+        const budyk_jail_c& h = d->jails[2];
+        budyk_jail_net_c r1[] = {rd(2, 10 * kSec, 7, 1000, 2000, 10, 20, 0),
+                                 rd(5, 10 * kSec, 8, 500, 500, 5, 5, 0),
+                                 rd(9, 10 * kSec, 9, 1, 1, 1, 1, 0)};
+        d->jails[0].has_net = 1;                // stale: cleared
+        d->jails[0].rx_bytes_per_sec = 77;
+        budyk_jails_net_apply(ctx.get(), d.get(), r1, 3);
+        assert(a.has_net == 0 && a.rx_bytes_per_sec == 0 && b.has_net == 0);
+
+        // Two seconds on; 5's interfaces are others; 9 is no VNET jail.
+        budyk_jail_net_c r2[] = {rd(2, 12 * kSec, 7, 5000, 3000, 15, 23, 0),
+                                 rd(5, 12 * kSec, 80, 900, 900, 9, 9, 0),
+                                 rd(9, 12 * kSec, 9, 9000, 9000, 9, 9, 0)};
+        budyk_jails_net_apply(ctx.get(), d.get(), r2, 3);
+        assert(a.has_net == 1 && a.rx_bytes_per_sec == 2000 && a.tx_bytes_per_sec == 500);
+        assert(near(a.rx_packets_per_sec, 2.5) && near(a.tx_packets_per_sec, 1.5));
+        assert(b.has_net == 0 && b.rx_bytes_per_sec == 0);
+        assert(h.has_net == 0 && h.rx_bytes_per_sec == 0);
+
+        // 2's counter went back (a driver's reset); 5 goes on from r2,
+        // with no traffic: a reading of 0, not none.
+        budyk_jail_net_c r3[] = {rd(2, 13 * kSec, 7, 4000, 3100, 16, 24, 0),
+                                 rd(5, 13 * kSec, 80, 900, 900, 9, 9, 0)};
+        budyk_jails_net_apply(ctx.get(), d.get(), r3, 2);
+        assert(a.has_net == 0 && b.has_net == 1 && b.rx_bytes_per_sec == 0);
+
+        // 2 did not read, and then does: a first read again.
+        budyk_jail_net_c r4[] = {rd(2, 14 * kSec, 0, 0, 0, 0, 0, ETIMEDOUT),
+                                 rd(5, 14 * kSec, 80, 1900, 900, 9, 9, 0)};
+        budyk_jails_net_apply(ctx.get(), d.get(), r4, 2);
+        assert(a.has_net == 0 && b.has_net == 1 && b.rx_bytes_per_sec == 1000);
+        budyk_jail_net_c r5[] = {rd(2, 15 * kSec, 7, 4100, 3100, 16, 24, 0)};
+        budyk_jails_net_apply(ctx.get(), d.get(), r5, 1);
+        assert(a.has_net == 0 && b.has_net == 0);
+        budyk_jail_net_c r6[] = {rd(2, 15 * kSec + kSec / 2, 7, 4150, 3100, 16, 24, 0)};
+        budyk_jails_net_apply(ctx.get(), d.get(), r6, 1);
+        assert(a.has_net == 1 && a.rx_bytes_per_sec == 100);
+
+        // The same instant twice: no interval, no rate.
+        budyk_jails_net_apply(ctx.get(), d.get(), r6, 1);
+        assert(a.has_net == 0);
+
+        // Ticks without the list between: the next read is a first one,
+        // and the reply owed from before them is not used.
+        ctx->net_owed = 1;
+        budyk_jails_net_forget(ctx.get());
+        assert(ctx->net_drop == 1);
+        ctx->net_owed = 0;
+        budyk_jails_net_forget(ctx.get());
+        assert(ctx->net_drop == 0);
+        budyk_jail_net_c r7[] = {rd(2, 60 * kSec, 7, 90000, 3100, 16, 24, 0)};
+        budyk_jails_net_apply(ctx.get(), d.get(), r7, 1);
+        assert(a.has_net == 0);
+
+        // No reads clear the rates; a full list and one past it.
+        budyk_jail_net_c r8[] = {rd(2, 61 * kSec, 7, 90100, 3100, 16, 24, 0)};
+        budyk_jails_net_apply(ctx.get(), d.get(), r8, 1);
+        assert(a.has_net == 1);
+        budyk_jails_net_apply(ctx.get(), d.get(), nullptr, 5);
+        assert(a.has_net == 0);
+        d->njails = 0;
+        std::vector<budyk_jail_net_c> all;
+        for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES + 1; ++i) {
+            budyk_jails_add_jail(&j3, d.get(), i + 1, "x", "", "/", 1);
+            all.push_back(rd(i + 1, 70 * kSec, 1, i, 0, 0, 0, 0));
+        }
+        budyk_jails_net_apply(ctx.get(), d.get(), all.data(), BUDYK_MAX_ENTITIES + 1);
+        for (uint32_t i = 0; i < all.size(); ++i) { all[i].at_ns = 71 * kSec; all[i].rx_bytes += i; }
+        budyk_jails_net_apply(ctx.get(), d.get(), all.data(), BUDYK_MAX_ENTITIES + 1);
+        for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+            assert(d->jails[i].has_net == 1 && d->jails[i].rx_bytes_per_sec == i);
+        }
+        budyk_jails_net_apply(ctx.get(), nullptr, all.data(), 3);
+        budyk_jails_net_apply(nullptr, d.get(), all.data(), 3);
+        d->njails = 0;
+    }
+
 #if defined(BUDYK_LINUX)
-    // 8. Linux has no jails: present 0 and zeros, no list, never a
+    // 9. Linux has no jails: present 0 and zeros, no list, never a
     //    baseline (the group is a rate's only on FreeBSD).
     {
         budyk_sample_c s;

@@ -29,6 +29,7 @@ if(BUDYK_PLATFORM STREQUAL "freebsd")
         collector/freebsd/fs.c
         collector/freebsd/zfs.c
         collector/freebsd/jails.c
+        collector/freebsd/jail_net.c
         collector/detail.c
         collector/zfs_common.c
         collector/jails_common.c

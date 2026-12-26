@@ -578,6 +578,23 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
                 }
             }
         }
+        // The VNET jails' traffic, where budyk read it.
+        std::vector<std::pair<std::string, const budyk_jail_c*>> net;
+        for (const auto& r : rows) {
+            if (r.second->has_net != 0) net.push_back(r);
+        }
+        per_row(o, "budyk_jail_network_receive_bytes_per_second",
+                "Bytes a VNET jail's interfaces received.", net,
+                [](const budyk_jail_c& x) { return num(x.rx_bytes_per_sec); });
+        per_row(o, "budyk_jail_network_transmit_bytes_per_second",
+                "Bytes a VNET jail's interfaces sent.", net,
+                [](const budyk_jail_c& x) { return num(x.tx_bytes_per_sec); });
+        per_row(o, "budyk_jail_network_receive_packets_per_second",
+                "Packets a VNET jail's interfaces received.", net,
+                [](const budyk_jail_c& x) { return num(x.rx_packets_per_sec); });
+        per_row(o, "budyk_jail_network_transmit_packets_per_second",
+                "Packets a VNET jail's interfaces sent.", net,
+                [](const budyk_jail_c& x) { return num(x.tx_packets_per_sec); });
     }
     return o.s;
 }

@@ -622,8 +622,8 @@ void test_jails() {
         assert(d.jails.size() == 1 && d.jails[0].vnet == 1 && d.jails[0].processes == 4);
     }
 
-    // The largest row (a name, hostname and path of 255 each, and its
-    // RACCT), whole, one to a record; a row that ends inside its fields
+    // The largest row (a name, hostname and path of 255 each, its RACCT
+    // and its traffic), whole, one to a record; a row that ends inside its fields
     // is cut short.
     budyk_jail_c big = jail(0xFFFFFFFFu, "", 0xFFFFFFFFu, 100.0, UINT64_MAX);
     std::memset(big.name, 'n', sizeof(big.name) - 1);
@@ -634,6 +634,11 @@ void test_jails() {
         big.racct[r]       = UINT64_MAX - static_cast<uint64_t>(r);
         big.racct_limit[r] = static_cast<uint64_t>(r) << 40;
     }
+    big.has_net = 1;
+    big.rx_bytes_per_sec   = UINT64_MAX;
+    big.tx_bytes_per_sec   = UINT64_MAX - 1;
+    big.rx_packets_per_sec = 1.5;
+    big.tx_packets_per_sec = 1048576.25;
     DetailTick l;
     l.timestamp_nanos = 1;
     l.level = Level::L1;
@@ -652,7 +657,11 @@ void test_jails() {
     }
     uint8_t* row = recs.data() + kRecordHeaderSize + 3;
     const size_t before_racct = 4 + 3 * (1 + 255) + 1 + 4 + 4 + 8;
-    const size_t body = before_racct + 1 + 2 * 8 * BUDYK_RACCT_COUNT;
+    const size_t before_net = before_racct + 1 + 2 * 8 * BUDYK_RACCT_COUNT;
+    const size_t body = before_net + 1 + 2 * 8 + 2 * 4;
+    assert(d.jails[0].has_net == 1);
+    assert(d.jails[0].rx_bytes_per_sec == UINT64_MAX && d.jails[0].tx_bytes_per_sec == UINT64_MAX - 1);
+    assert(d.jails[0].rx_packets_per_sec == 1.5 && d.jails[0].tx_packets_per_sec == 1048576.25);
     assert(row[0] == static_cast<uint8_t>(DetailKind::Jail) &&
            static_cast<size_t>(row[1] | row[2] << 8) == body);
     auto cut_to = [&](size_t len) {
@@ -662,7 +671,13 @@ void test_jails() {
         d = DetailTick{};
         return detail_decode(recs.data(), kDetailRecordSize, &d);
     };
-    assert(cut_to(body - 8) == -6 && d.jails.empty());          // the last limit left out
+    assert(cut_to(body - 4) == -6 && d.jails.empty());          // the last rate left out
+    assert(cut_to(before_net + 1) == -6 && d.jails.empty());    // the flag, and no traffic after it
+    // A row that ends before the traffic, as 0.8.21 wrote: none.
+    assert(cut_to(before_net) == 0 && d.jails.size() == 1 && d.jails[0].has_racct == 1);
+    assert(d.jails[0].racct[3] == UINT64_MAX - 3 && d.jails[0].has_net == 0);
+    assert(d.jails[0].rx_bytes_per_sec == 0 && d.jails[0].tx_packets_per_sec == 0.0);
+    assert(cut_to(before_net - 8) == -6 && d.jails.empty());    // the last limit left out
     assert(cut_to(before_racct + 1) == -6 && d.jails.empty());  // the flag, and no RACCT after it
     // A row that ends before the RACCT, as a release before it wrote:
     // none, every limit none.
@@ -797,6 +812,76 @@ void test_jails_racct() {
     for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
         assert(bare.racct[r] == 0 && bare.racct_limit[r] == BUDYK_RACCT_NO_LIMIT);
     }
+}
+
+// A VNET jail with these rates.
+budyk_jail_c net_jail(uint32_t jid, const char* name, uint64_t rx, uint64_t tx, double rxp, double txp) {
+    budyk_jail_c j = jail(jid, name, 3, 1.0, 100);
+    j.vnet = 1;
+    j.has_net = 1;
+    j.rx_bytes_per_sec   = rx;
+    j.tx_bytes_per_sec   = tx;
+    j.rx_packets_per_sec = rxp;
+    j.tx_packets_per_sec = txp;
+    return j;
+}
+
+void test_jails_net() {
+    // The codec: a jail's traffic, with and without RACCT; a jail
+    // without it a byte, its leftovers not written.
+    DetailTick t = full_tick(9, Level::L2);
+    budyk_jail_c both = racct_jail(1, "db", 5);
+    both.has_net = 1;
+    both.rx_bytes_per_sec = 123456789012ULL;
+    both.tx_packets_per_sec = 0.5;
+    budyk_jail_c none = jail(3, "plain", 1, 0.5, 10);
+    none.rx_bytes_per_sec = 77;
+    t.jails = {both, net_jail(2, "www", 10, 20, 1.5, 2.5), none};
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0);
+    DetailTick d;
+    for (size_t i = 0; i < n; ++i) {
+        DetailTick part;
+        assert(detail_decode(recs.data() + i * kDetailRecordSize, kDetailRecordSize, &part,
+                             kDetailJails) == 0);
+        d.jails.insert(d.jails.end(), part.jails.begin(), part.jails.end());
+    }
+    assert(d.jails.size() == 3);
+    assert(d.jails[0].has_racct == 1 && d.jails[0].racct[3] == 8 && d.jails[0].has_net == 1);
+    assert(d.jails[0].rx_bytes_per_sec == 123456789012ULL && d.jails[0].tx_packets_per_sec == 0.5);
+    assert(d.jails[1].has_racct == 0 && d.jails[1].has_net == 1);
+    assert(d.jails[1].rx_bytes_per_sec == 10 && d.jails[1].tx_bytes_per_sec == 20);
+    assert(d.jails[1].rx_packets_per_sec == 1.5 && d.jails[1].tx_packets_per_sec == 2.5);
+    assert(d.jails[2].has_net == 0 && d.jails[2].rx_bytes_per_sec == 0);
+
+    // The fold: the mean over the ticks that read it, not the window's;
+    // one never read has none, one read at 0 a reading of 0.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    a.jails = {net_jail(2, "www", 100, 1000, 1, 10), jail(8, "bare", 1, 1.0, 1),
+               net_jail(9, "idle", 0, 0, 0, 0)};
+    b.jails = {jail(2, "www", 3, 1.0, 100), jail(8, "bare", 1, 1.0, 1),
+               net_jail(9, "idle", 0, 0, 0, 0)};
+    e.jails = {net_jail(2, "www", 300, 2000, 2, 30), jail(8, "bare", 1, 1.0, 1),
+               net_jail(9, "idle", 0, 0, 0, 0)};
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.jails.size() == 3);
+    const budyk_jail_c& w = out.jails[0];
+    assert(w.jid == 2 && w.has_net == 1);
+    assert(w.rx_bytes_per_sec == 200 && w.tx_bytes_per_sec == 1500);
+    assert(w.rx_packets_per_sec == 1.5 && w.tx_packets_per_sec == 20.0);
+    assert(out.jails[1].jid == 8 && out.jails[1].has_net == 0);
+    assert(out.jails[2].jid == 9 && out.jails[2].has_net == 1 && out.jails[2].rx_bytes_per_sec == 0);
+    // A last tick without it: the ones before are still the fold's.
+    agg.add(a);
+    agg.add(b);
+    assert(agg.fold(&out) && out.jails[0].has_net == 1 && out.jails[0].rx_bytes_per_sec == 100);
 }
 
 void test_datasets() {
@@ -1356,6 +1441,7 @@ int main() {
     test_pools();
     test_jails();
     test_jails_racct();
+    test_jails_net();
     test_datasets();
     test_store_off_and_args();
     test_store_and_query();

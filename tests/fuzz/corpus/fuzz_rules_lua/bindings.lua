@@ -28,3 +28,11 @@ watch("jail_limit", { when = function()
   end
   return jails.list.plain.memoryuse == nil
 end, action = "log" })
+watch("jail_net", { when = function()
+  for name, j in pairs(jails.list) do
+    if j.net and j.rx_bytes_per_sec + j.tx_bytes_per_sec > 4095 and j.rx_packets_per_sec < 1 then
+      return true
+    end
+  end
+  return jails.list.plain.rx_bytes_per_sec == nil
+end, action = "log" })

@@ -389,6 +389,15 @@ typedef struct {
      * throttle, a signal; not log or devctl), BUDYK_RACCT_NO_LIMIT for
      * none. */
     uint64_t racct_limit[BUDYK_RACCT_COUNT];
+    /** 1: the rates below are its network stack's (VNET), over the
+     * interval since the previous read; 0: none (the host's stack,
+     * budyk not root, a first read, or an interface that came or went
+     * since the last one), and they are 0. */
+    uint8_t  has_net;
+    uint64_t rx_bytes_per_sec;          /**< into the jail */
+    uint64_t tx_bytes_per_sec;          /**< out of it */
+    double   rx_packets_per_sec;
+    double   tx_packets_per_sec;
 } budyk_jail_c;
 
 /** An entity's cumulative counters at the previous tick, by name. */
@@ -765,6 +774,19 @@ typedef struct {
     uint64_t cpu;                       /**< µs */
 } budyk_jail_proc_c;
 
+/** One read of a VNET jail's network stack: its interfaces' counters
+ * summed (budyk_freebsd_net_sum()), or why there are none. The traffic
+ * helper sends them as they are, over its socket: no pointer in it. */
+typedef struct {
+    uint64_t at_ns;                     /**< CLOCK_MONOTONIC when read */
+    /** Which interfaces were summed (their indexes and epochs, hashed):
+     * another value, and the sums are not the last read's to compare. */
+    uint64_t ifaces_id;
+    uint64_t rx_bytes, tx_bytes, rx_packets, tx_packets;
+    uint32_t jid;
+    int32_t  err;                       /**< an errno, or 0 */
+} budyk_jail_net_c;
+
 /** The jails collector's reads of the jailed processes, for the CPU %.
  * Zero it once, pass the same one every time, and release it with
  * budyk_jails_ctx_free(): the reads are allocated as jailed processes
@@ -790,6 +812,31 @@ typedef struct {
      * fills it: grown on ERANGE, at most 1 MiB), `racct_cap` bytes. */
     char*    racct_rules;
     uint32_t racct_cap;
+    /** Each VNET jail's previous network read, by jid
+     * (BUDYK_MAX_ENTITIES of them, allocated with the first). */
+    budyk_jail_net_c* net_prev;
+    uint32_t nnet_prev;
+    /** The traffic helper (budyk_jail_net_start()): FreeBSD's process
+     * descriptor and the socket to it, while net_on is set. */
+    int      net_on;
+    int      net_pd;
+    int      net_sock;
+    /** Its reply, being read: `net_seq` the request it answers,
+     * `net_got` bytes so far in net_buf, while net_owed is set. */
+    int      net_owed;
+    /** The reply owed is of before budyk_jails_net_forget(): not used. */
+    int      net_drop;
+    uint32_t net_seq;
+    uint32_t net_got;
+    char*    net_buf;
+    /** Why the last read of the jails' list has no traffic of its VNET
+     * jails (an errno: EPERM, budyk not root), 0 when it read it or had
+     * no VNET jail. FreeBSD's collector sets it. */
+    int      net_errno;
+    /** The first jail whose own traffic did not read last time, and why
+     * (an errno), 0 for none. */
+    int      net_jail_errno;
+    uint32_t net_jail;
 } budyk_jails_ctx_c;
 
 /** The jails into s->jails, and each jail into d when d is not NULL (by
@@ -814,7 +861,20 @@ void budyk_jails_add_jail(budyk_jails_c* j, budyk_detail_c* d, uint32_t jid, con
 void budyk_jails_add_proc(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail_c* d, uint32_t jid,
                           int32_t pid, uint64_t start_us, uint64_t cpu_us, uint64_t rss_bytes);
 void budyk_jails_end(budyk_jails_ctx_c* ctx, budyk_jails_c* j, budyk_detail_c* d, uint32_t ncpu);
-/** Releases ctx's reads; it is then as zeroed, ready for a first read. */
+/** The VNET jails' network reads into d's jails, each one's rates since
+ * its previous read in ctx, which `v` then replaces: `n` reads, by jid.
+ * A jail read for the first time, with other interfaces than last time
+ * or a counter that went back (made anew), has none this time
+ * (has_net 0), as one whose read failed; so has a jail not in `v`, and
+ * its previous read is forgotten. */
+void budyk_jails_net_apply(budyk_jails_ctx_c* ctx, budyk_detail_c* d,
+                           const budyk_jail_net_c* v, uint32_t n);
+/** Forgets the network reads: jails.list was not read last tick, and a
+ * rate since the read before that would be over all the time between.
+ * The next read is then a first one. */
+void budyk_jails_net_forget(budyk_jails_ctx_c* ctx);
+/** Releases ctx's reads (and on FreeBSD ends the traffic helper); it is
+ * then as zeroed, ready for a first read. */
 void budyk_jails_ctx_free(budyk_jails_ctx_c* ctx);
 
 /** RACCT resource `i`'s name, as rctl(8) writes it (`memoryuse`), and
@@ -857,6 +917,35 @@ int budyk_collect_network_freebsd_ex(budyk_net_ctx_c*  ctx, budyk_sample_c* s, b
  *  them) but wlan, and not netgraph's ngeth. */
 int budyk_freebsd_iface_physical(const char* driver, unsigned int type,
                                  const char* cloners, uint32_t ncloners);
+/** Whether such an interface is one a VNET jail's traffic goes through:
+ *  a device's, or the jail's end of an epair or a netgraph ngeth, which
+ *  is what connects it. A bridge, vlan or tunnel in the jail is not:
+ *  its packets cross one of these too. */
+int budyk_freebsd_iface_jail_link(const char* driver, unsigned int type,
+                                  const char* cloners, uint32_t ncloners);
+/** The interfaces of the network stack the caller is in, summed: those
+ *  budyk_freebsd_iface_jail_link() names or, without one, every one but
+ *  the loopback (a jail given a vlan of the host's). 0, or -errno; sets
+ *  every field of *out but jid and err. */
+int budyk_freebsd_net_sum(budyk_jail_net_c* out);
+/** The VNET jails' network counters are in their own stacks, which only
+ *  a process attached to the jail (jail_attach(2), root's) can ask, and
+ *  an attached process stays so. Hence a helper process: it forks a
+ *  child for each jail at each read, which attaches, sums the jail's
+ *  interfaces, writes them down a pipe and ends.
+ *  src/collector/freebsd/jail_net.c.
+ *
+ *  budyk_jail_net_start() forks the helper into ctx, before the caller
+ *  has threads or a secret in its memory: 0, or -errno (-EPERM: not
+ *  root; -ENOTSUP: a kernel without VIMAGE), and ctx without one. It
+ *  ends with the caller, whatever ends that. budyk_jail_net_stop() ends
+ *  it. budyk_jail_net_read() asks it for d's VNET jails and applies its
+ *  reply, waiting at most `timeout_ms` for it: a later one is taken at
+ *  the next call. 0 (or no VNET jail in d), -EPERM or -ENOTSUP without
+ *  a helper, -ETIMEDOUT, or another -errno once the helper is gone. */
+int  budyk_jail_net_start(budyk_jails_ctx_c* ctx);
+void budyk_jail_net_stop(budyk_jails_ctx_c* ctx);
+int  budyk_jail_net_read(budyk_jails_ctx_c* ctx, budyk_detail_c* d, int timeout_ms);
 /** Whether a devstat entry of type DIRECT named `device_name` (without
  *  the unit: "ada", "md") is a disk whose I/O the totals count: not an
  *  md(4) memory disk nor a CTL block-backend LUN (cbb), whose I/O is a

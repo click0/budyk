@@ -23,6 +23,7 @@
 #include <sys/types.h>
 #include <sys/param.h>
 #include <sys/mount.h>      // struct statfs
+#include <sys/procdesc.h>   // pdgetpid
 #include <sys/proc.h>       // SSLEEP, TDF_SINTR
 #include <sys/socket.h>
 #include <sys/sysctl.h>
@@ -34,6 +35,7 @@
 #include <netinet/ip.h>
 #include <netinet/ip_icmp.h>
 #include <netinet/icmp_var.h>
+#include <signal.h>
 #include <unistd.h>
 
 namespace {
@@ -163,6 +165,33 @@ int main() {
         // An IPoIB interface is a device's: ib0 was left out of the
         // totals whenever an Ethernet interface existed.
         assert(phys("ib0", IFT_INFINIBAND) && !phys("ib0", IFT_PROPVIRTUAL));
+    }
+
+    // 5c. Which a VNET jail's traffic counts: a device's, and the epair
+    //     or ngeth that connects the jail, not what runs over them.
+    {
+        char cl[4 * IFNAMSIZ] = {};
+        const char* names[] = {"epair", "bridge", "vlan", "wlan"};
+        for (size_t i = 0; i < 4; ++i) std::snprintf(cl + i * IFNAMSIZ, IFNAMSIZ, "%s", names[i]);
+        auto link = [&](const char* name, unsigned type) {
+            return budyk_freebsd_iface_jail_link(name, type, cl, 4) != 0;
+        };
+        assert(link("em0", IFT_ETHER) && link("epair0", IFT_ETHER) && link("epair12", IFT_ETHER));
+        assert(link("ngeth0", IFT_ETHER) && link("ib0", IFT_INFINIBAND));
+        assert(!link("bridge0", IFT_BRIDGE) && !link("em0.100", IFT_L2VLAN));
+        assert(!link("wg0", IFT_WIREGUARD) && !link("tun0", IFT_PROPVIRTUAL));
+        assert(!link("vlan1", IFT_ETHER) && !link("epair0", IFT_BRIDGE));
+
+        // This network stack's sum: the same interfaces read twice, no
+        // counter going back.
+        budyk_jail_net_c a, b;
+        std::memset(&a, 0xAB, sizeof(a));
+        std::memset(&b, 0, sizeof(b));
+        assert(budyk_freebsd_net_sum(&a) == 0 && budyk_freebsd_net_sum(&b) == 0);
+        assert(a.jid == 0xABABABABu);                        // the caller's
+        assert(a.at_ns > 0 && b.at_ns >= a.at_ns && b.ifaces_id == a.ifaces_id);
+        assert(b.rx_bytes >= a.rx_bytes && b.tx_bytes >= a.tx_bytes);
+        assert(b.rx_packets >= a.rx_packets && b.tx_packets >= a.tx_packets);
     }
 
     // 5d. Which devstat entries the disk totals count: md(4) memory
@@ -726,6 +755,49 @@ int main() {
                         s.jails.vnet, s.jails.processes, s.jails.cpu_percent);
         }
         budyk_jails_ctx_free(ctx.get());
+    }
+
+    // 20. The helper that reads the VNET jails' traffic: root's only. As
+    //     root (and a kernel with VNET) it starts, answers for a jail
+    //     that is not there with no rate and no complaint, says who has
+    //     gone when killed, and starts again. The traffic of real jails
+    //     is tests/smoke/jails.sh's.
+    {
+        auto ctx = std::make_unique<budyk_jails_ctx_c>();
+        std::memset(ctx.get(), 0, sizeof(*ctx));
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->njails = 1;
+        d->jails[0].jid = 999999;
+        d->jails[0].vnet = 0;
+        assert(budyk_jail_net_start(nullptr) == -EINVAL);
+        assert(budyk_jail_net_read(nullptr, d.get(), 100) == -EINVAL);
+        assert(budyk_jail_net_read(ctx.get(), d.get(), 100) == 0);   // no VNET jail: none needed
+        d->jails[0].vnet = 1;
+        const int none = budyk_jail_net_read(ctx.get(), d.get(), 100);
+        assert(none == (geteuid() != 0 ? -EPERM : -ESRCH));
+        const int rc = budyk_jail_net_start(ctx.get());
+        if (geteuid() != 0) {
+            assert(rc == -EPERM && ctx->net_on == 0);
+        } else if (rc != -ENOTSUP) {
+            assert(rc == 0 && ctx->net_on == 1);
+            assert(budyk_jail_net_start(ctx.get()) == -EBUSY);
+            for (int i = 0; i < 3; ++i) {
+                d->jails[0].has_net = 1;
+                assert(budyk_jail_net_read(ctx.get(), d.get(), 5000) == 0);
+                assert(d->jails[0].has_net == 0 && ctx->net_jail_errno == 0 && ctx->net_owed == 0);
+            }
+            pid_t helper = 0;
+            assert(pdgetpid(ctx->net_pd, &helper) == 0 && helper > 0);
+            assert(kill(helper, SIGKILL) == 0);
+            const int gone = budyk_jail_net_read(ctx.get(), d.get(), 5000);
+            assert(gone < 0 && gone != -ETIMEDOUT && ctx->net_on == 0);
+            assert(budyk_jail_net_read(ctx.get(), d.get(), 100) == -ESRCH);
+            assert(budyk_jail_net_start(ctx.get()) == 0);
+            assert(budyk_jail_net_read(ctx.get(), d.get(), 5000) == 0);
+        }
+        std::printf("jails: traffic helper %s\n", rc == 0 ? "started" : std::strerror(-rc));
+        budyk_jails_ctx_free(ctx.get());
+        assert(ctx->net_on == 0);
     }
 
     std::printf("test_freebsd_collector: PASS\n");

@@ -398,10 +398,10 @@ int main() {
         assert(contains(detail_to_json(*d),
                         "\"jails\":[{\"jid\":3,\"name\":\"www\",\"hostname\":\"www.example\","
                         "\"path\":\"/jails/www\",\"vnet\":true,\"processes\":12,"
-                        "\"cpu_percent\":2.5,\"rss_bytes\":1048576,\"racct\":null},"
+                        "\"cpu_percent\":2.5,\"rss_bytes\":1048576,\"racct\":null,\"net\":null},"
                         "{\"jid\":7,\"name\":\"b\\\"ad\\ufffd\",\"hostname\":\"\",\"path\":\"\","
                         "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0,"
-                        "\"racct\":null}],"
+                        "\"racct\":null,\"net\":null}],"
                         "\"datasets\":[]}"));
         d->jails[0].has_racct = 1;
         for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
@@ -414,9 +414,19 @@ int main() {
                         "\"rss_bytes\":1048576,\"racct\":{\"memoryuse\":0,\"vmemoryuse\":10,"
                         "\"swapuse\":20,\"maxproc\":30,\"nthr\":40,\"openfiles\":50,\"pcpu\":60,"
                         "\"readbps\":70,\"writebps\":80,\"readiops\":90,\"writeiops\":100,"
-                        "\"limits\":{\"memoryuse\":268435456,\"pcpu\":50}}},"));
+                        "\"limits\":{\"memoryuse\":268435456,\"pcpu\":50}},\"net\":null},"));
         for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) d->jails[0].racct_limit[r] = BUDYK_RACCT_NO_LIMIT;
-        assert(contains(detail_to_json(*d), "\"writeiops\":100,\"limits\":{}}},"));
+        assert(contains(detail_to_json(*d), "\"writeiops\":100,\"limits\":{}},\"net\":null},"));
+        // Its traffic: null without (rates left over are not shown).
+        d->jails[0].rx_bytes_per_sec   = 1500;
+        d->jails[0].tx_bytes_per_sec   = 64;
+        d->jails[0].rx_packets_per_sec = 2.5;
+        d->jails[0].tx_packets_per_sec = 0;
+        assert(contains(detail_to_json(*d), "\"limits\":{}},\"net\":null},"));
+        d->jails[0].has_net = 1;
+        assert(contains(detail_to_json(*d),
+                        "\"limits\":{}},\"net\":{\"rx_bytes_per_sec\":1500,\"tx_bytes_per_sec\":64,"
+                        "\"rx_packets_per_sec\":2.5,\"tx_packets_per_sec\":0}},"));
         d->njails = 0;
         // The datasets: a name is the dataset's, blanks and all (ZFS
         // allows them), escaped as the others are.

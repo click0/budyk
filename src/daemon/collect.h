@@ -62,6 +62,13 @@ struct CollectContext {
     /// Why the jails had no RACCT when last logged
     /// (budyk_jails_ctx_c::racct_errno), logged when it changes.
     int jails_racct = 0;
+    /// The same for the VNET jails' traffic (budyk_jails_ctx_c::net_errno;
+    /// ETIMEDOUT, a reply taken a tick later, is said once, in
+    /// jails_net_late), and the jail whose own did not read.
+    int      jails_net       = 0;
+    bool     jails_net_late  = false;
+    int      jails_net_jail_errno = 0;
+    uint32_t jails_net_jail  = 0;
     /// What was cut short when last checked, logged when it starts: a
     /// list holds BUDYK_MAX_ENTITIES, the totals follow BUDYK_MAX_COUNTED
     /// devices of each kind (bits: kCutDiskTotals, kCutNetTotals,
@@ -85,6 +92,14 @@ struct CollectContext {
 /// sample lacks is zeroed (clear_groups), a list it lacks is empty;
 /// s->baseline and ctx->detail->baseline name those first reads.
 void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set = MetricSet{});
+
+/// Starts the VNET jails' traffic helper (budyk_jail_net_start(),
+/// FreeBSD as root) into `ctx`, before the config is read and a thread
+/// started: it has a copy of the memory it is forked from. Nothing where
+/// there is none to start; one that fails is said on stderr.
+void start_jail_traffic(CollectContext* ctx);
+/// Ends it: no level reads jails.list.
+void stop_jail_traffic(CollectContext* ctx);
 
 /// collection.host_root / `serve --host-root`: the host's filesystems,
 /// from a container that has the host's root directory mounted at `root`

@@ -182,7 +182,7 @@ h1 button:hover { border-color: var(--muted); }
     </div>
     <div class="hidden" id="jailsBox">
       <h2>Jails</h2>
-      <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>nearest limit</th><th>path</th></tr></thead>
+      <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>net in</th><th>net out</th><th>nearest limit</th><th>path</th></tr></thead>
         <tbody id="jailList"></tbody></table>
     </div>
   </div>
@@ -584,6 +584,8 @@ const ENTITIES = {
                             mem: { label: "memoryuse", pick: e => e.racct ? e.racct.memoryuse : null,
                                    fmt: v => fmtBytes(v) },
                             io:  { label: "I/O B/s", pick: e => e.racct ? e.racct.readbps + e.racct.writebps : null,
+                                   fmt: rate },
+                            net: { label: "net B/s", pick: e => e.net ? e.net.rx_bytes_per_sec + e.net.tx_bytes_per_sec : null,
                                    fmt: rate } } },
   datasets:    { label: "dataset", live: "zfs.datasets", id: e => e.name,
                  metrics: { io:  { label: "B/s",   pick: e => e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
@@ -1125,6 +1127,9 @@ function renderDetail(d) {
     cell(tr, (x.cpu_percent ?? 0).toFixed(1) + "%");
     cell(tr, fmtBytes(x.rss_bytes ?? 0));
     cell(tr, String(x.processes ?? 0));
+    // A VNET jail's, where it was read (budyk root).
+    cell(tr, x.net ? rate(x.net.rx_bytes_per_sec) : "--", x.net ? "" : "muted");
+    cell(tr, x.net ? rate(x.net.tx_bytes_per_sec) : "--", x.net ? "" : "muted");
     const lim = nearestLimit(x.racct);
     if (lim) {
       const div = document.createElement("div");

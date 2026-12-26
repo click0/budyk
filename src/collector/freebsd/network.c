@@ -18,8 +18,10 @@
 
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 /* On FreeBSD getifaddrs(3) gives one entry per (interface, address)
  * pair. The AF_LINK entries carry a `struct if_data` in ifa_data —
@@ -56,6 +58,15 @@ int budyk_freebsd_iface_physical(const char* driver, unsigned int type,
     return 1;
 }
 
+int budyk_freebsd_iface_jail_link(const char* driver, unsigned int type,
+                                  const char* cloners, uint32_t ncloners) {
+    if (budyk_freebsd_iface_physical(driver, type, cloners, ncloners)) return 1;
+    size_t n = 0;
+    while (driver[n] >= 'a' && driver[n] <= 'z') ++n;
+    return type == IFT_ETHER && n == 5 &&
+           (strncmp(driver, "epair", 5) == 0 || strncmp(driver, "ngeth", 5) == 0);
+}
+
 /* The driver and unit of the interface of `ifa` ("epair3" for a
  * renamed e0a_web), as ifconfig -D shows it, into buf; its own name
  * when that cannot be read. */
@@ -86,6 +97,58 @@ static uint32_t read_cloners(char* buf, uint32_t cap) {
     }
     close(fd);
     return n;
+}
+
+/* FNV-1a over `v`'s bytes, from `h`. */
+static uint64_t hash_u64(uint64_t h, uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        h ^= (v >> (8 * i)) & 0xff;
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
+}
+
+int budyk_freebsd_net_sum(budyk_jail_net_c* out) {
+    /* The links' sums [0], and every interface's [1]. */
+    budyk_jail_net_c sum[2];
+    memset(sum, 0, sizeof(sum));
+    sum[0].ifaces_id = sum[1].ifaces_id = UINT64_C(14695981039346656037);
+    uint32_t links = 0;
+    char cloners[64 * IFNAMSIZ];
+    const uint32_t ncloners = read_cloners(cloners, 64);
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -errno;
+    struct ifaddrs* ifap = NULL;
+    if (getifaddrs(&ifap) != 0) return -errno;
+    for (const struct ifaddrs* ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+        if (ifa->ifa_addr == NULL || ifa->ifa_addr->sa_family != AF_LINK ||
+            (ifa->ifa_flags & IFF_LOOPBACK) != 0 || ifa->ifa_data == NULL) continue;
+        const struct if_data* id = (const struct if_data*)ifa->ifa_data;
+        unsigned short index = 0;
+        memcpy(&index, (const char*)ifa->ifa_addr + offsetof(struct sockaddr_dl, sdl_index),
+               sizeof(index));
+        char driver[64];
+        const int link = budyk_freebsd_iface_jail_link(iface_driver(ifa, driver, sizeof(driver)),
+                                                       id->ifi_type, cloners, ncloners);
+        if (link) ++links;
+        for (int k = link ? 0 : 1; k < 2; ++k) {
+            sum[k].ifaces_id = hash_u64(hash_u64(sum[k].ifaces_id, index),
+                                        (uint64_t)id->ifi_epoch);
+            sum[k].rx_bytes   += (uint64_t)id->ifi_ibytes;
+            sum[k].tx_bytes   += (uint64_t)id->ifi_obytes;
+            sum[k].rx_packets += (uint64_t)id->ifi_ipackets;
+            sum[k].tx_packets += (uint64_t)id->ifi_opackets;
+        }
+    }
+    freeifaddrs(ifap);
+    const budyk_jail_net_c* s = &sum[links > 0 ? 0 : 1];
+    out->at_ns      = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    out->ifaces_id  = s->ifaces_id;
+    out->rx_bytes   = s->rx_bytes;
+    out->tx_bytes   = s->tx_bytes;
+    out->rx_packets = s->rx_packets;
+    out->tx_packets = s->tx_packets;
+    return 0;
 }
 
 /* Per interface: counters c[] = rx bytes, tx bytes, rx packets, tx
