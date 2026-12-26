@@ -209,11 +209,12 @@ the chart lists the top processes at that time.
 .B GET /metrics
 serves the newest readings in Prometheus's text format: every group's
 totals, and each core, disk, interface, filesystem, ZFS pool and
-dataset and jail as a labelled series (a FreeBSD jail's RACCT usage and
-its rctl limits too, when budyk runs as root with
+dataset and jail as a labelled series (when budyk runs as root, also a
+FreeBSD VNET jail's network traffic and, with
 .B kern.racct.enable=1
 set in
-.IR /boot/loader.conf ).
+.IR /boot/loader.conf ,
+a jail's RACCT usage and its rctl limits).
 .B budyk_last_read_timestamp_seconds
 says when each group and list was last read. A scrape collects nothing
 and does not raise the level, so an idle budyk serves its L1 readings.

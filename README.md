@@ -114,8 +114,8 @@ single dashboard that combines servers isn't part of budyk yet.
   TCP, UDP and ICMP, filesystem usage (space and inodes), clock sync,
   entropy, temperature, uptime, a container's cgroup limits, ZFS (the
   ARC, the L2ARC, each pool's health, each dataset's I/O), FreeBSD's jails (each jail,
-  the CPU and memory its processes use, and with RACCT its usage against
-  its rctl(8) limits), and budyk's own CPU/RSS; each
+  the CPU and memory its processes use, a VNET jail's network traffic,
+  and with RACCT its usage against its rctl(8) limits), and budyk's own CPU/RSS; each
   core, disk, interface and filesystem, and the top processes by CPU and
   by memory, live and in a history of their own.
 - **Ring-file storage:** one size-capped file per level, so 1 Hz detail
@@ -654,7 +654,8 @@ ZFS names it; `online`), `zfs.datasets["tank/home"]` (`read_bytes_per_sec`,
 `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec`; a snapshot's
 name has its `@`) and `jails.list["www"]` (`jid`, `hostname`,
 `path`, `vnet`, `processes`, `cpu_percent` of the host's CPUs,
-`rss_bytes`, and `racct`: the jail's RACCT read, see below).
+`rss_bytes`, and `racct` and `net`: the jail's RACCT and its network
+traffic read, see below).
 `disk.devices`, `net.interfaces`, `fs.mounts`, `zfs.pools`, `zfs.datasets` and `jails.list` hold the first 256 of
 each, in the kernel's order (the pools and the datasets by name, the jails by jid), and the disk, network
 and datasets' totals follow 1024 devices or datasets of each kind; past that the log says so once.
@@ -697,6 +698,37 @@ watch("jail_near_memory_limit", {
         end
         return false
     end,
+    severity = "warning",
+})
+```
+
+**A VNET jail's network traffic (FreeBSD).** With budyk run as root, the
+`jails.list` entry of a jail with a network stack of its own (`vnet`)
+has `net` true and `rx_bytes_per_sec`, `tx_bytes_per_sec`,
+`rx_packets_per_sec`, `tx_packets_per_sec`: what the jail's interfaces
+received and sent. They are its end of an epair(4) or netgraph pair and
+the network cards given to it, not a bridge, VLAN or tunnel over them;
+with none of these, every interface but the loopback. `net` is false and
+the rates `nil` in the first tick, when the jail's interfaces change,
+and for a jail on the host's network stack, whose traffic FreeBSD does
+not count apart. Only a process attached to the jail can read these
+counters, so budyk starts a helper before it reads its config (`budyk:
+jail traffic` in ps(1)), which at each read sends a child into each VNET
+jail for a moment; the jail's root cannot trace it. The tick waits for
+them 100 ms at most: with many jails, or one that does not answer, the
+rates are a tick late or missing from it. Run as another user, budyk
+says once that the traffic is root's to read. Where no level reads
+`jails.list`, there is no helper.
+
+```lua
+watch("jail_sends_a_lot", {
+    when = function()
+        for name, j in pairs(jails.list) do
+            if j.net and j.tx_bytes_per_sec > 50e6 then return true end
+        end
+        return false
+    end,
+    for_ticks = 60,
     severity = "warning",
 })
 ```
@@ -813,8 +845,8 @@ anomaly raised the level, or a level set to read them ran. L3 and the
 custom levels are folded into one tick per L2 and per L1 interval: per
 entity the mean of its rates and percentages, the fullest a filesystem
 was, the worst state a pool was in, a dataset's mean I/O, a jail's mean CPU and RSS and its
-most processes (and its RACCT: the mean of the rates, the most of the
-amounts, the last limits), and the top 10 processes by mean CPU and by largest RSS. Records
+most processes (its RACCT: the mean of the rates, the most of the
+amounts, the last limits; its traffic: the mean), and the top 10 processes by mean CPU and by largest RSS. Records
 are 1 KiB; a tick of a small server takes three or four, so 100 MiB
 holds about a week of its L2 ticks.
 
@@ -883,7 +915,9 @@ line's "registered N alert channel(s)" counts channels that can send.
   `budyk_zfs_dataset_write_bytes_per_second{dataset="tank/home"}`,
   `budyk_jail_cpu_percent{jail="www"}`; with RACCT,
   `budyk_jail_racct{jail="www",resource="memoryuse"}` and, for each
-  limit, `budyk_jail_racct_limit{jail="www",resource="memoryuse"}`.
+  limit, `budyk_jail_racct_limit{jail="www",resource="memoryuse"}`; for
+  a VNET jail, `budyk_jail_network_receive_bytes_per_second{jail="www"}`
+  and three more.
 
 The top processes are left out, because their pids come and go.
 

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A VNET jail's network traffic (FreeBSD).** With budyk run as root,
+  each jail in `jails.list` with a network stack of its own has `net`
+  true and `rx_bytes_per_sec`, `tx_bytes_per_sec`, `rx_packets_per_sec`,
+  `tx_packets_per_sec`: its end of an epair or netgraph pair and the
+  network cards given to it, summed. A rule can watch one:
+  `jails.list["www"].net and jails.list["www"].tx_bytes_per_sec > 50e6`.
+  The rates are in the live `detail` (`"net"`, null without),
+  `/metrics` (`budyk_jail_network_receive_bytes_per_second{jail="www"}`
+  and three more), the dashboard's jail table and history, the TUI (the
+  busiest) and the per-entity history (`/api/detail?kind=jails`, the
+  mean per fold). Only a process attached to the jail can read its
+  counters, so budyk starts a helper before it reads its config, whose
+  children go into the jails for a moment at each read: they cannot be
+  traced from the jail, hold no secret and end with budyk however it
+  ends. Without root, `net` is false and the log says why once. A jail
+  on the host's network stack has no traffic of its own to read: FreeBSD
+  does not count it apart. A detail ring of 0.8.21 is used as it is, and
+  0.8.21 reads the new rows without the traffic.
+
 ## [0.8.21] — 2026-12-25
 
 Each ZFS dataset's I/O and a FreeBSD jail's resource usage against
