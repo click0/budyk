@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.23] — 2026-12-26
+
+NVIDIA GPUs, read through the driver's `nvidia-smi` and off by default:
+each card's utilisation, memory, temperature, power and fan speed, in
+the rules, `/metrics`, the dashboard, the TUI and the per-entity
+history. The record format changes: rings of older releases are
+converted on the first start, and 0.8.22 cannot read them afterwards.
+
 ### Added
 
 - **NVIDIA GPUs.** With `collection.gpu.enabled: true` budyk reads the
@@ -3386,6 +3394,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.8.23]: https://github.com/click0/budyk/releases/tag/v0.8.23
 [0.8.22]: https://github.com/click0/budyk/releases/tag/v0.8.22
 [0.8.21]: https://github.com/click0/budyk/releases/tag/v0.8.21
 [0.8.20]: https://github.com/click0/budyk/releases/tag/v0.8.20
