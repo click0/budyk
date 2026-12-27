@@ -157,6 +157,22 @@ struct ZfsStats {
     uint64_t write_bytes_per_sec;  ///< as read_bytes_per_sec
     double   reads_per_sec;        ///< operations, as read_bytes_per_sec
     double   writes_per_sec;       ///< operations, as read_bytes_per_sec
+    uint64_t arc_data_size;        ///< of arc_size, the files' and volumes' blocks
+    uint64_t arc_metadata_size;    ///< of arc_size, ZFS's own blocks (dnodes, indirect blocks, ...)
+    double   arc_compress_ratio;   ///< the blocks the ARC holds, uncompressed / as held; 1 with none
+    /// Lookups something waited for: arc_hits_per_sec and
+    /// arc_misses_per_sec without the prefetches.
+    double   arc_demand_hits_per_sec;
+    double   arc_demand_misses_per_sec;  ///< as arc_demand_hits_per_sec
+    double   arc_demand_hit_percent;     ///< as arc_hit_percent, of the demand lookups
+    /// Writes held back because memory was short (memory_throttle_count).
+    double   arc_throttles_per_sec;
+    uint64_t l2_device_size;       ///< bytes l2_size takes on the cache devices, compressed
+    uint64_t l2_read_bytes_per_sec;   ///< from the cache devices
+    uint64_t l2_write_bytes_per_sec;  ///< to them
+    /// Writes, reads and checksums that failed on the cache devices since
+    /// ZFS was loaded.
+    uint64_t l2_errors;
     bool     present;
 };
 

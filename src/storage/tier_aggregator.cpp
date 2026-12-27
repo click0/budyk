@@ -178,15 +178,23 @@ void TierAggregator::add(const Sample& s) {
         last_.cgroup     = s.cgroup;
     }
     if ((g & kGroupZfs) != 0) {
-        const double v[11] = { static_cast<double>(s.zfs.arc_size),
+        const double v[20] = { static_cast<double>(s.zfs.arc_size),
                                static_cast<double>(s.zfs.arc_target),
                                static_cast<double>(s.zfs.l2_size),
                                s.zfs.arc_hits_per_sec, s.zfs.arc_misses_per_sec,
                                s.zfs.l2_hits_per_sec, s.zfs.l2_misses_per_sec,
                                static_cast<double>(s.zfs.read_bytes_per_sec),
                                static_cast<double>(s.zfs.write_bytes_per_sec),
-                               s.zfs.reads_per_sec, s.zfs.writes_per_sec };
-        for (int i = 0; i < 11; ++i) zfs_sum_[i] += v[i];
+                               s.zfs.reads_per_sec, s.zfs.writes_per_sec,
+                               static_cast<double>(s.zfs.arc_data_size),
+                               static_cast<double>(s.zfs.arc_metadata_size),
+                               s.zfs.arc_compress_ratio,
+                               s.zfs.arc_demand_hits_per_sec, s.zfs.arc_demand_misses_per_sec,
+                               s.zfs.arc_throttles_per_sec,
+                               static_cast<double>(s.zfs.l2_device_size),
+                               static_cast<double>(s.zfs.l2_read_bytes_per_sec),
+                               static_cast<double>(s.zfs.l2_write_bytes_per_sec) };
+        for (int i = 0; i < 20; ++i) zfs_sum_[i] += v[i];
         zfs_unhealthy_max_ = std::max(zfs_unhealthy_max_, s.zfs.pools_unhealthy);
         zfs_present_       = zfs_present_ || s.zfs.present;
         last_.zfs          = s.zfs;
@@ -322,11 +330,23 @@ bool TierAggregator::fold(Sample* out) {
     r.zfs.write_bytes_per_sec = mean_u64(zfs_sum_[8], inv_n(kGroupZfs));
     r.zfs.reads_per_sec       = zfs_sum_[9] * inv_n(kGroupZfs);
     r.zfs.writes_per_sec      = zfs_sum_[10] * inv_n(kGroupZfs);
+    r.zfs.arc_data_size             = mean_u64(zfs_sum_[11], inv_n(kGroupZfs));
+    r.zfs.arc_metadata_size         = mean_u64(zfs_sum_[12], inv_n(kGroupZfs));
+    r.zfs.arc_compress_ratio        = zfs_sum_[13] * inv_n(kGroupZfs);
+    r.zfs.arc_demand_hits_per_sec   = zfs_sum_[14] * inv_n(kGroupZfs);
+    r.zfs.arc_demand_misses_per_sec = zfs_sum_[15] * inv_n(kGroupZfs);
+    r.zfs.arc_throttles_per_sec     = zfs_sum_[16] * inv_n(kGroupZfs);
+    r.zfs.l2_device_size            = mean_u64(zfs_sum_[17], inv_n(kGroupZfs));
+    r.zfs.l2_read_bytes_per_sec     = mean_u64(zfs_sum_[18], inv_n(kGroupZfs));
+    r.zfs.l2_write_bytes_per_sec    = mean_u64(zfs_sum_[19], inv_n(kGroupZfs));
     // Of the window's lookups, not a mean of the ticks' percentages: a
     // quiet tick's 100 would weigh as much as a busy one's.
     if ((groups & kGroupZfs) != 0) {
         const double lookups = r.zfs.arc_hits_per_sec + r.zfs.arc_misses_per_sec;
         r.zfs.arc_hit_percent = lookups > 0.0 ? 100.0 * r.zfs.arc_hits_per_sec / lookups : 100.0;
+        const double demand = r.zfs.arc_demand_hits_per_sec + r.zfs.arc_demand_misses_per_sec;
+        r.zfs.arc_demand_hit_percent =
+            demand > 0.0 ? 100.0 * r.zfs.arc_demand_hits_per_sec / demand : 100.0;
     }
     r.zfs.pools_unhealthy    = zfs_unhealthy_max_;
     r.zfs.present            = zfs_present_;

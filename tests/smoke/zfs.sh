@@ -156,6 +156,22 @@ for field, name in (("arc_max", "c_max"), ("arc_min", "c_min")):
     ok(k is not None and z[field] == k, "zfs.%s %d = arcstats' %s %s" % (field, z[field], name, k))
 ok(z["arc_size"] > 0 and 0 <= z["arc_hit_percent"] <= 100,
    "zfs.arc_size %d, arc_hit_percent %.1f" % (z["arc_size"], z["arc_hit_percent"]))
+# The sizes move between budyk's read and this one: within half of the
+# kernel's. The errors are a count, and the same.
+for field, name in (("arc_data_size", "data_size"), ("arc_metadata_size", "metadata_size")):
+    k = kernel_arc(name)
+    ok(k is not None and abs(z[field] - k) <= k / 2 + (8 << 20),
+       "zfs.%s %d, arcstats' %s %s" % (field, z[field], name, k))
+held, plain = kernel_arc("compressed_size"), kernel_arc("uncompressed_size")
+ratio = plain / held if held else 1.0
+ok(abs(z["arc_compress_ratio"] - ratio) <= ratio / 4,
+   "zfs.arc_compress_ratio %.2f, arcstats' sizes give %.2f" % (z["arc_compress_ratio"], ratio))
+ok(0 <= z["arc_demand_hit_percent"] <= 100 and
+   z["arc_demand_hits_per_sec"] <= z["arc_hits_per_sec"] + 0.01 and z["arc_throttles_per_sec"] >= 0,
+   "zfs.arc_demand_hit_percent %.1f, %.1f of %.1f hits/s" %
+   (z["arc_demand_hit_percent"], z["arc_demand_hits_per_sec"], z["arc_hits_per_sec"]))
+errors = sum(kernel_arc(n) or 0 for n in ("l2_writes_error", "l2_cksum_bad", "l2_io_error"))
+ok(z["l2_errors"] == errors, "zfs.l2_errors %d = arcstats' %d" % (z["l2_errors"], errors))
 sys.exit(1 if fail else 0)
 EOF
 }

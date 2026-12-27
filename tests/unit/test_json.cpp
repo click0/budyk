@@ -93,6 +93,17 @@ int main() {
         s.zfs.arc_hits_per_sec     = 950.5;
         s.zfs.arc_misses_per_sec   = 49.5;
         s.zfs.arc_hit_percent      = 95.05;
+        s.zfs.arc_data_size             = 3ULL << 30;
+        s.zfs.arc_metadata_size         = 5;
+        s.zfs.arc_compress_ratio        = 1.5;
+        s.zfs.arc_demand_hits_per_sec   = 8.5;
+        s.zfs.arc_demand_misses_per_sec = 1.5;
+        s.zfs.arc_demand_hit_percent    = 85.0;
+        s.zfs.arc_throttles_per_sec     = 0.5;
+        s.zfs.l2_device_size            = 6;
+        s.zfs.l2_read_bytes_per_sec     = 7;
+        s.zfs.l2_write_bytes_per_sec    = 8;
+        s.zfs.l2_errors                 = 9;
         s.zfs.pools                = 2;
         s.zfs.pools_unhealthy      = 1;
         s.zfs.datasets             = 4;
@@ -151,7 +162,12 @@ int main() {
                            "\"l2_hits_per_sec\":0,\"l2_misses_per_sec\":0,\"pools\":2,"
                            "\"pools_unhealthy\":1,\"datasets\":4,\"read_bytes_per_sec\":1048576,"
                            "\"write_bytes_per_sec\":2048,\"reads_per_sec\":12.5,"
-                           "\"writes_per_sec\":0.25,\"present\":true},\"jails\":{"));
+                           "\"writes_per_sec\":0.25,\"arc_data_size\":3221225472,\"arc_metadata_size\":5,"
+                           "\"arc_compress_ratio\":1.5,\"arc_demand_hits_per_sec\":8.5,"
+                           "\"arc_demand_misses_per_sec\":1.5,\"arc_demand_hit_percent\":85,"
+                           "\"arc_throttles_per_sec\":0.5,\"l2_device_size\":6,"
+                           "\"l2_read_bytes_per_sec\":7,\"l2_write_bytes_per_sec\":8,"
+                           "\"l2_errors\":9,\"present\":true},\"jails\":{"));
         assert(contains(j, "\"jails\":{\"count\":3,\"vnet\":1,\"processes\":42,"
                            "\"cpu_percent\":12.5,\"rss_bytes\":1073741824,\"present\":true},"
                            "\"gpu\":{\"count\":2,\"max_util_percent\":97,\"max_memory_percent\":62.5,"

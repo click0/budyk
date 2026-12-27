@@ -403,6 +403,7 @@ int main() {
         s.cpu.user_percent = std::numeric_limits<double>::infinity();
         s.cpu.system_percent = -std::numeric_limits<double>::infinity();
         s.zfs.present = true; s.zfs.pools = 2; s.zfs.pools_unhealthy = 1; s.zfs.arc_size = 123;
+        s.zfs.arc_metadata_size = 45; s.zfs.arc_demand_hit_percent = 97.5; s.zfs.l2_errors = 6;
         s.zfs.datasets = 2; s.zfs.write_bytes_per_sec = 1048576; s.zfs.reads_per_sec = 2.5;
         s.gpu.present = true; s.gpu.count = 2; s.gpu.max_util_percent = 97; s.gpu.power_watts = 65.5;
         s.gpu.max_celsius = 81; s.gpu.memory_used = 2048;
@@ -461,6 +462,9 @@ int main() {
         assert(!mentions(t, "budyk_disk_device_busy_percent{device=\"bad\xef\xbf\xbd\"} 2"));
         assert(has(t, "budyk_disk_device_read_bytes_per_second{device=\"nvme0n1\"} 4096"));
         assert(has(t, "budyk_zfs_arc_size_bytes 123"));
+        assert(has(t, "budyk_zfs_arc_metadata_bytes 45"));
+        assert(has(t, "budyk_zfs_arc_demand_hit_percent 97.5"));
+        assert(has(t, "budyk_zfs_l2arc_errors 6"));
         assert(has(t, "budyk_zfs_pools_unhealthy 1"));
         assert(has(t, "budyk_zfs_pool_state{pool=\"tank\",state=\"DEGRADED\"} 1"));
         assert(has(t, "budyk_zfs_pool_online{pool=\"tank\"} 0"));

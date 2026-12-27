@@ -24,7 +24,8 @@ constexpr uint32_t kVersionV11   = 11;
 constexpr uint32_t kVersionV12   = 12;
 constexpr uint32_t kVersionV13   = 13;
 constexpr uint32_t kVersionV14   = 14;
-constexpr uint32_t kVersionWrite = kVersionV14;
+constexpr uint32_t kVersionV15   = 15;
+constexpr uint32_t kVersionWrite = kVersionV15;
 
 // v1 layout (unchanged — still decoded for records written before the bump).
 constexpr size_t kEncodedSizeV1 =
@@ -132,10 +133,21 @@ constexpr size_t kEncodedSizeV14 =
     + 4 * 8                     // utilisation %, memory %, celsius, watts
     + 8 + 8;                    // memory total, used
 
+// v15 appends more of arcstats: the ARC's data, metadata, compression
+// ratio; its demand hits/s, misses/s, hit %; throttled writes/s; the
+// L2ARC's bytes on its devices, read and written per second, its errors
+// (88 bytes).
+constexpr size_t kEncodedSizeV15 =
+      kEncodedSizeV14
+    + 2 * 8 + 8                 // arc: data, metadata, compression ratio
+    + 3 * 8 + 8                 // arc: demand hits/s, misses/s, hit %; throttles/s
+    + 8 + 2 * 8 + 8;            // l2: on the device; read, write bytes per second; errors
+
 constexpr size_t kMinSize[] = {
     0, kEncodedSizeV1, kEncodedSizeV2, kEncodedSizeV3, kEncodedSizeV4,
     kEncodedSizeV5, kEncodedSizeV6, kEncodedSizeV7, kEncodedSizeV8, kEncodedSizeV9,
     kEncodedSizeV10, kEncodedSizeV11, kEncodedSizeV12, kEncodedSizeV13, kEncodedSizeV14,
+    kEncodedSizeV15,
 };
 
 inline void put_u8 (uint8_t*& p, uint8_t  v)         { *p++ = v; }
@@ -152,11 +164,11 @@ inline void     skip   (const uint8_t*& p, size_t n) { p += n; }
 
 } // namespace
 
-size_t sample_max_encoded_size() { return kEncodedSizeV14; }
+size_t sample_max_encoded_size() { return kEncodedSizeV15; }
 
 int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     if (s == nullptr || buf == nullptr || out_len == nullptr) return -1;
-    if (cap < kEncodedSizeV14) return -2;
+    if (cap < kEncodedSizeV15) return -2;
 
     auto* p = static_cast<uint8_t*>(buf);
     std::memcpy(p, kMagic, 8); p += 8;
@@ -331,7 +343,19 @@ int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     put_u64(p, s->gpu.memory_total);
     put_u64(p, s->gpu.memory_used);
 
-    *out_len = kEncodedSizeV14;
+    put_u64(p, s->zfs.arc_data_size);
+    put_u64(p, s->zfs.arc_metadata_size);
+    put_f64(p, s->zfs.arc_compress_ratio);
+    put_f64(p, s->zfs.arc_demand_hits_per_sec);
+    put_f64(p, s->zfs.arc_demand_misses_per_sec);
+    put_f64(p, s->zfs.arc_demand_hit_percent);
+    put_f64(p, s->zfs.arc_throttles_per_sec);
+    put_u64(p, s->zfs.l2_device_size);
+    put_u64(p, s->zfs.l2_read_bytes_per_sec);
+    put_u64(p, s->zfs.l2_write_bytes_per_sec);
+    put_u64(p, s->zfs.l2_errors);
+
+    *out_len = kEncodedSizeV15;
     return 0;
 }
 
@@ -344,7 +368,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     p += 8;
 
     uint32_t version = get_u32(p);
-    if (version < kVersionV1 || version > kVersionV14) return -4;
+    if (version < kVersionV1 || version > kVersionV15) return -4;
     if (len < kMinSize[version])                       return -2;
     (void)get_u32(p);
 
@@ -577,6 +601,19 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->gpu.power_watts        = get_f64(p);
     out->gpu.memory_total       = get_u64(p);
     out->gpu.memory_used        = get_u64(p);
+
+    if (version < kVersionV15) return 0;   // no more of arcstats before v15: 0
+    out->zfs.arc_data_size             = get_u64(p);
+    out->zfs.arc_metadata_size         = get_u64(p);
+    out->zfs.arc_compress_ratio        = get_f64(p);
+    out->zfs.arc_demand_hits_per_sec   = get_f64(p);
+    out->zfs.arc_demand_misses_per_sec = get_f64(p);
+    out->zfs.arc_demand_hit_percent    = get_f64(p);
+    out->zfs.arc_throttles_per_sec     = get_f64(p);
+    out->zfs.l2_device_size            = get_u64(p);
+    out->zfs.l2_read_bytes_per_sec     = get_u64(p);
+    out->zfs.l2_write_bytes_per_sec    = get_u64(p);
+    out->zfs.l2_errors                 = get_u64(p);
     return 0;
 }
 

@@ -199,31 +199,20 @@ static void read_pools(budyk_zfs_ctx_c* ctx, budyk_zfs_c* z, budyk_detail_c* d) 
 }
 
 int budyk_collect_zfs_freebsd(budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d) {
-    static const struct {
-        const char* name;
-        uint32_t    bit;
-        size_t      off;
-    } kFields[] = {
-        { "kstat.zfs.misc.arcstats.size",      BUDYK_ARC_SIZE,      offsetof(budyk_arcstats_c, size) },
-        { "kstat.zfs.misc.arcstats.c",         BUDYK_ARC_C,         offsetof(budyk_arcstats_c, c) },
-        { "kstat.zfs.misc.arcstats.c_min",     BUDYK_ARC_C_MIN,     offsetof(budyk_arcstats_c, c_min) },
-        { "kstat.zfs.misc.arcstats.c_max",     BUDYK_ARC_C_MAX,     offsetof(budyk_arcstats_c, c_max) },
-        { "kstat.zfs.misc.arcstats.hits",      BUDYK_ARC_HITS,      offsetof(budyk_arcstats_c, hits) },
-        { "kstat.zfs.misc.arcstats.misses",    BUDYK_ARC_MISSES,    offsetof(budyk_arcstats_c, misses) },
-        { "kstat.zfs.misc.arcstats.l2_size",   BUDYK_ARC_L2_SIZE,   offsetof(budyk_arcstats_c, l2_size) },
-        { "kstat.zfs.misc.arcstats.l2_hits",   BUDYK_ARC_L2_HITS,   offsetof(budyk_arcstats_c, l2_hits) },
-        { "kstat.zfs.misc.arcstats.l2_misses", BUDYK_ARC_L2_MISSES, offsetof(budyk_arcstats_c, l2_misses) },
-    };
     if (ctx == NULL || s == NULL) return -EINVAL;
     memset(&s->zfs, 0, sizeof(s->zfs));
     if (d != NULL) d->npools = d->ndatasets = 0;
 
     budyk_arcstats_c a;
     memset(&a, 0, sizeof(a));
-    for (size_t i = 0; i < sizeof(kFields) / sizeof(kFields[0]); ++i) {
+    size_t nfields = 0;
+    const budyk_arc_field_c* fields = budyk_zfs_arc_fields(&nfields);
+    for (size_t i = 0; i < nfields; ++i) {
+        char name[96];
+        snprintf(name, sizeof(name), "kstat.zfs.misc.arcstats.%s", fields[i].name);
         uint64_t v = 0;
         size_t sz = sizeof(v);
-        if (sysctlbyname(kFields[i].name, &v, &sz, NULL, 0) != 0) {
+        if (sysctlbyname(name, &v, &sz, NULL, 0) != 0) {
             if (i == 0 && errno == ENOENT) {
                 /* zfs.ko not loaded: nothing to read, and the next read
                  * once it is loaded is a first one. */
@@ -235,8 +224,8 @@ int budyk_collect_zfs_freebsd(budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_det
             continue;
         }
         if (sz != sizeof(v)) continue;
-        memcpy((char*)&a + kFields[i].off, &v, sizeof(v));
-        a.found |= kFields[i].bit;
+        memcpy((char*)&a + fields[i].off, &v, sizeof(v));
+        a.found |= fields[i].bit;
     }
     if ((a.found & BUDYK_ARC_NEEDED) != BUDYK_ARC_NEEDED) return -EPROTO;
     budyk_zfs_arc_totals(ctx, &a, s->timestamp_nanos, &s->zfs);

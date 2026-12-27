@@ -128,6 +128,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 s.timestamp_nanos = t * 1000000000ULL;
                 if (budyk_collect_zfs_linux(zc.get(), &s, d.get()) == 0 && s.zfs.present) {
                     assert(s.zfs.arc_hit_percent >= 0.0 && s.zfs.arc_hit_percent <= 100.0);
+                    assert(s.zfs.arc_demand_hit_percent >= 0.0 && s.zfs.arc_demand_hit_percent <= 100.0);
+                    assert(s.zfs.arc_compress_ratio > 0.0);
                     assert(s.zfs.pools == 1 && d->npools == 1);
                     assert(s.zfs.pools_unhealthy <= s.zfs.pools);
                     assert(s.zfs.datasets <= 1 && d->ndatasets <= s.zfs.datasets);

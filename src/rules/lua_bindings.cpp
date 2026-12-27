@@ -808,6 +808,17 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     set_integer(L, "write_bytes_per_sec", static_cast<lua_Integer>(s.zfs.write_bytes_per_sec));
     set_number (L, "reads_per_sec",      s.zfs.reads_per_sec);
     set_number (L, "writes_per_sec",     s.zfs.writes_per_sec);
+    set_integer(L, "arc_data_size", static_cast<lua_Integer>(s.zfs.arc_data_size));
+    set_integer(L, "arc_metadata_size", static_cast<lua_Integer>(s.zfs.arc_metadata_size));
+    set_number (L, "arc_compress_ratio", s.zfs.arc_compress_ratio);
+    set_number (L, "arc_demand_hits_per_sec", s.zfs.arc_demand_hits_per_sec);
+    set_number (L, "arc_demand_misses_per_sec", s.zfs.arc_demand_misses_per_sec);
+    set_number (L, "arc_demand_hit_percent", s.zfs.arc_demand_hit_percent);
+    set_number (L, "arc_throttles_per_sec", s.zfs.arc_throttles_per_sec);
+    set_integer(L, "l2_device_size", static_cast<lua_Integer>(s.zfs.l2_device_size));
+    set_integer(L, "l2_read_bytes_per_sec", static_cast<lua_Integer>(s.zfs.l2_read_bytes_per_sec));
+    set_integer(L, "l2_write_bytes_per_sec", static_cast<lua_Integer>(s.zfs.l2_write_bytes_per_sec));
+    set_integer(L, "l2_errors", static_cast<lua_Integer>(s.zfs.l2_errors));
     set_boolean(L, "present",            s.zfs.present);
     bind_pools(L, -1, d);
     bind_datasets(L, -1, d);

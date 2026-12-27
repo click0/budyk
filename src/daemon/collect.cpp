@@ -345,6 +345,17 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     s->zfs.write_bytes_per_sec = c.zfs.write_bytes_per_sec;
     s->zfs.reads_per_sec       = c.zfs.reads_per_sec;
     s->zfs.writes_per_sec      = c.zfs.writes_per_sec;
+    s->zfs.arc_data_size             = c.zfs.arc_data_size;
+    s->zfs.arc_metadata_size         = c.zfs.arc_metadata_size;
+    s->zfs.arc_compress_ratio        = c.zfs.arc_compress_ratio;
+    s->zfs.arc_demand_hits_per_sec   = c.zfs.arc_demand_hits_per_sec;
+    s->zfs.arc_demand_misses_per_sec = c.zfs.arc_demand_misses_per_sec;
+    s->zfs.arc_demand_hit_percent    = c.zfs.arc_demand_hit_percent;
+    s->zfs.arc_throttles_per_sec     = c.zfs.arc_throttles_per_sec;
+    s->zfs.l2_device_size            = c.zfs.l2_device_size;
+    s->zfs.l2_read_bytes_per_sec     = c.zfs.l2_read_bytes_per_sec;
+    s->zfs.l2_write_bytes_per_sec    = c.zfs.l2_write_bytes_per_sec;
+    s->zfs.l2_errors                 = c.zfs.l2_errors;
     s->zfs.present            = (c.zfs.present != 0);
     s->jails.count            = c.jails.count;
     s->jails.vnet             = c.jails.vnet;

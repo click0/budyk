@@ -1727,6 +1727,8 @@ int main() {
             "watch('pool', { cooldown = 0, action = 'log', when = function()\n"
             "  return zfs.present and zfs.pools_unhealthy == 1 and zfs.arc_hit_percent < 80\n"
             "     and zfs.arc_size == 4096 and zfs.pools['back.up'].state == 'DEGRADED'\n"
+            "     and zfs.arc_demand_hit_percent == 55.5 and zfs.arc_metadata_size == 1024\n"
+            "     and zfs.arc_compress_ratio == 1.5 and zfs.l2_errors == 3\n"
             "     and not zfs.pools['back.up'].online and zfs.pools.tank.online\n"
             "     and zfs.pools.gone == nil\n"
             "end })\n"
@@ -1740,6 +1742,10 @@ int main() {
         x.zfs.pools_unhealthy = 1;
         x.zfs.arc_hit_percent = 60.0;
         x.zfs.arc_size = 4096;
+        x.zfs.arc_demand_hit_percent = 55.5;
+        x.zfs.arc_metadata_size = 1024;
+        x.zfs.arc_compress_ratio = 1.5;
+        x.zfs.l2_errors = 3;
         std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
         d->collected = kDetailPools;
         d->npools = 2;

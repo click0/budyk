@@ -409,10 +409,17 @@ function render(s) {
     $("zfs").classList.toggle("down", bad > 0);
     $("zfs").title =
       `ARC ${fmtBytes(z.arc_min ?? 0)} to ${fmtBytes(z.arc_max ?? 0)}   ` +
-      `${(z.arc_hits_per_sec ?? 0).toFixed(0)} hits/s, ${(z.arc_misses_per_sec ?? 0).toFixed(0)} misses/s` +
+      `${(z.arc_hits_per_sec ?? 0).toFixed(0)} hits/s, ${(z.arc_misses_per_sec ?? 0).toFixed(0)} misses/s   ` +
+      `without prefetches: hit ${pc(z.arc_demand_hit_percent)}   ` +
+      `data ${fmtBytes(z.arc_data_size ?? 0)}, metadata ${fmtBytes(z.arc_metadata_size ?? 0)}, ` +
+      `compressed ${(z.arc_compress_ratio ?? 1).toFixed(2)}x` +
+      ((z.arc_throttles_per_sec ?? 0) > 0
+        ? `   writes held back ${z.arc_throttles_per_sec.toFixed(1)}/s` : "") +
       ((z.l2_size ?? 0) > 0
         ? `   L2ARC ${fmtBytes(z.l2_size)}: ${(z.l2_hits_per_sec ?? 0).toFixed(0)} hits/s, ` +
-          `${(z.l2_misses_per_sec ?? 0).toFixed(0)} misses/s`
+          `${(z.l2_misses_per_sec ?? 0).toFixed(0)} misses/s, ` +
+          `${fmtBytes(z.l2_read_bytes_per_sec ?? 0)}/s read, ${fmtBytes(z.l2_write_bytes_per_sec ?? 0)}/s written` +
+          ((z.l2_errors ?? 0) > 0 ? `, ${z.l2_errors} errors` : "")
         : "") +
       ((z.datasets ?? 0) > 0
         ? `   ${z.datasets} dataset(s): read ${fmtBytes(z.read_bytes_per_sec ?? 0)}/s, ` +

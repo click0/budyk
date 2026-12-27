@@ -658,6 +658,8 @@ int main() {
             assert(budyk_collect_zfs_freebsd(&ctx, &s, d.get()) == 0);
             assert(ctx.baseline == 0);
             assert(s.zfs.arc_hit_percent >= 0.0 && s.zfs.arc_hit_percent <= 100.0);
+            assert(s.zfs.arc_demand_hit_percent >= 0.0 && s.zfs.arc_demand_hit_percent <= 100.0);
+            assert(s.zfs.arc_metadata_size > 0 && s.zfs.arc_compress_ratio >= 1.0);
             assert(d->npools == s.zfs.pools && s.zfs.pools_unhealthy <= s.zfs.pools);
             for (uint32_t i = 0; i < d->npools; ++i) {
                 assert(d->pools[i].name[0] != '\0');
