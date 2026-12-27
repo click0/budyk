@@ -63,6 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   difference for a huge one: a rule that ran for a few ms failed on that
   tick with `CPU time limit of 1000 ms exceeded`. A step back now counts
   as nothing.
+- **A slow Ubuntu mirror no longer fails CI and the release.** On 27
+  December 2026 Azure's mirror gave one job 100 to 300 KB/s, and three
+  attempts of 240 s were not enough for LLVM 18's 78 MB.
+  `.github/scripts/apt-install.sh` now goes on from what it has fetched
+  at the next mirror of the runner's list. It stops after three attempts
+  in a row that fetched nothing, or 15 minutes.
 
 ## [0.8.23] — 2026-12-26
 
