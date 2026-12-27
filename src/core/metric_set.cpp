@@ -36,6 +36,7 @@ constexpr Name kGroupNames[] = {
     { "zfs",        kGroupZfs },
     { "jails",      kGroupJails },
     { "gpu",        kGroupGpu },
+    { "zpool",      kGroupZpool },
 };
 
 // Each collection and the group it comes with.
@@ -54,6 +55,8 @@ constexpr Collection kCollections[] = {
     { "jails.list",     kDetailJails,      kGroupJails },
     { "zfs.datasets",   kDetailDatasets,   kGroupZfs },
     { "gpu.devices",    kDetailGpus,       kGroupGpu },
+    { "zpool.pools",    kDetailZpools,     kGroupZpool },
+    { "zpool.vdevs",    kDetailVdevs,      kGroupZpool },
 };
 
 } // namespace

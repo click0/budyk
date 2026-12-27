@@ -328,7 +328,7 @@ int main() {
     //     since > until) walked the whole ring down to it, a second of the
     //     HTTP thread on a full tier1: the walk starts at the newest record
     //     within until, found by a binary search. 1000 records (a 1 MB
-    //     tier1 holds some 1130), a window among the oldest ten: a few
+    //     tier1 holds some 1030), a window among the oldest ten: a few
     //     dozen reads, not 1000.
     {
         const std::string d = mkdtmp();

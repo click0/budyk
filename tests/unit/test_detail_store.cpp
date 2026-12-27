@@ -364,7 +364,7 @@ void test_codec_damage() {
 
     // A kind of a later version is skipped, and so are the bytes a later
     // version appends to a row this one knows.
-    r = good; r[row0] = 10; recrc(r.data(), r.size());
+    r = good; r[row0] = 200; recrc(r.data(), r.size());
     d = DetailTick{};
     assert(detail_decode(r.data(), r.size(), &d) == 0 && d.cores.size() == 1 && d.cores[0].id == 1);
     {
@@ -1128,6 +1128,155 @@ void test_gpus() {
     rmrf(dir);
 }
 
+budyk_zpool_c zpool(const char* name, const char* state, uint32_t found, uint64_t allocated,
+                    uint64_t write_bps, uint64_t errors) {
+    budyk_zpool_c x{};
+    std::snprintf(x.name, sizeof(x.name), "%s", name);
+    std::snprintf(x.state, sizeof(x.state), "%s", state);
+    x.found = found;
+    x.size = 1000; x.allocated = allocated; x.free = 1000 - allocated;
+    x.fragmentation_percent = static_cast<double>(allocated) / 100;
+    x.disks = 4; x.disks_unhealthy = std::strcmp(state, "ONLINE") == 0 ? 0 : 1;
+    x.read_bytes_per_sec = 2 * write_bps; x.write_bytes_per_sec = write_bps;
+    x.reads_per_sec = 0.5; x.writes_per_sec = static_cast<double>(write_bps) / 4;
+    x.errors = errors;
+    return x;
+}
+
+budyk_vdev_c vdev(const char* name, const char* state, uint32_t depth, uint64_t allocated,
+                  uint64_t write_bps, uint64_t errors) {
+    budyk_vdev_c x{};
+    std::snprintf(x.name, sizeof(x.name), "%s", name);
+    std::snprintf(x.state, sizeof(x.state), "%s", state);
+    x.depth = depth; x.leaf = depth != 0 ? 1 : 0;
+    x.size = 1000; x.allocated = allocated;
+    x.read_bytes_per_sec = 2 * write_bps; x.write_bytes_per_sec = write_bps;
+    x.reads_per_sec = 0.5; x.writes_per_sec = static_cast<double>(write_bps) / 4;
+    x.read_errors = errors; x.write_errors = 2 * errors; x.checksum_errors = 3 * errors;
+    return x;
+}
+
+void test_zpools() {
+    // The codec: every value, by kind and by name.
+    DetailTick t = full_tick(8, Level::L2);
+    t.zpools = {zpool("tank", "DEGRADED", BUDYK_ZPOOL_ALL, 250, 40, 6),
+                zpool("x y", "ONLINE", BUDYK_ZPOOL_FRAG, 100, 8, 0)};
+    t.vdevs  = {vdev("tank/mirror-0", "DEGRADED", 0, 250, 40, 0), vdev("tank/sda", "FAULTED", 1, 0, 12, 1)};
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n >= 1);
+    const auto read = [&recs, &n](uint32_t kinds, const char* name) {
+        DetailTick d;
+        for (size_t k = 0; k < n; ++k) {
+            assert(detail_decode(recs.data() + k * kDetailRecordSize, kDetailRecordSize, &d, kinds, name) == 0);
+        }
+        return d;
+    };
+    DetailTick d = read(kDetailAll, "");
+    assert(d.rows() == 14 && d.zpools.size() == 2 && d.vdevs.size() == 2);
+    const budyk_zpool_c& p = d.zpools[0];
+    assert(std::strcmp(p.name, "tank") == 0 && std::strcmp(p.state, "DEGRADED") == 0);
+    assert(p.found == BUDYK_ZPOOL_ALL && p.size == 1000 && p.allocated == 250 && p.free == 750);
+    assert(p.fragmentation_percent == 2.5 && p.disks == 4 && p.disks_unhealthy == 1 && p.errors == 6);
+    assert(p.read_bytes_per_sec == 80 && p.write_bytes_per_sec == 40);
+    assert(p.reads_per_sec == 0.5 && p.writes_per_sec == 10);
+    assert(d.zpools[1].found == BUDYK_ZPOOL_FRAG && std::strcmp(d.zpools[1].name, "x y") == 0);
+    const budyk_vdev_c& v = d.vdevs[1];
+    assert(std::strcmp(v.name, "tank/sda") == 0 && std::strcmp(v.state, "FAULTED") == 0);
+    assert(v.depth == 1 && v.leaf == 1 && v.size == 1000 && d.vdevs[0].leaf == 0);
+    assert(v.read_bytes_per_sec == 24 && v.write_bytes_per_sec == 12);
+    assert(v.reads_per_sec == 0.5 && v.writes_per_sec == 3);
+    assert(v.read_errors == 1 && v.write_errors == 2 && v.checksum_errors == 3);
+    assert(d.vdevs[0].allocated == 250);
+    assert(read(kDetailZpools, "").rows() == 2 && read(kDetailVdevs, "").rows() == 2);
+    d = read(kDetailZpools | kDetailVdevs, "tank/mirror-0");
+    assert(d.rows() == 1 && d.vdevs.size() == 1);
+    d = read(kDetailZpools, "x y");
+    assert(d.rows() == 1 && d.zpools.size() == 1);
+
+    // The longest names are kept whole, and a row that ends inside its
+    // fields is cut short.
+    for (const DetailKind kind : {DetailKind::Zpool, DetailKind::Vdev}) {
+        DetailTick l;
+        l.timestamp_nanos = 1;
+        l.level = Level::L1;
+        const std::string longest(255, 'n');
+        if (kind == DetailKind::Zpool) l.zpools = {zpool(longest.c_str(), "UNAVAIL", 7, 1, 1, 1)};
+        else                           l.vdevs  = {vdev(longest.c_str(), "UNAVAIL", 2, 1, 1, 1)};
+        recs.clear();
+        assert(detail_encode(l, &recs, &n) == 0 && n == 1);
+        d = read(kDetailAll, "");
+        assert(d.rows() == 1);
+        assert(longest == (kind == DetailKind::Zpool ? d.zpools[0].name : d.vdevs[0].name));
+        uint8_t* row = recs.data() + kRecordHeaderSize + 3;
+        const size_t body = static_cast<size_t>(row[1] | row[2] << 8);
+        assert(row[0] == static_cast<uint8_t>(kind));
+        row[1] = static_cast<uint8_t>((body - 1) & 0xFF);
+        row[2] = static_cast<uint8_t>((body - 1) >> 8);
+        recrc(recs.data(), kDetailRecordSize);
+        d = DetailTick{};
+        assert(detail_decode(recs.data(), kDetailRecordSize, &d) == -6 && d.empty());
+    }
+
+    // detail_tick_from(): each list when this tick read it.
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    c->nzpools = c->nvdevs = 1;
+    c->zpools[0] = t.zpools[0];
+    c->vdevs[0]  = t.vdevs[0];
+    c->collected = kDetailZpools;
+    DetailTick f;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.zpools.size() == 1 && f.vdevs.empty());
+    c->collected = kDetailVdevs;
+    c->nvdevs = 9999;
+    detail_tick_from(*c, kDetailAll, &f);
+    assert(f.zpools.empty() && f.vdevs.size() == BUDYK_MAX_ENTITIES);
+
+    // The fold: the rates a mean of the ticks that had them, the space of
+    // the fullest tick, the worst state, the most errors.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    a.zpools = {zpool("z", "ONLINE", BUDYK_ZPOOL_ALL, 300, 100, 1), zpool("b", "ONLINE", 0, 0, 0, 0)};
+    b.zpools = {zpool("z", "DEGRADED", BUDYK_ZPOOL_ALL, 700, 200, 5)};
+    e.zpools = {zpool("z", "ONLINE", BUDYK_ZPOOL_SPACE | BUDYK_ZPOOL_FRAG, 500, 9999, 9999)};
+    a.vdevs  = {vdev("z/raidz1-0", "ONLINE", 0, 300, 100, 1), vdev("z/a", "ONLINE", 1, 0, 40, 0)};
+    b.vdevs  = {vdev("z/raidz1-0", "UNAVAIL", 0, 700, 200, 4), vdev("z/a", "OFFLINE", 1, 0, 80, 0)};
+    e.vdevs  = {vdev("z/raidz1-0", "DEGRADED", 0, 500, 300, 2)};
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.folded && out.zpools.size() == 2 && out.vdevs.size() == 2);
+    assert(std::strcmp(out.zpools[0].name, "b") == 0 && out.zpools[0].found == 0);
+    const budyk_zpool_c& z = out.zpools[1];
+    assert(z.found == BUDYK_ZPOOL_ALL && std::strcmp(z.state, "DEGRADED") == 0);
+    assert(z.allocated == 700 && z.free == 300 && z.fragmentation_percent == 7);
+    assert(z.read_bytes_per_sec == 300 && z.write_bytes_per_sec == 150);
+    assert(z.reads_per_sec == 0.5 && z.writes_per_sec == 37.5);
+    assert(z.errors == 5 && z.disks == 4 && z.disks_unhealthy == 1);
+    const budyk_vdev_c& r = out.vdevs[0];
+    assert(std::strcmp(r.name, "z/raidz1-0") == 0 && std::strcmp(r.state, "UNAVAIL") == 0);
+    assert(r.allocated == 700 && r.write_bytes_per_sec == 200 && r.writes_per_sec == 50);
+    assert(r.read_errors == 4 && r.write_errors == 8 && r.checksum_errors == 12);
+    assert(std::strcmp(out.vdevs[1].state, "OFFLINE") == 0 && out.vdevs[1].write_bytes_per_sec == 60);
+    agg.add(e);                            // a new window: the last one's gone
+    assert(agg.fold(&out) && out.zpools.size() == 1 && out.zpools[0].allocated == 500);
+    assert(out.zpools[0].write_bytes_per_sec == 0 && out.vdevs[0].read_errors == 2);
+
+    // The store: on disk and back, a pool's vdev by its name.
+    const std::string dir = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(dir.c_str(), 1, 1) == 0);
+    assert(ds.store(t) == 0);
+    std::vector<DetailTick> got;
+    assert(ds.query(Level::L2, 0, 0, 10, kDetailVdevs, "tank/sda", &got) == 1);
+    assert(got.size() == 1 && got[0].rows() == 1 && got[0].vdevs[0].write_errors == 2);
+    ds.close();
+    rmrf(dir);
+}
+
 void test_store_off_and_args() {
     assert(DetailStore::capacity_for_mb(0) == 0);
     assert(DetailStore::capacity_for_mb(-1) == 0);
@@ -1577,6 +1726,7 @@ int main() {
     test_jails_net();
     test_datasets();
     test_gpus();
+    test_zpools();
     test_store_off_and_args();
     test_store_and_query();
     test_store_multi_record_ticks();

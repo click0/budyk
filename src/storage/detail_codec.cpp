@@ -25,6 +25,8 @@ uint32_t kind_bit(uint8_t kind) {
         case DetailKind::Jail:      return kDetailJails;
         case DetailKind::Dataset:   return kDetailDatasets;
         case DetailKind::Gpu:       return kDetailGpus;
+        case DetailKind::Zpool:     return kDetailZpools;
+        case DetailKind::Vdev:      return kDetailVdevs;
     }
     return 0;
 }
@@ -181,6 +183,27 @@ void body_of(const budyk_gpu_c& x, Body* b) {
     b->f32(x.power_limit_watts); b->f32(x.fan_percent);
     b->u64(x.memory_total);      b->u64(x.memory_used);
 }
+void body_of(const budyk_zpool_c& x, Body* b) {
+    b->str(x.name, sizeof(x.name));
+    b->str(x.state, sizeof(x.state));
+    b->u8(static_cast<uint8_t>(x.found & BUDYK_ZPOOL_ALL));
+    b->u32(x.disks);              b->u32(x.disks_unhealthy);
+    b->u64(x.size);               b->u64(x.allocated); b->u64(x.free);
+    b->f32(x.fragmentation_percent);
+    b->u64(x.read_bytes_per_sec); b->u64(x.write_bytes_per_sec);
+    b->f32(x.reads_per_sec);      b->f32(x.writes_per_sec);
+    b->u64(x.errors);
+}
+void body_of(const budyk_vdev_c& x, Body* b) {
+    b->str(x.name, sizeof(x.name));
+    b->str(x.state, sizeof(x.state));
+    b->u8(static_cast<uint8_t>(x.depth < 255 ? x.depth : 255));
+    b->u8(x.leaf != 0 ? 1 : 0);
+    b->u64(x.size);               b->u64(x.allocated);
+    b->u64(x.read_bytes_per_sec); b->u64(x.write_bytes_per_sec);
+    b->f32(x.reads_per_sec);      b->f32(x.writes_per_sec);
+    b->u64(x.read_errors);        b->u64(x.write_errors); b->u64(x.checksum_errors);
+}
 
 // Records of one tick, built one after another in *out.
 class Packer {
@@ -247,7 +270,8 @@ bool DetailTick::empty() const { return rows() == 0; }
 
 size_t DetailTick::rows() const {
     return cores.size() + disks.size() + ifaces.size() + mounts.size() + procs.size() +
-           pools.size() + jails.size() + datasets.size() + gpus.size();
+           pools.size() + jails.size() + datasets.size() + gpus.size() + zpools.size() +
+           vdevs.size();
 }
 
 void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) {
@@ -257,7 +281,7 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
     };
     out->cores.clear(); out->disks.clear(); out->ifaces.clear();
     out->mounts.clear(); out->procs.clear(); out->pools.clear(); out->jails.clear();
-    out->datasets.clear(); out->gpus.clear();
+    out->datasets.clear(); out->gpus.clear(); out->zpools.clear(); out->vdevs.clear();
     if ((have & kDetailCores) != 0)      take(&out->cores,  d.cores,  d.ncores,  BUDYK_MAX_CORES);
     if ((have & kDetailDisks) != 0)      take(&out->disks,  d.disks,  d.ndisks,  BUDYK_MAX_ENTITIES);
     if ((have & kDetailInterfaces) != 0) take(&out->ifaces, d.ifaces, d.nifaces, BUDYK_MAX_ENTITIES);
@@ -271,6 +295,8 @@ void detail_tick_from(const budyk_detail_c& d, uint32_t kinds, DetailTick* out) 
         take(&out->datasets, d.datasets, d.ndatasets, BUDYK_MAX_ENTITIES);
     }
     if ((have & kDetailGpus) != 0)       take(&out->gpus,   d.gpus,   d.ngpus,   BUDYK_MAX_GPUS);
+    if ((have & kDetailZpools) != 0)     take(&out->zpools, d.zpools, d.nzpools, BUDYK_MAX_ENTITIES);
+    if ((have & kDetailVdevs) != 0)      take(&out->vdevs,  d.vdevs,  d.nvdevs,  BUDYK_MAX_ENTITIES);
 }
 
 int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* records) {
@@ -285,6 +311,8 @@ int detail_encode(const DetailTick& t, std::vector<uint8_t>* out, size_t* record
     pk.add(DetailKind::Jail,      t.jails);
     pk.add(DetailKind::Dataset,   t.datasets);
     pk.add(DetailKind::Gpu,       t.gpus);
+    pk.add(DetailKind::Zpool,     t.zpools);
+    pk.add(DetailKind::Vdev,      t.vdevs);
     *records = pk.finish_all();
     return 0;
 }
@@ -444,6 +472,35 @@ int detail_decode(const void* buf, size_t len, DetailTick* out, uint32_t kinds,
                 x.memory_total      = in.u64(); x.memory_used = in.u64();
                 if (!in.ok) return -6;
                 if (name.empty() || name == std::to_string(x.index)) out->gpus.push_back(x);
+                break;
+            }
+            case DetailKind::Zpool: {
+                budyk_zpool_c x{};
+                in.str(x.name, sizeof(x.name));
+                in.str(x.state, sizeof(x.state));
+                x.found = in.u8() & BUDYK_ZPOOL_ALL;
+                x.disks = in.u32(); x.disks_unhealthy = in.u32();
+                x.size  = in.u64(); x.allocated = in.u64(); x.free = in.u64();
+                x.fragmentation_percent = in.f32();
+                x.read_bytes_per_sec    = in.u64(); x.write_bytes_per_sec = in.u64();
+                x.reads_per_sec         = in.f32(); x.writes_per_sec      = in.f32();
+                x.errors                = in.u64();
+                if (!in.ok) return -6;
+                if (name.empty() || name == x.name) out->zpools.push_back(x);
+                break;
+            }
+            case DetailKind::Vdev: {
+                budyk_vdev_c x{};
+                in.str(x.name, sizeof(x.name));
+                in.str(x.state, sizeof(x.state));
+                x.depth = in.u8();
+                x.leaf  = in.u8() != 0 ? 1 : 0;
+                x.size  = in.u64(); x.allocated = in.u64();
+                x.read_bytes_per_sec = in.u64(); x.write_bytes_per_sec = in.u64();
+                x.reads_per_sec      = in.f32(); x.writes_per_sec      = in.f32();
+                x.read_errors = in.u64(); x.write_errors = in.u64(); x.checksum_errors = in.u64();
+                if (!in.ok) return -6;
+                if (name.empty() || name == x.name) out->vdevs.push_back(x);
                 break;
             }
         }

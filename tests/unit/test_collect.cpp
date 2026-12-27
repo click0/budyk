@@ -37,7 +37,7 @@ int main() {
     //    net, tcp, udp, zfs, jails and the cores, disks and interfaces
     //    lists are missing (and zero), and the pools and the jails with
     //    their groups; the mounts are there. file_watch is the serve
-    //    loop's to add. The GPUs, with no reader (collection.gpu off),
+    //    loop's to add. The GPUs and zpool's pools, with no reader (off),
     //    are read at once: none, present false.
     CollectContext ctx;
     Sample s = tick(&ctx, metric_set_full());
@@ -46,13 +46,15 @@ int main() {
     assert(s.cpu.total_percent == 0.0 && s.cpu.count == 0);
     assert(s.disk.device_count == 0 && s.net.interface_count == 0 && !s.tcp.present);
     assert(s.mem.total > 0 && s.uptime_seconds > 0.0);
-    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus));
+    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus | kDetailZpools | kDetailVdevs));
     assert(ctx.detail->baseline ==
            (kDetailCores | kDetailDisks | kDetailInterfaces | kDetailProcesses | kDetailPools |
             kDetailJails | kDetailDatasets));
     assert(ctx.detail->nprocs == 0 && ctx.detail->npools == 0 && ctx.detail->njails == 0);
     assert(ctx.detail->ndatasets == 0);
     assert(!s.gpu.present && s.gpu.count == 0 && ctx.detail->ngpus == 0);
+    assert(!s.zpool.present && s.zpool.count == 0);
+    assert(ctx.detail->nzpools == 0 && ctx.detail->nvdevs == 0);
     assert(ctx.detail->ncores == 0 && ctx.detail->ndisks == 0 && ctx.detail->nifaces == 0);
     assert(ctx.detail->nmounts == s.fs.count);
 
@@ -85,7 +87,7 @@ int main() {
                           kGroupCgroup | kGroupZfs | kGroupJails));
     assert(s.disk.read_bytes_per_sec == 0 && s.disk.device_count == 0);
     assert(s.proc.total > 0);
-    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus));
+    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus | kDetailZpools | kDetailVdevs));
     s = tick(&ctx, metric_set_full());
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == kDetailAll);
 
@@ -98,7 +100,7 @@ int main() {
     s = tick(&ctx, metric_set_full());
     assert(s.groups == kGroupsSelectable &&
            ctx.detail->collected == (kDetailMounts | kDetailPools | kDetailJails | kDetailDatasets |
-                                     kDetailGpus));
+                                     kDetailGpus | kDetailZpools | kDetailVdevs));
 
     // 6. A list brings its group; tcp brings udp and icmp (one read).
     CollectContext c2;

@@ -490,11 +490,10 @@ void LuaEngine::count_hook(lua_State* L, lua_Debug*) {
     auto* self = engine_of(L);
     self->instructions_used_ += static_cast<uint64_t>(self->hook_interval_);
     if (self->instructions_used_ > self->instruction_limit_) raise_limit(L, self);
-    const uint64_t now = thread_cpu_ns();
+    const uint64_t took = self->cpu_.read(thread_cpu_ns());
     ++self->clock_reads_;
-    if (now - self->call_cpu_ns_ > self->cpu_limit_ns()) raise_cpu_limit(L, self);
-    const int next = next_hook_interval(self->hook_interval_, now - self->hook_cpu_ns_);
-    self->hook_cpu_ns_ = now;
+    if (self->cpu_.total_ns() > self->cpu_limit_ns()) raise_cpu_limit(L, self);
+    const int next = next_hook_interval(self->hook_interval_, took);
     if (next != self->hook_interval_) {
         self->hook_interval_ = next;
         lua_sethook(L, &LuaEngine::count_hook, LUA_MASKCOUNT, next);
@@ -526,8 +525,7 @@ void LuaEngine::begin_call() {
     instructions_used_ = 0;
     alloc_bytes_       = 0;
     hook_interval_     = kHookInterval;
-    call_cpu_ns_       = thread_cpu_ns();
-    hook_cpu_ns_       = call_cpu_ns_;
+    cpu_.begin(thread_cpu_ns());
     clock_reads_       = 0;
     if (L_ != nullptr) lua_sethook(L_, &LuaEngine::count_hook, LUA_MASKCOUNT, kHookInterval);
 }
@@ -567,9 +565,8 @@ int LuaEngine::init(bool enable_exec) {
     }
 
     hook_interval_ = kHookInterval;
-    call_cpu_ns_   = thread_cpu_ns();
-    hook_cpu_ns_   = call_cpu_ns_;
     clock_reads_   = 0;
+    cpu_.begin(thread_cpu_ns());
     lua_sethook(L, &LuaEngine::count_hook, LUA_MASKCOUNT, kHookInterval);
 
     L_ = L;

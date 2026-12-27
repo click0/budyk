@@ -23,7 +23,8 @@ namespace budyk {
 ///             ARC's and L2ARC's rates and the
 ///             datasets' I/O (zfs.read_bytes_per_sec ... writes_per_sec),
 ///             jails.cpu_percent, jails.rss_bytes, gpu.max_util_percent,
-///             gpu.power_watts, gpu.memory_used —
+///             gpu.power_watts, gpu.memory_used, the pools' I/O
+///             (zpool.read_bytes_per_sec ... writes_per_sec) —
 ///             what the window looked like on average; byte counts are
 ///             rounded; zfs.arc_hit_percent and
 ///             arc_demand_hit_percent are of the mean rates (100
@@ -33,7 +34,9 @@ namespace budyk {
 ///             fs.max_used_percent, fs.max_inodes_used_percent,
 ///             clock.max_error_ms, zfs.pools_unhealthy,
 ///             jails.processes, gpu.max_memory_percent,
-///             gpu.max_celsius — a spike
+///             gpu.max_celsius, zpool.disks_unhealthy,
+///             zpool.max_used_percent, max_fragmentation_percent and
+///             errors — a spike
 ///             inside the window stays
 ///             visible; clock.offset_ms keeps the largest |offset|
 ///   min       entropy.available_bits — so does a drained pool
@@ -50,7 +53,8 @@ namespace budyk {
 ///             their limited flags), the ARC's limits (zfs.arc_min,
 ///             arc_max), zfs.pools, zfs.datasets, zfs.l2_errors
 ///             (a count since ZFS was loaded), jails.count,
-///             jails.vnet, gpu.count and gpu.memory_total
+///             jails.vnet, gpu.count and gpu.memory_total,
+///             zpool.count, disks, size, allocated and free
 /// Each group comes from the samples that have it (Sample::groups): its
 /// means divide by their number, its last fields are the last of them,
 /// and the result has every group some sample had. A group no sample had
@@ -74,7 +78,7 @@ public:
     void   reset();
 
 private:
-    static constexpr unsigned kGroupCount = 21;   ///< MetricGroup bits
+    static constexpr unsigned kGroupCount = 22;   ///< MetricGroup bits
     static_assert(kGroupsAll == (1u << kGroupCount) - 1,
                   "a group added to MetricGroup is counted in kGroupCount too");
 
@@ -108,6 +112,7 @@ private:
     double   zfs_sum_[20];
     double   jails_sum_[2];         ///< CPU %, RSS
     double   gpu_sum_[3];           ///< the busiest's utilisation %, watts, memory used
+    double   zpool_sum_[4];         ///< read, write bytes/s; reads, writes/s
 
     /// Extremes, sums, flags.
     uint32_t proc_total_max_;
@@ -119,6 +124,10 @@ private:
     uint32_t jails_processes_max_;
     double   gpu_memory_max_;       ///< the fullest's %
     double   gpu_celsius_max_;
+    double   zpool_used_max_;       ///< the fullest's %
+    double   zpool_frag_max_;
+    uint64_t zpool_errors_max_;
+    uint32_t zpool_unhealthy_max_;
     uint64_t file_events_sum_;
     bool     entropy_present_;
     bool     thermal_present_;
@@ -132,6 +141,7 @@ private:
     bool         zfs_present_;
     bool         jails_present_;
     bool         gpu_present_;
+    bool         zpool_present_;
     FsStats      fs_max_;     ///< the two percentages max, present
     ClockStats   clock_;      ///< offset (largest |x|), max error, synced, present
 

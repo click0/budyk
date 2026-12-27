@@ -336,10 +336,11 @@ const KeySpec kLevelKeys[]      = {{"name"}, {"interval"}, {"priority"}, {"when"
                                    {"storage_mb"}, {"metrics"}, {nullptr}};
 const KeySpec kHotBufferKeys[]  = {{"capacity"}, {"warm_grace"}, {nullptr}};
 const KeySpec kGpuKeys[]        = {{"enabled"}, {"nvidia_smi"}, {"interval"}, {nullptr}};
+const KeySpec kZpoolKeys[]      = {{"enabled"}, {"zpool_path"}, {"interval"}, {nullptr}};
 const KeySpec kCollectionKeys[] = {{"mode"}, {"l1", kL1Keys}, {"l2", kL2Keys},
                                    {"l3", kL3Keys}, {"levels", kLevelKeys, true},
                                    {"hot_buffer", kHotBufferKeys}, {"host_root"},
-                                   {"gpu", kGpuKeys}, {nullptr}};
+                                   {"gpu", kGpuKeys}, {"zpool", kZpoolKeys}, {nullptr}};
 const KeySpec kStorageKeys[]    = {{"tier1_max_mb"}, {"tier2_max_mb"}, {"tier3_max_mb"},
                                    {"tier2_detail_max_mb"}, {"tier3_detail_max_mb"},
                                    {nullptr}};
@@ -588,6 +589,7 @@ void clamp_numbers(Config* c) {
     clamp_int(&c->hot_buffer_capacity,   1, 100000, d.hot_buffer_capacity,   "collection.hot_buffer.capacity");
     clamp_int(&c->hot_buffer_warm_grace, 0, 86400,  d.hot_buffer_warm_grace, "collection.hot_buffer.warm_grace");
     clamp_int(&c->gpu_interval_sec, 1, 86400, d.gpu_interval_sec, "collection.gpu.interval");
+    clamp_int(&c->zpool_interval_sec, 1, 86400, d.zpool_interval_sec, "collection.zpool.interval");
     clamp_int(&c->tier1_max_mb, 1, 100000, d.tier1_max_mb, "storage.tier1_max_mb");
     clamp_int(&c->tier2_max_mb, 1, 100000, d.tier2_max_mb, "storage.tier2_max_mb");
     clamp_int(&c->tier3_max_mb, 1, 100000, d.tier3_max_mb, "storage.tier3_max_mb");
@@ -657,6 +659,12 @@ void apply_collection(yaml_document_t* d, const yaml_node_t* col, Config* out) {
         apply_str    (d, gpu, "nvidia_smi", out->gpu_nvidia_smi, sizeof(out->gpu_nvidia_smi),
                       "collection.gpu.nvidia_smi");
         apply_seconds(d, gpu, "interval", &out->gpu_interval_sec, "collection.gpu.interval");
+    }
+    if (auto* zpool = yaml_find_key(d, col, "zpool")) {
+        apply_bool   (d, zpool, "enabled", &out->zpool_enabled, "collection.zpool.enabled");
+        apply_str    (d, zpool, "zpool_path", out->zpool_path, sizeof(out->zpool_path),
+                      "collection.zpool.zpool_path");
+        apply_seconds(d, zpool, "interval", &out->zpool_interval_sec, "collection.zpool.interval");
     }
 }
 

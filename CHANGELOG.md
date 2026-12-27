@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The ZFS pools' space and disks.** With `collection.zpool.enabled:
+  true` budyk runs `zpool` (Linux and FreeBSD), as the kernel publishes
+  neither a pool's space nor its disks' counters. The new `zpool` group
+  has the fullest pool's use, the space summed, the disks and those not
+  `ONLINE`, their I/O and their errors. The new lists are `zpool.pools`
+  (each pool's space, fragmentation, I/O and errors) and `zpool.vdevs`
+  (each disk's, mirror's and raidz's state, I/O and read, write and
+  checksum errors, by a name such as `tank/sda`). They are in the rules,
+  the live `detail` (`"zpools"`, `"vdevs"`), `/metrics`
+  (`budyk_zpool_free_bytes`, `budyk_zpool_vdev_checksum_errors`), the
+  dashboard, the TUI and the detail rings (`/api/detail?kind=vdevs`).
+  The vdevs need OpenZFS 2.2 or later; with an older one the pools have
+  their space alone. No root needed. A thread of its own runs `zpool`
+  before the tick that reads the group, `collection.zpool.interval`
+  (30 s) apart at least. Off by default, and then nothing is run.
 - **More of the ARC and the L2ARC** in the `zfs` group, on Linux and
   FreeBSD: `arc_data_size` and `arc_metadata_size`;
   `arc_compress_ratio`; `arc_demand_hits_per_sec`,
@@ -25,9 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The records grow to 918 bytes (codec v15). Rings of older releases are
+- The records grow to 1014 bytes (codec v16). Rings of older releases are
   converted on start, and 0.8.23 refuses the new ones. A ring of the same
-  size holds 10 % fewer records.
+  size holds 18 % fewer records.
+
+### Fixed
+
+- **A rule stopped for a CPU time it had not used** (FreeBSD). Where the
+  CPU's ticks have no fixed rate, the kernel corrects the rate now and
+  then, and a thread's CPU time then steps back. budyk took the
+  difference for a huge one: a rule that ran for a few ms failed on that
+  tick with `CPU time limit of 1000 ms exceeded`. A step back now counts
+  as nothing.
 
 ## [0.8.23] — 2026-12-26
 

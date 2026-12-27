@@ -118,6 +118,7 @@
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` з `libutil` | `<libutil.h>` + `-lutil` |
 | Ліміти й використання cgroup (як реалізовано: група `cgroup`) | `/proc/self/cgroup` + `/proc/self/mountinfo`, далі у v2 `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, або ієрархії memory, cpu, cpuacct і cpuset у v1 | немає (cgroup немає; ліміти rctl(8) не читаються) | читання файлів |
 | ZFS: ARC, L2ARC, стан пулів, I/O датасетів (як реалізовано: група `zfs`, списки `zfs.pools` і `zfs.datasets`) | `/proc/spl/kstat/zfs/arcstats`; `/proc/spl/kstat/zfs/<pool>/state` кожного пулу; `/proc/spl/kstat/zfs/<pool>/objset-0x<id>` кожного датасету (`dataset_name`, `reads`, `nread`, `writes`, `nwritten`: змонтованої файлової системи, тому) | `sysctl kstat.zfs.misc.arcstats.*`; `kstat.zfs.<pool>.misc.state` кожного пулу, знайдений обходом OID (`CTL_SYSCTL_NEXTNOSKIP`: стан прихований від `sysctl -a`; крапка в імені пулу записана у вузлі як `%25`); `kstat.zfs.<pool>.dataset.objset-0x<id>.*` кожного датасету | читання файлів / `sysctl(3)` |
+| ZFS: місце пулів, стан, I/O й помилки їхніх vdev (як реалізовано: група `zpool`, списки `zpool.pools` і `zpool.vdevs`; `collection.zpool`, типово вимкнено) | `zpool list -H -p` і для кожного пулу `zpool get -H -p ... <pool> all-vdevs` (властивості vdev з OpenZFS 2.2; без них — лише місце пулів), які запускає окремий потік трохи раніше за тік, що читає групу, не частіше за `collection.zpool.interval` (30 с). Модуль ядра не має їх ні в kstat, ні в sysctl. I/O читається з дисків і підсумовується: власні суми ядра для mirror чи raidz змінюються з кожним запуском | та сама програма | `fork(2)` / `execvp(3)`, без shell |
 | Jails і що використовують їхні процеси (як реалізовано: група `jails`, список `jails.list`) | немає (jails немає: present false) | `jail_get(2)` від `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet`, де ядро має VIMAGE; jail, що завершується, пропускається); `ki_jid`, `ki_runtime` (CPU % — приріст кожного процесу від минулого читання), `ki_rssize` з `kern.proc.proc`; з увімкненим RACCT і budyk від root — використання кожного jail (`rctl_get_racct(2)`, `jail:<name>:`) і його ліміти, найменша величина власних правил, що обмежують, на весь jail (один `rctl_get_rules(2)`, `jail:`); з budyk від root — мережевий трафік VNET-jail, сума лічильників його інтерфейсів, яку читає процес, що для кожного читання входить у jail (`jail_attach(2)`) | `jail_get(2)` / `sysctlbyname(3)` / `rctl_get_racct(2)` / `getifaddrs(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA (як реалізовано: група `gpu`, список `gpu.devices`; `collection.gpu`, типово вимкнено) | `nvidia-smi --query-gpu=... --format=csv,noheader,nounits` драйвера, яку запускає окремий потік трохи раніше за тік, що читає групу, не частіше за `collection.gpu.interval` (5 с); не NVML, якої статичний бінарник не завантажить | та сама програма, з порту драйвера | `fork(2)` / `execvp(3)`, без shell |
@@ -363,7 +364,7 @@ arm64 (SIGBUS). Тож індекс — це `std::atomic` у `RingFile`, яки
 пошуком; інакше обходить від найновішого запису.
 
 Деталізація по сутностях (кожне ядро, диск, інтерфейс, файлова система,
-пул і датасет ZFS, jail і топ процесів, §2.1) має два власні кільця поруч із `tier2.ring` і
+пул, датасет і vdev ZFS, jail, GPU і топ процесів, §2.1) має два власні кільця поруч із `tier2.ring` і
 `tier3.ring`: `tier2-detail.ring` (tier 0x42) з кроком L2 і
 `tier3-detail.ring` (0x43) з кроком L1, `storage.tier2_detail_max_mb`
 (100) і `tier3_detail_max_mb` (50); 0 вимикає кільце. Тік L2 чи L1
@@ -377,7 +378,8 @@ DEGRADED поступається решті), середній I/O датасе
 jail і найбільше його процесів (його RACCT: середнє швидкостей, `pcpu` і
 I/O, найбільше кількостей, останні ліміти; середнє його мережевого трафіку),
 середні завантаження, потужність і вентилятор GPU, найвища його температура й
-найбільше зайнятої пам'яті, середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
+найбільше зайнятої пам'яті, місце пулу на тіку, коли він був найповнішим,
+середній I/O, найбільше помилок і найгірший стан пулу й vdev, середній CPU і найбільший RSS процесу, і топ-10 процесів за кожним, як у
 живому списку. Заголовок той самий; записи по 1024 байти, тік займає
 стільки, скільки потребують його рядки, кожен із міткою часу тіку
 (рядок ніколи не розривається):
@@ -414,12 +416,21 @@ I/O, найбільше кількостей, останні ліміти; се�
                      16 її ліміт, 32 вентилятор); f32 завантаження %, °C,
                      Вт, ліміт Вт, вентилятор %; u64 пам'ять: усього,
                      зайнято, байти
+  kind 10 zpool      str name, state; u8 що сказав zpool (1 місце,
+                     2 фрагментація, 4 vdev); u32 диски, з них не
+                     ONLINE; u64 розмір, зайнято, вільно, байти;
+                     f32 фрагментація %; u64 read, write B/s;
+                     f32 reads/s, writes/s; u64 помилки
+  kind 11 vdev       str pool/vdev, state; u8 глибина; u8 диск; u64
+                     розмір, зайнято, байти; u64 read, write B/s;
+                     f32 reads/s, writes/s; u64 помилки читання,
+                     запису, контрольних сум
   (str: u8 довжина, байти)
 ```
 
 Читач пропускає невідомий йому kind і байти після відомих йому полів,
 тож пізніша версія додає види й дописує поля без нового розміру запису:
-так з'явилися пули, jails, датасети й GPU, і budyk, старший за них, їхні рядки пропускає; рядок jail, що закінчується на RSS (до RACCT) чи після RACCT (до трафіку), не має того, що з'явилося пізніше. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
+так з'явилися пули, jails, датасети, GPU і те, що каже zpool(8), і budyk, старший за них, їхні рядки пропускає; рядок jail, що закінчується на RSS (до RACCT) чи після RACCT (до трафіку), не має того, що з'явилося пізніше. Їх віддає `GET /api/detail` (за видом, за іменем сутності, за рівнем або
 обидва кільця разом, як `/api/range?level=all`), а `budyk fsck`
 перевіряє їх, як і інші кільця.
 

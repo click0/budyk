@@ -35,6 +35,8 @@ struct MetricsSnapshot {
     std::vector<budyk_jail_c>     jails;
     std::vector<budyk_dataset_c>  datasets;
     std::vector<budyk_gpu_c>      gpus;
+    std::vector<budyk_zpool_c>    zpools;
+    std::vector<budyk_vdev_c>     vdevs;
     /// The newest tick's level (Level, or a custom level's id) and time.
     uint8_t  level    = 0;
     uint64_t level_ns = 0;

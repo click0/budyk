@@ -346,12 +346,83 @@ std::string sample_to_json(const Sample& s) {
     out.append(s.gpu.present ? "true" : "false");
     out.append("},");
 
+    out.append("\"zpool\":{");
+    append_kv_uint  (&out, "count",                     s.zpool.count);                     out.push_back(',');
+    append_kv_uint  (&out, "disks",                     s.zpool.disks);                     out.push_back(',');
+    append_kv_uint  (&out, "disks_unhealthy",           s.zpool.disks_unhealthy);           out.push_back(',');
+    append_kv_double(&out, "max_used_percent",          s.zpool.max_used_percent);          out.push_back(',');
+    append_kv_double(&out, "max_fragmentation_percent", s.zpool.max_fragmentation_percent); out.push_back(',');
+    append_kv_uint  (&out, "size",                      s.zpool.size);                      out.push_back(',');
+    append_kv_uint  (&out, "allocated",                 s.zpool.allocated);                 out.push_back(',');
+    append_kv_uint  (&out, "free",                      s.zpool.free);                      out.push_back(',');
+    append_kv_uint  (&out, "read_bytes_per_sec",        s.zpool.read_bytes_per_sec);        out.push_back(',');
+    append_kv_uint  (&out, "write_bytes_per_sec",       s.zpool.write_bytes_per_sec);       out.push_back(',');
+    append_kv_double(&out, "reads_per_sec",             s.zpool.reads_per_sec);             out.push_back(',');
+    append_kv_double(&out, "writes_per_sec",            s.zpool.writes_per_sec);            out.push_back(',');
+    append_kv_uint  (&out, "errors",                    s.zpool.errors);
+    out.append(",\"present\":");
+    out.append(s.zpool.present ? "true" : "false");
+    out.append("},");
+
     append_kv_double(&out, "uptime_seconds", s.uptime_seconds);
     out.push_back('}');
     return out;
 }
 
 namespace {
+
+void append_null(std::string* out, const char* key) {
+    out->append("\"").append(key).append("\":null");
+}
+
+// A pool as zpool(8) reads it; null for what it does not tell.
+void append_zpool(std::string* out, const budyk_zpool_c& x) {
+    const bool space = (x.found & BUDYK_ZPOOL_SPACE) != 0, vdevs = (x.found & BUDYK_ZPOOL_VDEVS) != 0;
+    const auto uint = [&](const char* key, bool has, uint64_t v) {
+        out->push_back(',');
+        if (has) append_kv_uint(out, key, v); else append_null(out, key);
+    };
+    const auto real = [&](const char* key, bool has, double v) {
+        out->push_back(',');
+        if (has) append_kv_double(out, key, v); else append_null(out, key);
+    };
+    out->push_back('{');
+    append_kv_str(out, "name", x.name); out->push_back(',');
+    append_kv_str(out, "state", x.state);
+    uint("size",                  space, x.size);
+    uint("allocated",             space, x.allocated);
+    uint("free",                  space, x.free);
+    real("used_percent",          space, budyk_zpool_used_percent(&x));
+    real("fragmentation_percent", (x.found & BUDYK_ZPOOL_FRAG) != 0, x.fragmentation_percent);
+    uint("disks",                 vdevs, x.disks);
+    uint("disks_unhealthy",       vdevs, x.disks_unhealthy);
+    uint("read_bytes_per_sec",    vdevs, x.read_bytes_per_sec);
+    uint("write_bytes_per_sec",   vdevs, x.write_bytes_per_sec);
+    real("reads_per_sec",         vdevs, x.reads_per_sec);
+    real("writes_per_sec",        vdevs, x.writes_per_sec);
+    uint("errors",                vdevs, x.errors);
+    out->push_back('}');
+}
+
+// A vdev; "allocated" null for one inside another.
+void append_vdev(std::string* out, const budyk_vdev_c& x) {
+    out->push_back('{');
+    append_kv_str (out, "name",  x.name);  out->push_back(',');
+    append_kv_str (out, "state", x.state); out->push_back(',');
+    append_kv_uint(out, "depth", x.depth);
+    out->append(x.leaf != 0 ? ",\"leaf\":true," : ",\"leaf\":false,");
+    append_kv_uint(out, "size",  x.size);  out->push_back(',');
+    if (x.depth == 0) append_kv_uint(out, "allocated", x.allocated); else append_null(out, "allocated");
+    out->push_back(',');
+    append_kv_uint  (out, "read_bytes_per_sec",  x.read_bytes_per_sec);  out->push_back(',');
+    append_kv_uint  (out, "write_bytes_per_sec", x.write_bytes_per_sec); out->push_back(',');
+    append_kv_double(out, "reads_per_sec",       x.reads_per_sec);       out->push_back(',');
+    append_kv_double(out, "writes_per_sec",      x.writes_per_sec);      out->push_back(',');
+    append_kv_uint  (out, "read_errors",         x.read_errors);         out->push_back(',');
+    append_kv_uint  (out, "write_errors",        x.write_errors);        out->push_back(',');
+    append_kv_uint  (out, "checksum_errors",     x.checksum_errors);
+    out->push_back('}');
+}
 
 // A GPU; null for a value it does not report.
 void append_gpu(std::string* out, const budyk_gpu_c& x) {
@@ -502,6 +573,16 @@ void append_detail_lists(std::string* out_p, const DetailLists& l) {
         if (i > 0) out.push_back(',');
         append_gpu(&out, l.gpus[i]);
     }
+    out.append("],\"zpools\":[");
+    for (size_t i = 0; i < l.nzpools; ++i) {
+        if (i > 0) out.push_back(',');
+        append_zpool(&out, l.zpools[i]);
+    }
+    out.append("],\"vdevs\":[");
+    for (size_t i = 0; i < l.nvdevs; ++i) {
+        if (i > 0) out.push_back(',');
+        append_vdev(&out, l.vdevs[i]);
+    }
     out.push_back(']');
 }
 
@@ -509,7 +590,7 @@ std::string detail_to_json(const budyk_detail_c& d) {
     std::string out;
     out.reserve(256 + d.ncores * 160 + (d.ndisks + d.nifaces) * 200 + d.nmounts * 320 +
                 d.nprocs * 160 + d.npools * 80 + d.njails * 400 + d.ndatasets * 200 +
-                d.ngpus * 300);
+                d.ngpus * 300 + d.nzpools * 400 + d.nvdevs * 320);
     out.push_back('{');
     append_names(&out, "collected", d.collected, metric_detail_name, kDetailAll);
     if (d.baseline != 0) append_names(&out, "baseline", d.baseline, metric_detail_name, kDetailAll);
@@ -523,6 +604,8 @@ std::string detail_to_json(const budyk_detail_c& d) {
     l.jails  = d.jails;  l.njails  = d.njails;
     l.datasets = d.datasets; l.ndatasets = d.ndatasets;
     l.gpus   = d.gpus;   l.ngpus   = d.ngpus;
+    l.zpools = d.zpools; l.nzpools = d.nzpools;
+    l.vdevs  = d.vdevs;  l.nvdevs  = d.nvdevs;
     append_detail_lists(&out, l);
     out.push_back('}');
     return out;

@@ -48,14 +48,25 @@ collection:
     nvidia_smi: nvidia-smi
     interval: 5
 
+  # zpool: the ZFS pools' space, and their disks' and mirrors' I/O and
+  # errors (the zpool group, the zpool.pools and zpool.vdevs lists), read
+  # by running zpool(8) in the same way: off unless asked for. The disks
+  # need OpenZFS 2.2 or later. No root needed; under the systemd unit it
+  # needs PrivateDevices=no, as /dev/zfs is hidden there.
+  zpool:
+    enabled: false
+    zpool_path: zpool
+    interval: 30
+
   # metrics: what a level reads on each tick. A set or a list of names:
   #   minimal   cpu, mem, swap, load, uptime (in every set: the thresholds
   #             read them)
   #   standard  every group: also disk, net, proc, entropy, self, thermal,
-  #             tcp, udp, icmp, fs, clock, cgroup, zfs, jails, gpu
+  #             tcp, udp, icmp, fs, clock, cgroup, zfs, jails, gpu,
+  #             zpool
   #   full      standard and the lists cpu.cores, disk.devices,
   #             net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list,
-  #             zfs.datasets, gpu.devices
+  #             zfs.datasets, gpu.devices, zpool.pools, zpool.vdevs
   # e.g. [standard, cpu.cores] or [disk, net.interfaces]; a list brings its
   # group. A rule that reads what its level does not collect is skipped
   # for that tick (collected("disk") tells).

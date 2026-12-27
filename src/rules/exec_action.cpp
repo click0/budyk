@@ -84,7 +84,7 @@ void prepare_child_and_exec(const char* const argv[], int timeout_seconds,
 }
 
 int wait_with_timeout(pid_t pid, int timeout_seconds, ExecResult* out,
-                      const std::atomic<bool>* cancel) {
+                      const std::atomic<bool>* cancel, const ExecOptions* opt) {
     const double start    = monotonic_seconds();
     const double deadline = start + static_cast<double>(timeout_seconds);
 
@@ -123,6 +123,7 @@ int wait_with_timeout(pid_t pid, int timeout_seconds, ExecResult* out,
             return 0;
         }
 
+        if (opt != nullptr && opt->on_wait != nullptr) opt->on_wait(opt->on_wait_arg);
         struct timespec ts{};
         ts.tv_sec  = 0;
         ts.tv_nsec = 10 * 1000 * 1000;   // 10 ms poll interval
@@ -202,7 +203,7 @@ int exec_command(const char* const argv[], int timeout_seconds, ExecResult* out,
         prepare_child_and_exec(argv, timeout_seconds, opt);
     }
 
-    return wait_with_timeout(pid, timeout_seconds, out, cancel);
+    return wait_with_timeout(pid, timeout_seconds, out, cancel, opt);
 }
 
 } // namespace budyk

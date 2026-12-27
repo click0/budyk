@@ -4,6 +4,7 @@
 #include "core/sample.h"
 #include "core/sample_c.h"
 #include "rules/alert.h"
+#include "rules/cpu_meter.h"
 #include "rules/worker.h"
 #include "security/file_watcher.h"
 
@@ -106,7 +107,8 @@ public:
     /// Returns the number of rules that fired, or -1 if not initialised.
     /// `detail` (optional): the per-entity detail of `s`, for the rules'
     /// cpu.cores, disk.devices, net.interfaces, fs.mounts, zfs.pools,
-    /// zfs.datasets, jails.list, gpu.devices and proc.top.
+    /// zfs.datasets, jails.list, gpu.devices, zpool.pools, zpool.vdevs and
+    /// proc.top.
     /// A when() that reads a group or list `s` lacks (see lua_bindings.h)
     /// skips the rule for this tick: its sustain count stays where it was
     /// (spec §3.6.5). The first skip of each kind is logged, unless it was
@@ -353,8 +355,7 @@ private:
     uint64_t                 instructions_used_ = 0;
     size_t                   alloc_bytes_       = 0;   ///< allocated, not yet charged
     int                      hook_interval_     = 0;   ///< the count hook's, now
-    uint64_t                 call_cpu_ns_       = 0;   ///< the thread's CPU time at begin_call()
-    uint64_t                 hook_cpu_ns_       = 0;   ///< and at the last hook
+    CpuMeter                 cpu_;                     ///< the thread's CPU time, since begin_call()
     uint64_t                 clock_reads_       = 0;   ///< by the hook, since begin_call()
     size_t                   memory_limit_      = kDefaultMemoryLimit;
     size_t                   memory_used_       = 0;

@@ -442,6 +442,47 @@ int main() {
         assert(out.gpu.memory_total == 1000 && out.gpu.memory_used == 250);
     }
 
+    // 11c. zpool's pools: their I/O a mean, the fullest, the most
+    //      fragmented, the disks not ONLINE and the errors the window's
+    //      most, the space and the counts the last.
+    {
+        TierAggregator agg(Level::L2);
+        for (int i = 0; i < 4; ++i) {
+            Sample x = mk(7200 + static_cast<uint64_t>(i), Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+            const auto u = static_cast<uint64_t>(i);
+            x.zpool.count                     = i < 3 ? 2 : 1;               // → 1
+            x.zpool.disks                     = i < 3 ? 6 : 4;               // → 4
+            x.zpool.disks_unhealthy           = i == 1 ? 2 : 0;              // → 2
+            x.zpool.max_used_percent          = i == 2 ? 91.0 : 40.0;        // → 91
+            x.zpool.max_fragmentation_percent = i == 0 ? 33.0 : 30.0;        // → 33
+            x.zpool.size                      = 1000 + u;                    // → 1003
+            x.zpool.allocated                 = 500 + u;                     // → 503
+            x.zpool.free                      = 500 - u;                     // → 497
+            x.zpool.read_bytes_per_sec        = 100 * u;                     // → 150
+            x.zpool.write_bytes_per_sec       = 1000 * u;                    // → 1500
+            x.zpool.reads_per_sec             = 1.0 * i;                     // → 1.5
+            x.zpool.writes_per_sec            = 2.0 * i;                     // → 3
+            x.zpool.errors                    = i == 1 ? 9 : 1;              // → 9
+            x.zpool.present                   = i == 1;
+            agg.add(x);
+        }
+        Sample gone = mk(7204, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
+        clear_groups(&gone, kGroupZpool);
+        agg.add(gone);
+        Sample out{};
+        assert(agg.fold(&out));
+        const ZpoolStats& z = out.zpool;
+        assert((out.groups & kGroupZpool) != 0 && z.present && z.count == 1 && z.disks == 4);
+        assert(z.disks_unhealthy == 2 && z.errors == 9 && near(z.max_used_percent, 91.0));
+        assert(near(z.max_fragmentation_percent, 33.0) && z.size == 1003 && z.allocated == 503 && z.free == 497);
+        assert(z.read_bytes_per_sec == 150 && z.write_bytes_per_sec == 1500);
+        assert(near(z.reads_per_sec, 1.5) && near(z.writes_per_sec, 3.0));
+        // A new window starts from nothing.
+        agg.add(mk(7300, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0));
+        assert(agg.fold(&out) && out.zpool.errors == 0 && out.zpool.max_used_percent == 0.0);
+        assert(out.zpool.write_bytes_per_sec == 0 && !out.zpool.present && out.zpool.disks_unhealthy == 0);
+    }
+
     // 12. Jails: the processes' CPU % and RSS a mean, the processes the
     //     most at once, the count and the VNET ones the last, present if
     //     any had it. A sample without the group is not counted in its

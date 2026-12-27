@@ -93,6 +93,8 @@ public:
             t->jails.insert(t->jails.end(), part.jails.begin(), part.jails.end());
             t->datasets.insert(t->datasets.end(), part.datasets.begin(), part.datasets.end());
             t->gpus.insert(t->gpus.end(), part.gpus.begin(), part.gpus.end());
+            t->zpools.insert(t->zpools.end(), part.zpools.begin(), part.zpools.end());
+            t->vdevs.insert(t->vdevs.end(), part.vdevs.begin(), part.vdevs.end());
             *ok = true;
         }
         return k;

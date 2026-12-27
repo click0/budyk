@@ -47,6 +47,9 @@ int main() {
                     MetricSet{kGroupsMinimal | kGroupZfs, kDetailDatasets}));
         assert(same(parse({"gpu.devices"}),
                     MetricSet{kGroupsMinimal | kGroupGpu, kDetailGpus}));
+        assert(same(parse({"zpool.pools", "zpool.vdevs"}),
+                    MetricSet{kGroupsMinimal | kGroupZpool, kDetailZpools | kDetailVdevs}));
+        assert(same(parse({"zpool.vdevs"}), MetricSet{kGroupsMinimal | kGroupZpool, kDetailVdevs}));
         assert(same(parse({"net.interfaces"}),
                     MetricSet{kGroupsMinimal | kGroupNet, kDetailInterfaces}));
         assert(same(parse({"cpu.cores", "disk.devices", "fs.mounts"}),
@@ -58,7 +61,7 @@ int main() {
                     MetricSet{kGroupsMinimal | kGroupClock, 0}));
         const char* groups[] = { "cpu", "mem", "swap", "load", "uptime", "disk", "net", "proc",
                                  "entropy", "self", "thermal", "tcp", "udp", "fs", "clock",
-                                 "icmp", "cgroup", "zfs", "jails", "gpu" };
+                                 "icmp", "cgroup", "zfs", "jails", "gpu", "zpool" };
         std::vector<std::string> every(std::begin(groups), std::end(groups));
         assert(same(parse(every), metric_set_standard()));
     }
@@ -100,14 +103,17 @@ int main() {
         assert(std::string(metric_group_name(kGroupZfs)) == "zfs");
         assert(std::string(metric_group_name(kGroupJails)) == "jails");
         assert(std::string(metric_group_name(kGroupGpu)) == "gpu");
-        assert(metric_group_name(1u << 21) == nullptr);
+        assert(std::string(metric_group_name(kGroupZpool)) == "zpool");
+        assert(metric_group_name(1u << 22) == nullptr);
         assert(std::string(metric_detail_name(kDetailMounts)) == "fs.mounts");
         assert(std::string(metric_detail_name(kDetailProcesses)) == "proc.top");
         assert(std::string(metric_detail_name(kDetailPools)) == "zfs.pools");
         assert(std::string(metric_detail_name(kDetailJails)) == "jails.list");
         assert(std::string(metric_detail_name(kDetailDatasets)) == "zfs.datasets");
         assert(std::string(metric_detail_name(kDetailGpus)) == "gpu.devices");
-        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 9) == nullptr);
+        assert(std::string(metric_detail_name(kDetailZpools)) == "zpool.pools");
+        assert(std::string(metric_detail_name(kDetailVdevs)) == "zpool.vdevs");
+        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 11) == nullptr);
         for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) {
             assert(metric_group_bit(metric_group_name(bit)) == bit);
         }
@@ -147,6 +153,7 @@ int main() {
         full.icmp.in_msgs_per_sec = 9;         full.cgroup.memory_limit = 9;
         full.zfs.arc_size = 9;                 full.jails.count = 9;
         full.gpu.count = 9;
+        full.zpool.disks = 9;
         // A value per group, as a number, to compare before and after.
         auto value = [](const Sample& s, uint32_t bit) -> double {
             switch (bit) {
@@ -171,6 +178,7 @@ int main() {
                 case kGroupZfs:       return double(s.zfs.arc_size);
                 case kGroupJails:     return s.jails.count;
                 case kGroupGpu:     return s.gpu.count;
+                case kGroupZpool:   return s.zpool.disks;
             }
             return -1;
         };

@@ -219,7 +219,7 @@ std::string cookie_attrs(const HttpRequest& req) {
 
 // GET /api/detail: the per-entity history (DetailStore).
 //   kind   cores, disks, interfaces, filesystems, processes, pools, jails,
-//          datasets, gpus (or the rules' names: cpu.cores, disk.devices,
+//          datasets, gpus, zpools, vdevs (or the rules' names: cpu.cores, disk.devices,
 //          net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list,
 //          zfs.datasets, gpu.devices), comma-separated; all when absent
 //   name   one entity: a core's or a GPU's number, a disk's or interface's name, a
@@ -248,6 +248,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         {"cores", kDetailCores}, {"disks", kDetailDisks}, {"interfaces", kDetailInterfaces},
         {"filesystems", kDetailMounts}, {"processes", kDetailProcesses}, {"pools", kDetailPools},
         {"jails", kDetailJails}, {"datasets", kDetailDatasets}, {"gpus", kDetailGpus},
+        {"zpools", kDetailZpools}, {"vdevs", kDetailVdevs},
     };
     size_t p = 0;
     while (p < kind.size()) {
@@ -262,7 +263,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         }
         if (bit == 0) {
             return bad(400, "unknown kind '" + k + "' (cores, disks, interfaces, filesystems, "
-                            "processes, pools, jails, datasets, gpus)");
+                            "processes, pools, jails, datasets, gpus, zpools, vdevs)");
         }
         kinds |= bit;
     }
@@ -336,6 +337,8 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         l.jails  = t.jails.data();  l.njails  = t.jails.size();
         l.datasets = t.datasets.data(); l.ndatasets = t.datasets.size();
         l.gpus   = t.gpus.data();   l.ngpus   = t.gpus.size();
+        l.zpools = t.zpools.data(); l.nzpools = t.zpools.size();
+        l.vdevs  = t.vdevs.data();  l.nvdevs  = t.vdevs.size();
         append_detail_lists(&body, l);
         body.push_back('}');
     }

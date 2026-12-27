@@ -121,6 +121,8 @@ void MetricsSnapshot::update(const Sample& s, const budyk_detail_c* d) {
     take(kDetailJails,      jails,  d->jails,  d->njails);
     take(kDetailDatasets,   datasets, d->datasets, d->ndatasets);
     take(kDetailGpus,       gpus,   d->gpus,   d->ngpus);
+    take(kDetailZpools,     zpools, d->zpools, d->nzpools);
+    take(kDetailVdevs,      vdevs,  d->vdevs,  d->nvdevs);
 }
 
 const char* prometheus_content_type() { return "text/plain; version=0.0.4; charset=utf-8"; }
@@ -153,7 +155,7 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
     Out o;
     o.s.reserve(16384 + m.cores.size() * 900 + (m.disks.size() + m.ifaces.size()) * 600 +
                 m.mounts.size() * 1500 + m.pools.size() * 300 + m.jails.size() * 1200 +
-                m.gpus.size() * 900);
+                m.gpus.size() * 900 + m.zpools.size() * 1600 + m.vdevs.size() * 1000);
     const auto fresh = [&](uint64_t ts) {
         return ts != 0 && (info.max_age_ns == 0 || info.now_ns <= ts ||
                            info.now_ns - ts <= info.max_age_ns);
@@ -202,7 +204,7 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
             {kGroupIcmp, s.icmp.present},       {kGroupFs, s.fs.present},
             {kGroupClock, s.clock.present},     {kGroupCgroup, s.cgroup.present},
             {kGroupZfs, s.zfs.present},         {kGroupJails, s.jails.present},
-            {kGroupGpu, s.gpu.present},
+            {kGroupGpu, s.gpu.present},         {kGroupZpool, s.zpool.present},
         };
         bool head = false;
         for (const auto& p : present) {
@@ -587,6 +589,94 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
                 with(BUDYK_GPU_POWER_LIMIT), [](const budyk_gpu_c& x) { return num(x.power_limit_watts); });
         per_row(o, "budyk_gpu_fan_percent", "The fan speed asked for; may pass 100.", with(BUDYK_GPU_FAN),
                 [](const budyk_gpu_c& x) { return num(x.fan_percent); });
+    }
+
+    if (has(kGroupZpool) && s.zpool.present) {
+        const ZpoolStats& z = s.zpool;
+        o.gauge("budyk_zpools", "Pools zpool(8) lists.", num(static_cast<uint64_t>(z.count)));
+        o.gauge("budyk_zpools_disks", "The pools' disks, partitions and files.",
+                num(static_cast<uint64_t>(z.disks)));
+        o.gauge("budyk_zpools_disks_unhealthy", "Of them, those not ONLINE.",
+                num(static_cast<uint64_t>(z.disks_unhealthy)));
+        o.gauge("budyk_zpools_max_used_percent", "The fullest pool's space allocated.",
+                num(z.max_used_percent));
+        o.gauge("budyk_zpools_max_fragmentation_percent", "The most fragmented pool's free space.",
+                num(z.max_fragmentation_percent));
+        o.gauge("budyk_zpools_read_bytes_per_second", "Read from the pools' disks, every copy counted.",
+                num(z.read_bytes_per_sec));
+        o.gauge("budyk_zpools_write_bytes_per_second", "Written to the pools' disks.",
+                num(z.write_bytes_per_sec));
+        o.gauge("budyk_zpools_errors",
+                "Reads, writes and checksums that failed on the pools' vdevs, each since its pool was "
+                "imported or cleared.", num(z.errors));
+    }
+    if (list(kDetailZpools)) {
+        // A family has the pools that tell the value.
+        const auto with = [&m](uint32_t bit) {
+            std::vector<std::pair<std::string, const budyk_zpool_c*>> rows;
+            for (const auto& r : rows_of(m.zpools, [](const budyk_zpool_c& x) {
+                     return label("pool", x.name);
+                 })) {
+                if ((r.second->found & bit) != 0) rows.push_back(r);
+            }
+            return rows;
+        };
+        const auto space = with(BUDYK_ZPOOL_SPACE), vdevs = with(BUDYK_ZPOOL_VDEVS);
+        per_row(o, "budyk_zpool_size_bytes", "The pool's space on its disks; a raidz's parity counted.", space,
+                [](const budyk_zpool_c& x) { return num(x.size); });
+        per_row(o, "budyk_zpool_allocated_bytes", "Of it, allocated.", space,
+                [](const budyk_zpool_c& x) { return num(x.allocated); });
+        per_row(o, "budyk_zpool_free_bytes", "Of it, free.", space,
+                [](const budyk_zpool_c& x) { return num(x.free); });
+        per_row(o, "budyk_zpool_fragmentation_percent", "Of the pool's free space.", with(BUDYK_ZPOOL_FRAG),
+                [](const budyk_zpool_c& x) { return num(x.fragmentation_percent); });
+        per_row(o, "budyk_zpool_disks", "The pool's disks, partitions and files.", vdevs,
+                [](const budyk_zpool_c& x) { return num(static_cast<uint64_t>(x.disks)); });
+        per_row(o, "budyk_zpool_disks_unhealthy", "Of them, those not ONLINE.", vdevs,
+                [](const budyk_zpool_c& x) { return num(static_cast<uint64_t>(x.disks_unhealthy)); });
+        per_row(o, "budyk_zpool_read_bytes_per_second", "Read from the pool's disks, every copy counted.", vdevs,
+                [](const budyk_zpool_c& x) { return num(x.read_bytes_per_sec); });
+        per_row(o, "budyk_zpool_write_bytes_per_second", "Written to the pool's disks.", vdevs,
+                [](const budyk_zpool_c& x) { return num(x.write_bytes_per_sec); });
+        per_row(o, "budyk_zpool_reads_per_second", "Reads from the pool's disks.", vdevs,
+                [](const budyk_zpool_c& x) { return num(x.reads_per_sec); });
+        per_row(o, "budyk_zpool_writes_per_second", "Writes to the pool's disks.", vdevs,
+                [](const budyk_zpool_c& x) { return num(x.writes_per_sec); });
+        per_row(o, "budyk_zpool_errors", "Its vdevs' errors since the pool was imported or cleared.", vdevs,
+                [](const budyk_zpool_c& x) { return num(x.errors); });
+    }
+    if (list(kDetailVdevs)) {
+        // "tank/mirror-0": a pool's name has no slash.
+        const auto rows = rows_of(m.vdevs, [](const budyk_vdev_c& x) {
+            const std::string full = x.name;
+            const size_t slash = full.find('/');
+            return label("pool", full.substr(0, slash)) + "," +
+                   label("vdev", slash == std::string::npos ? "" : full.substr(slash + 1));
+        });
+        if (!rows.empty()) {
+            o.family("budyk_zpool_vdev_state", "gauge", "A vdev's state, in the label: always 1.");
+            for (const auto& r : rows) {
+                o.sample("budyk_zpool_vdev_state", r.first + "," + label("state", r.second->state), "1");
+            }
+        }
+        per_row(o, "budyk_zpool_vdev_online", "1 if the vdev is ONLINE.", rows, [](const budyk_vdev_c& x) {
+            return std::string(std::strcmp(x.state, "ONLINE") == 0 ? "1" : "0");
+        });
+        per_row(o, "budyk_zpool_vdev_read_bytes_per_second",
+                "Read from the vdev; from a mirror or a raidz, its disks' summed.", rows,
+                [](const budyk_vdev_c& x) { return num(x.read_bytes_per_sec); });
+        per_row(o, "budyk_zpool_vdev_write_bytes_per_second", "Written to the vdev.", rows,
+                [](const budyk_vdev_c& x) { return num(x.write_bytes_per_sec); });
+        per_row(o, "budyk_zpool_vdev_reads_per_second", "Reads from the vdev.", rows,
+                [](const budyk_vdev_c& x) { return num(x.reads_per_sec); });
+        per_row(o, "budyk_zpool_vdev_writes_per_second", "Writes to the vdev.", rows,
+                [](const budyk_vdev_c& x) { return num(x.writes_per_sec); });
+        per_row(o, "budyk_zpool_vdev_read_errors", "Reads that failed since the pool was imported or cleared.",
+                rows, [](const budyk_vdev_c& x) { return num(x.read_errors); });
+        per_row(o, "budyk_zpool_vdev_write_errors", "Writes that failed since then.", rows,
+                [](const budyk_vdev_c& x) { return num(x.write_errors); });
+        per_row(o, "budyk_zpool_vdev_checksum_errors", "Reads whose checksum was wrong since then.", rows,
+                [](const budyk_vdev_c& x) { return num(x.checksum_errors); });
     }
 
     if (has(kGroupJails) && s.jails.present) {

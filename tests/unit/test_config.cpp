@@ -729,6 +729,22 @@ int main(int argc, char** argv) {
                    "collection.gpu.nvidia_smi_path"));
     }
 
+    // collection.zpool: the same, off unless asked for.
+    {
+        Config c = {};
+        assert(!c.zpool_enabled && std::strcmp(c.zpool_path, "zpool") == 0 && c.zpool_interval_sec == 30);
+        assert(stderr_of("collection:\n  zpool:\n    enabled: yes\n"
+                         "    zpool_path: /usr/sbin/zpool\n    interval: 5m\n", &c).empty());
+        assert(c.zpool_enabled && c.zpool_interval_sec == 300 && !c.gpu_enabled);
+        assert(std::strcmp(c.zpool_path, "/usr/sbin/zpool") == 0);
+        Config b = {};
+        assert(has(stderr_of("collection: { zpool: { enabled: perhaps } }\n", &b), "collection.zpool.enabled"));
+        assert(!b.zpool_enabled);
+        assert(has(stderr_of("collection: { zpool: { interval: 0 } }\n", &b), "collection.zpool.interval"));
+        assert(b.zpool_interval_sec == 30);
+        assert(has(stderr_of("collection: { zpool: { path: x } }\n", &b), "collection.zpool.path"));
+    }
+
     // collection.host_root: where a container has the host's root, read
     // as given (serve checks it); unset is "", one too long is reported
     // and the value before kept.

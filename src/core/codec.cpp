@@ -25,7 +25,8 @@ constexpr uint32_t kVersionV12   = 12;
 constexpr uint32_t kVersionV13   = 13;
 constexpr uint32_t kVersionV14   = 14;
 constexpr uint32_t kVersionV15   = 15;
-constexpr uint32_t kVersionWrite = kVersionV15;
+constexpr uint32_t kVersionV16   = 16;
+constexpr uint32_t kVersionWrite = kVersionV16;
 
 // v1 layout (unchanged — still decoded for records written before the bump).
 constexpr size_t kEncodedSizeV1 =
@@ -143,11 +144,23 @@ constexpr size_t kEncodedSizeV15 =
     + 3 * 8 + 8                 // arc: demand hits/s, misses/s, hit %; throttles/s
     + 8 + 2 * 8 + 8;            // l2: on the device; read, write bytes per second; errors
 
+// v16 appends the ZFS pools as zpool(8) reads them: how many, their
+// disks, those not ONLINE, present; the fullest's %, the largest
+// fragmentation; size, allocated, free; read and written per second, in
+// bytes and operations; errors (96 bytes).
+constexpr size_t kEncodedSizeV16 =
+      kEncodedSizeV15
+    + 3 * 4 + 1 + 3             // pools, disks, disks_unhealthy, present, pad
+    + 2 * 8                     // used %, fragmentation %
+    + 3 * 8                     // size, allocated, free
+    + 2 * 8 + 2 * 8             // read, write bytes; reads, writes per second
+    + 8;                        // errors
+
 constexpr size_t kMinSize[] = {
     0, kEncodedSizeV1, kEncodedSizeV2, kEncodedSizeV3, kEncodedSizeV4,
     kEncodedSizeV5, kEncodedSizeV6, kEncodedSizeV7, kEncodedSizeV8, kEncodedSizeV9,
     kEncodedSizeV10, kEncodedSizeV11, kEncodedSizeV12, kEncodedSizeV13, kEncodedSizeV14,
-    kEncodedSizeV15,
+    kEncodedSizeV15, kEncodedSizeV16,
 };
 
 inline void put_u8 (uint8_t*& p, uint8_t  v)         { *p++ = v; }
@@ -164,11 +177,11 @@ inline void     skip   (const uint8_t*& p, size_t n) { p += n; }
 
 } // namespace
 
-size_t sample_max_encoded_size() { return kEncodedSizeV15; }
+size_t sample_max_encoded_size() { return kEncodedSizeV16; }
 
 int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     if (s == nullptr || buf == nullptr || out_len == nullptr) return -1;
-    if (cap < kEncodedSizeV15) return -2;
+    if (cap < kEncodedSizeV16) return -2;
 
     auto* p = static_cast<uint8_t*>(buf);
     std::memcpy(p, kMagic, 8); p += 8;
@@ -355,7 +368,23 @@ int sample_encode(const Sample* s, void* buf, size_t cap, size_t* out_len) {
     put_u64(p, s->zfs.l2_write_bytes_per_sec);
     put_u64(p, s->zfs.l2_errors);
 
-    *out_len = kEncodedSizeV15;
+    put_u32(p, s->zpool.count);
+    put_u32(p, s->zpool.disks);
+    put_u32(p, s->zpool.disks_unhealthy);
+    put_u8 (p, s->zpool.present ? 1 : 0);
+    put_pad(p, 3);
+    put_f64(p, s->zpool.max_used_percent);
+    put_f64(p, s->zpool.max_fragmentation_percent);
+    put_u64(p, s->zpool.size);
+    put_u64(p, s->zpool.allocated);
+    put_u64(p, s->zpool.free);
+    put_u64(p, s->zpool.read_bytes_per_sec);
+    put_u64(p, s->zpool.write_bytes_per_sec);
+    put_f64(p, s->zpool.reads_per_sec);
+    put_f64(p, s->zpool.writes_per_sec);
+    put_u64(p, s->zpool.errors);
+
+    *out_len = kEncodedSizeV16;
     return 0;
 }
 
@@ -368,7 +397,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     p += 8;
 
     uint32_t version = get_u32(p);
-    if (version < kVersionV1 || version > kVersionV15) return -4;
+    if (version < kVersionV1 || version > kVersionV16) return -4;
     if (len < kMinSize[version])                       return -2;
     (void)get_u32(p);
 
@@ -472,6 +501,7 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->zfs    = ZfsStats{};
     out->jails  = JailsStats{};
     out->gpu    = GpuStats{};
+    out->zpool  = ZpoolStats{};
     if (version < kVersionV8) {
         // Before v8 every group a record held was always collected, and
         // what it holds is its version's: v1 cpu, mem, swap, load and
@@ -614,6 +644,23 @@ int sample_decode(const void* buf, size_t len, Sample* out) {
     out->zfs.l2_read_bytes_per_sec     = get_u64(p);
     out->zfs.l2_write_bytes_per_sec    = get_u64(p);
     out->zfs.l2_errors                 = get_u64(p);
+
+    if (version < kVersionV16) return 0;   // no pools of zpool(8)'s before v16
+    out->zpool.count                     = get_u32(p);
+    out->zpool.disks                     = get_u32(p);
+    out->zpool.disks_unhealthy           = get_u32(p);
+    out->zpool.present                   = (get_u8(p) != 0);
+    skip(p, 3);
+    out->zpool.max_used_percent          = get_f64(p);
+    out->zpool.max_fragmentation_percent = get_f64(p);
+    out->zpool.size                      = get_u64(p);
+    out->zpool.allocated                 = get_u64(p);
+    out->zpool.free                      = get_u64(p);
+    out->zpool.read_bytes_per_sec        = get_u64(p);
+    out->zpool.write_bytes_per_sec       = get_u64(p);
+    out->zpool.reads_per_sec             = get_f64(p);
+    out->zpool.writes_per_sec            = get_f64(p);
+    out->zpool.errors                    = get_u64(p);
     return 0;
 }
 

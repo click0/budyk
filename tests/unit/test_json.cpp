@@ -126,6 +126,20 @@ int main() {
         s.gpu.memory_total         = 1ULL << 35;
         s.gpu.memory_used          = 1ULL << 34;
         s.gpu.present              = true;
+        s.zpool.count              = 2;
+        s.zpool.disks              = 5;
+        s.zpool.disks_unhealthy    = 1;
+        s.zpool.max_used_percent   = 81.5;
+        s.zpool.max_fragmentation_percent = 12;
+        s.zpool.size               = 1000;
+        s.zpool.allocated          = 600;
+        s.zpool.free               = 400;
+        s.zpool.read_bytes_per_sec = 11;
+        s.zpool.write_bytes_per_sec = 12;
+        s.zpool.reads_per_sec      = 1.5;
+        s.zpool.writes_per_sec     = 2.5;
+        s.zpool.errors             = 3;
+        s.zpool.present            = true;
         s.uptime_seconds           = 7200.5;
 
         std::string j = sample_to_json(s);
@@ -173,6 +187,10 @@ int main() {
                            "\"gpu\":{\"count\":2,\"max_util_percent\":97,\"max_memory_percent\":62.5,"
                            "\"max_celsius\":71,\"power_watts\":512.25,\"memory_total\":34359738368,"
                            "\"memory_used\":17179869184,\"present\":true},"
+                           "\"zpool\":{\"count\":2,\"disks\":5,\"disks_unhealthy\":1,\"max_used_percent\":81.5,"
+                           "\"max_fragmentation_percent\":12,\"size\":1000,\"allocated\":600,\"free\":400,"
+                           "\"read_bytes_per_sec\":11,\"write_bytes_per_sec\":12,\"reads_per_sec\":1.5,"
+                           "\"writes_per_sec\":2.5,\"errors\":3,\"present\":true},"
                            "\"uptime_seconds\":7200.5}"));
         assert(contains(j, "\"net\":{"));
         assert(contains(j, "\"interface_count\":3"));
@@ -376,12 +394,12 @@ int main() {
         d->ncores = d->ndisks = d->nifaces = d->nmounts = 0;
         assert(detail_to_json(*d) ==
                "{\"collected\":[],\"cores\":[],\"disks\":[],\"interfaces\":[],\"filesystems\":[],"
-               "\"processes\":[],\"pools\":[],\"jails\":[],\"datasets\":[],\"gpus\":[]}");
+               "\"processes\":[],\"pools\":[],\"jails\":[],\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}");
         d->collected = kDetailAll;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"cpu.cores\",\"disk.devices\","
                                             "\"net.interfaces\",\"fs.mounts\",\"proc.top\","
                                             "\"zfs.pools\",\"jails.list\",\"zfs.datasets\","
-                                            "\"gpu.devices\"],"
+                                            "\"gpu.devices\",\"zpool.pools\",\"zpool.vdevs\"],"
                                             "\"cores\":[]"));
         // The processes: names escaped (not UTF-8 included), the state a
         // letter.
@@ -393,7 +411,7 @@ int main() {
                         "\"threads\":3,\"cpu_percent\":12.5,\"rss_bytes\":4096},"
                         "{\"pid\":1,\"name\":\"init\",\"state\":\"\",\"threads\":1,"
                         "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[],\"jails\":[],"
-                        "\"datasets\":[],\"gpus\":[]}"));
+                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
         d->nprocs = 0;
         // The pools: a name escaped as the others are (a pool's name is
         // ASCII to ZFS, but the kstat directory's is anyone's bytes).
@@ -403,7 +421,7 @@ int main() {
         assert(contains(detail_to_json(*d),
                         "\"pools\":[{\"name\":\"tank\",\"state\":\"ONLINE\"},"
                         "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}],\"jails\":[],"
-                        "\"datasets\":[],\"gpus\":[]}"));
+                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
         d->npools = 0;
         // The jails: their names, hostnames and paths are anyone's bytes
         // (jail(8) takes them as given), escaped and made valid UTF-8.
@@ -430,7 +448,7 @@ int main() {
                         "{\"jid\":7,\"name\":\"b\\\"ad\\ufffd\",\"hostname\":\"\",\"path\":\"\","
                         "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0,"
                         "\"racct\":null,\"net\":null}],"
-                        "\"datasets\":[],\"gpus\":[]}"));
+                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
         d->jails[0].has_racct = 1;
         for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
             d->jails[0].racct[r]       = static_cast<uint64_t>(r) * 10;
@@ -472,7 +490,7 @@ int main() {
                         "\"read_bytes_per_sec\":4096,\"write_bytes_per_sec\":1048576,"
                         "\"reads_per_sec\":1.5,\"writes_per_sec\":256},"
                         "{\"name\":\"tank/b\\\"ad\\ufffd@snap\",\"read_bytes_per_sec\":0,"
-                        "\"write_bytes_per_sec\":0,\"reads_per_sec\":0,\"writes_per_sec\":0}],\"gpus\":[]}"));
+                        "\"write_bytes_per_sec\":0,\"reads_per_sec\":0,\"writes_per_sec\":0}],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
         d->ndatasets = 0;
         // The GPUs: null for a value the card does not report, whatever
         // its field holds.
@@ -498,8 +516,56 @@ int main() {
                         "{\"index\":3,\"name\":\"\",\"uuid\":\"\",\"util_percent\":null,"
                         "\"memory_total\":null,\"memory_used\":null,\"memory_percent\":null,"
                         "\"celsius\":41,\"power_watts\":null,\"power_limit_watts\":null,"
-                        "\"fan_percent\":null}]}"));
+                        "\"fan_percent\":null}],\"zpools\":[]"));
         d->ngpus = 0;
+        // The pools of zpool(8)'s: null for what it does not tell, whatever
+        // the field holds; a vdev inside another has no space of its own.
+        d->nzpools = 2;
+        d->zpools[0] = budyk_zpool_c{};
+        std::snprintf(d->zpools[0].name, sizeof(d->zpools[0].name), "tank");
+        std::snprintf(d->zpools[0].state, sizeof(d->zpools[0].state), "DEGRADED");
+        d->zpools[0].found = BUDYK_ZPOOL_ALL;
+        d->zpools[0].size = 1000;  d->zpools[0].allocated = 250;  d->zpools[0].free = 750;
+        d->zpools[0].fragmentation_percent = 7;
+        d->zpools[0].disks = 2;    d->zpools[0].disks_unhealthy = 1;
+        d->zpools[0].read_bytes_per_sec = 10; d->zpools[0].write_bytes_per_sec = 20;
+        d->zpools[0].reads_per_sec = 0.5;     d->zpools[0].writes_per_sec = 1.5;
+        d->zpools[0].errors = 4;
+        d->zpools[1] = budyk_zpool_c{};
+        std::snprintf(d->zpools[1].name, sizeof(d->zpools[1].name), "x");
+        std::snprintf(d->zpools[1].state, sizeof(d->zpools[1].state), "FAULTED");
+        d->zpools[1].size = 9; d->zpools[1].disks = 9; d->zpools[1].errors = 9;
+        d->nvdevs = 2;
+        d->vdevs[0] = budyk_vdev_c{};
+        std::snprintf(d->vdevs[0].name, sizeof(d->vdevs[0].name), "tank/mirror-0");
+        std::snprintf(d->vdevs[0].state, sizeof(d->vdevs[0].state), "DEGRADED");
+        d->vdevs[0].size = 1000; d->vdevs[0].allocated = 250;
+        d->vdevs[0].read_bytes_per_sec = 10; d->vdevs[0].write_bytes_per_sec = 20;
+        d->vdevs[0].reads_per_sec = 0.5;     d->vdevs[0].writes_per_sec = 1.5;
+        d->vdevs[1] = budyk_vdev_c{};
+        std::snprintf(d->vdevs[1].name, sizeof(d->vdevs[1].name), "tank/a\"b");
+        std::snprintf(d->vdevs[1].state, sizeof(d->vdevs[1].state), "FAULTED");
+        d->vdevs[1].depth = 1; d->vdevs[1].leaf = 1; d->vdevs[1].size = 5; d->vdevs[1].allocated = 5;
+        d->vdevs[1].read_errors = 1; d->vdevs[1].write_errors = 2; d->vdevs[1].checksum_errors = 1;
+        assert(contains(detail_to_json(*d),
+                        "\"gpus\":[],\"zpools\":[{\"name\":\"tank\",\"state\":\"DEGRADED\",\"size\":1000,"
+                        "\"allocated\":250,\"free\":750,\"used_percent\":25,\"fragmentation_percent\":7,"
+                        "\"disks\":2,\"disks_unhealthy\":1,\"read_bytes_per_sec\":10,"
+                        "\"write_bytes_per_sec\":20,\"reads_per_sec\":0.5,\"writes_per_sec\":1.5,"
+                        "\"errors\":4},{\"name\":\"x\",\"state\":\"FAULTED\",\"size\":null,"
+                        "\"allocated\":null,\"free\":null,\"used_percent\":null,"
+                        "\"fragmentation_percent\":null,\"disks\":null,\"disks_unhealthy\":null,"
+                        "\"read_bytes_per_sec\":null,\"write_bytes_per_sec\":null,\"reads_per_sec\":null,"
+                        "\"writes_per_sec\":null,\"errors\":null}],"
+                        "\"vdevs\":[{\"name\":\"tank/mirror-0\",\"state\":\"DEGRADED\",\"depth\":0,"
+                        "\"leaf\":false,\"size\":1000,\"allocated\":250,\"read_bytes_per_sec\":10,"
+                        "\"write_bytes_per_sec\":20,\"reads_per_sec\":0.5,\"writes_per_sec\":1.5,"
+                        "\"read_errors\":0,\"write_errors\":0,\"checksum_errors\":0},"
+                        "{\"name\":\"tank/a\\\"b\",\"state\":\"FAULTED\",\"depth\":1,\"leaf\":true,"
+                        "\"size\":5,\"allocated\":null,\"read_bytes_per_sec\":0,\"write_bytes_per_sec\":0,"
+                        "\"reads_per_sec\":0,\"writes_per_sec\":0,\"read_errors\":1,\"write_errors\":2,"
+                        "\"checksum_errors\":1}]}"));
+        d->nzpools = d->nvdevs = 0;
         d->collected = kDetailDisks | kDetailMounts;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"disk.devices\",\"fs.mounts\"],\"cores\""));
         d->baseline = kDetailCores | kDetailInterfaces;

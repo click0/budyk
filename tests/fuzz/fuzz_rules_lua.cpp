@@ -83,6 +83,19 @@ void fill_detail(budyk_detail_c* d) {
     d->gpus[0].util_percent = 97;
     d->gpus[0].celsius = 81;
     d->gpus[1].index = 1;                    // reports nothing: nil
+    d->nzpools = 2;
+    std::snprintf(d->zpools[0].name, sizeof(d->zpools[0].name), "tank");
+    std::snprintf(d->zpools[0].state, sizeof(d->zpools[0].state), "DEGRADED");
+    d->zpools[0].found = BUDYK_ZPOOL_ALL;
+    d->zpools[0].size = 1000;
+    d->zpools[0].allocated = 910;
+    d->zpools[0].errors = 3;
+    std::snprintf(d->zpools[1].name, sizeof(d->zpools[1].name), "gone");   // told nothing: nil
+    d->nvdevs = 2;
+    std::snprintf(d->vdevs[0].name, sizeof(d->vdevs[0].name), "tank/mirror-0");
+    std::snprintf(d->vdevs[1].name, sizeof(d->vdevs[1].name), "tank/sda");
+    d->vdevs[1].depth = d->vdevs[1].leaf = 1;
+    d->vdevs[1].checksum_errors = 3;
     d->njails = 2;
     std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "www");
     d->jails[0].jid = 1;

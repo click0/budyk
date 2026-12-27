@@ -17,7 +17,13 @@
 #     objset kstats counted (the dataset's at least, every dataset's at
 #     most), zfs.datasets has it among zfs list's, its count is the
 #     kernel's, a rule on zfs.datasets["budyk.t<pid>/fs"] raises its
-#     alert, and the dataset's L2 history has the write.
+#     alert, and the dataset's L2 history has the write;
+#   - the zpool group (collection.zpool), budyk not root where the script
+#     is not: zpool.pools has every pool's space as zpool list has it, and
+#     zpool.vdevs the mirror and its two files (OpenZFS 2.2 and later) with
+#     zpool get's sizes; the 32 MiB went to both files; a file offline is
+#     OFFLINE there, in its history too; one overwritten and scrubbed has
+#     the checksum errors zpool says it has.
 # Needs root or sudo without a password, and ZFS: Linux's zfsutils-linux
 # and zfs module, FreeBSD's zfs.ko (loaded if it is not); anywhere else
 # it says so and passes.
@@ -45,6 +51,16 @@ if [ "$OS" = Linux ]; then
         [ "$i" -lt 50 ] || skip "the zfs module has no arcstats"
         sleep 0.1
     done
+    # budyk, not root here, runs zpool(8), and OpenZFS's udev rule opens
+    # /dev/zfs to every user. A module loaded in the second its package
+    # was unpacked is there before udevd has read the rule (it looks for
+    # new ones every 3 s): /dev/zfs stayed root's alone, until the rule is
+    # applied to it once more.
+    if ! { [ -r /dev/zfs ] && [ -w /dev/zfs ]; }; then
+        ls -l /dev/zfs
+        $SUDO udevadm trigger --action=change --settle /dev/zfs || true
+    fi
+    ls -l /dev/zfs
 else
     kldstat -q -m zfs || $SUDO kldload zfs 2> /dev/null || skip "cannot load zfs.ko"
 fi
@@ -83,6 +99,7 @@ listen: 127.0.0.1
 port: $PORT
 collection:
   mode: always
+  zpool: { enabled: true, interval: 1 }
   l2: { interval: 2 }
   l3: { interval: 1 }
 rules:
@@ -176,8 +193,101 @@ sys.exit(1 if fail else 0)
 EOF
 }
 
+# vdevs WHAT: the zpool group against zpool(8)'s own answers, once a
+# sample read after now has it so:
+#   sizes     the pools' space, the mirror and its files
+#   offline   the file b OFFLINE, one disk of the pool not ONLINE
+#   errors    b's checksum errors, some
+VDEVS=
+if zpool get -H -p -o value state "$POOL" mirror-0 > /dev/null 2>&1; then VDEVS=1; fi
+vdevs() {
+    python3 - "$PORT" "$POOL" "$DIR" "$1" "$VDEVS" <<'EOF' && return 0
+import json, subprocess, sys, time, urllib.parse, urllib.request
+
+port, pool, top, what, vdevs = sys.argv[1:6]
+a, b = "%s/%s/a" % (pool, top), "%s/%s/b" % (pool, top)
+
+def out(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout.rstrip("\n")
+
+def get(vdev, prop):
+    v = out("zpool", "get", "-H", "-p", "-o", "value", prop, pool, vdev)
+    return int(v) if v.isdigit() else v
+
+def fetch(path):
+    return json.loads(urllib.request.urlopen("http://127.0.0.1:%s%s" % (port, path), timeout=5).read())
+
+def look():
+    # (what is wrong, or nothing; what is right)
+    d = fetch("/api/samples?last=1")
+    s, det = d["samples"][-1], d.get("detail", {})
+    if s["ts"] / 1e9 < start + 1 or "zpool" not in s["groups"]:
+        return "no reading of zpool's yet", ""
+    z = s["zpool"]
+    pools = {p["name"]: p for p in det["zpools"]}
+    if what == "sizes":
+        want = {}
+        for line in out("zpool", "list", "-H", "-p", "-o", "name,size,allocated,free,fragmentation,health").split("\n"):
+            f = line.split("\t")
+            want[f[0]] = f[1:]
+        if sorted(pools) != sorted(want) or z["count"] != len(want):
+            return "zpool.pools %s, zpool list's %s" % (sorted(pools), sorted(want)), ""
+        for n, f in want.items():
+            p = pools[n]
+            # The space moves with every transaction group: within 1% of the pool.
+            if p["size"] != int(f[0]) or abs(p["allocated"] - int(f[1])) > int(f[0]) / 100 or \
+                    p["allocated"] + p["free"] != p["size"] or p["state"] != f[4] or \
+                    (f[3].isdigit() and abs(p["fragmentation_percent"] - int(f[3])) > 5):
+                return "zpool.pools has %s, zpool list %s" % (p, f), ""
+        if z["size"] != sum(int(f[0]) for f in want.values()):
+            return "zpool.size %d is not the pools' summed" % z["size"], ""
+    if not vdevs:
+        return "", "zpool.pools has zpool list's space (OpenZFS before 2.2: no vdevs)"
+    v = {x["name"]: x for x in det["vdevs"] if x["name"].startswith(pool + "/")}
+    if sorted(v) != sorted([pool + "/mirror-0", a, b]):
+        return "the vdevs are %s" % sorted(v), ""
+    p = pools[pool]
+    if what == "sizes":
+        m = v[pool + "/mirror-0"]
+        bad = [x["name"] for x in v.values() if x["state"] != "ONLINE" or
+               x["size"] != get(x["name"][len(pool) + 1:], "asize")]
+        if bad or m["leaf"] or m["depth"] != 0 or not v[a]["leaf"] or v[a]["depth"] != 1 or v[a]["allocated"] is not None:
+            return "not as zpool get has them: %s" % list(v.values()), ""
+        if abs(m["allocated"] - get("mirror-0", "allocated")) > m["size"] / 100 or p["disks"] != 2 or p["disks_unhealthy"]:
+            return "the mirror %s, the pool %s" % (m, p), ""
+        return "", "zpool.pools has zpool list's space, zpool.vdevs the mirror and its files with zpool get's sizes"
+    if what == "offline":
+        if v[b]["state"] != "OFFLINE" or v[a]["state"] != "ONLINE" or p["state"] != "DEGRADED" or \
+                p["disks_unhealthy"] != 1 or z["disks_unhealthy"] < 1:
+            return "the files are %s and %s, the pool %s" % (v[a]["state"], v[b]["state"], p), ""
+        h = fetch("/api/detail?level=L2&kind=vdevs&name=%s" % urllib.parse.quote(b, safe=""))
+        if not any(t.get("folded") and [x["state"] for x in t["vdevs"]] == ["OFFLINE"] for t in h["ticks"]):
+            return "no folded L2 tick has it OFFLINE", ""
+        return "", "the file taken offline is OFFLINE in zpool.vdevs and in its L2 history, disks_unhealthy 1"
+    said, mirror = get(top + "/b", "checksum_errors"), get("mirror-0", "checksum_errors")
+    if not said or v[b]["checksum_errors"] != said or v[a]["checksum_errors"] != 0 or p["errors"] != said + mirror:
+        return "zpool says %s, budyk %d, the pool's %s" % (said, v[b]["checksum_errors"], p["errors"]), ""
+    return "", "the overwritten file has zpool's %d checksum errors, the pool errors %d" % (said, p["errors"])
+
+start = time.time()
+while True:
+    wrong, right = look()
+    if not wrong:
+        print("ok   " + right)
+        sys.exit(0)
+    if time.time() - start > 20:
+        print("FAIL: %s, after 20 s: %s" % (what, wrong))
+        sys.exit(1)
+    time.sleep(0.5)
+EOF
+    echo "budyk's log:"
+    tail -n 30 "$DIR/log"
+    exit 1
+}
+
 echo "== $POOL created"
 check ONLINE
+vdevs sizes
 
 # The datasets' I/O: a file system of the pool mounted under $DIR, 32 MiB
 # written and read back (from the ARC: a logical read is what the kstat
@@ -299,6 +409,52 @@ ok(seen and all(x["name"] == mine for x in seen) and
    "the dataset's L2 history has the write (%d folded ticks)" % len(seen))
 sys.exit(1 if fail else 0)
 EOF
+# The write went to both files of the mirror, once the pool's transaction
+# group is out: the disks' I/O, summed over the samples, against what
+# zpool counted for each file. A sample may take a reading twice (one in a
+# second at most, and so many ticks), or miss a short one: within half and
+# twice.
+if [ -n "$VDEVS" ]; then
+    echo "== the disks' I/O"
+    python3 - "$PORT" "$POOL" "$DIR" "$SUDO" <<'EOF'
+import json, subprocess, sys, time, urllib.request
+
+port, pool, top, sudo = sys.argv[1:5]
+
+def written():
+    # The two files' write_bytes, as zpool has them: one asked for at a
+    # time, as OpenZFS 2.2's `zpool get` reads past its list of several.
+    return [int(subprocess.run(["zpool", "get", "-H", "-p", "-o", "value", "write_bytes", pool, top + f],
+                               capture_output=True, text=True, check=True).stdout) for f in ("/a", "/b")]
+
+def run(*cmd):
+    subprocess.run(([sudo] if sudo else []) + list(cmd), check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+
+MiB = 1 << 20
+run("zpool", "sync", pool)
+time.sleep(2.5)
+k0, t0 = written(), time.time()
+run("dd", "if=/dev/urandom", "of=%s/mnt/g" % top, "bs=1048576", "count=32")
+run("zpool", "sync", pool)
+k1 = written()
+time.sleep(4)
+d = json.loads(urllib.request.urlopen("http://127.0.0.1:%s/api/samples" % port, timeout=5).read())
+moved, prev = 0.0, None
+for s in d["samples"]:
+    if "zpool" not in s["groups"]:
+        continue
+    ts = s["ts"] / 1e9
+    if prev is not None and ts > t0:
+        moved += s["zpool"]["write_bytes_per_sec"] * (ts - prev)
+    prev = ts
+own = [b - a for a, b in zip(k0, k1)]
+ok = min(own) >= 32 * MiB and 0.5 * sum(own) <= moved <= 2 * sum(own) + 8 * MiB
+print("%szpool.write_bytes_per_sec summed over the samples: %d bytes; zpool counted %s on the two files" %
+      ("ok   " if ok else "FAIL: ", moved, own))
+sys.exit(0 if ok else 1)
+EOF
+fi
 i=0
 until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"dataset_busy"'; do
     i=$((i + 1))
@@ -343,11 +499,22 @@ until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"pool_degrad
 done
 echo "ok   the rule on zfs.pools['$POOL'] raised its alert"
 history DEGRADED
+if [ -n "$VDEVS" ]; then vdevs offline; fi
 
 echo "== $DIR/b online"
 $SUDO zpool online "$POOL" "$DIR/b"
 check ONLINE
 history ONLINE
+
+# The file b's blocks overwritten beside ZFS's back, its labels (the first
+# 4.5 MiB, the last half) left alone: the scrub finds them wrong and
+# writes them anew from a. The errors stay counted.
+if [ -n "$VDEVS" ]; then
+    echo "== $DIR/b overwritten, $POOL scrubbed"
+    dd if=/dev/urandom of="$DIR/b" bs=1048576 seek=5 count=120 conv=notrunc 2> /dev/null
+    $SUDO zpool scrub -w "$POOL"
+    vdevs errors
+fi
 
 echo "== $POOL exported"
 $SUDO zpool export "$POOL"

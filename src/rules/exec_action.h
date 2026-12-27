@@ -25,6 +25,10 @@ struct ExecOptions {
     int  stderr_fd = -1;                ///< its standard error; -1: /dev/null
     bool limit_address_space = true;    ///< RLIMIT_AS at 256 MiB
     int  nice = 0;                      ///< added to its nice value (19 at most)
+    /// Called with `on_wait_arg` about every 10 ms while the child runs:
+    /// to take its output off a pipe before the pipe is full.
+    void (*on_wait)(void*) = nullptr;
+    void* on_wait_arg      = nullptr;   ///< on_wait()'s argument
 };
 
 /// What a code exec_command() returns means ("fork"); the errno is in

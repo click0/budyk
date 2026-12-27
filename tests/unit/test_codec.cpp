@@ -138,6 +138,20 @@ static Sample make_sample() {
     s.gpu.memory_total       = 192ULL << 30;
     s.gpu.memory_used        = 150ULL << 30;
     s.gpu.present            = true;
+    s.zpool.count                     = 3;
+    s.zpool.disks                     = 14;
+    s.zpool.disks_unhealthy           = 2;
+    s.zpool.max_used_percent          = 81.25;
+    s.zpool.max_fragmentation_percent = 37.0;
+    s.zpool.size                      = 90ULL << 40;
+    s.zpool.allocated                 = 60ULL << 40;
+    s.zpool.free                      = 30ULL << 40;
+    s.zpool.read_bytes_per_sec        = 123456789;
+    s.zpool.write_bytes_per_sec       = 987654321;
+    s.zpool.reads_per_sec             = 1500.5;
+    s.zpool.writes_per_sec            = 2500.25;
+    s.zpool.errors                    = 17;
+    s.zpool.present                   = true;
     s.groups                    = kGroupsAll & ~kGroupThermal;
     s.uptime_seconds         = 123456.789;
     return s;
@@ -255,6 +269,16 @@ static void assert_samples_equal(const Sample& a, const Sample& b) {
     assert(bitwise_eq(a.gpu.max_celsius, b.gpu.max_celsius));
     assert(bitwise_eq(a.gpu.power_watts, b.gpu.power_watts));
     assert(a.gpu.memory_total == b.gpu.memory_total && a.gpu.memory_used == b.gpu.memory_used);
+    assert(a.zpool.count == b.zpool.count && a.zpool.present == b.zpool.present);
+    assert(a.zpool.disks == b.zpool.disks && a.zpool.disks_unhealthy == b.zpool.disks_unhealthy);
+    assert(bitwise_eq(a.zpool.max_used_percent, b.zpool.max_used_percent));
+    assert(bitwise_eq(a.zpool.max_fragmentation_percent, b.zpool.max_fragmentation_percent));
+    assert(a.zpool.size == b.zpool.size && a.zpool.allocated == b.zpool.allocated);
+    assert(a.zpool.free == b.zpool.free && a.zpool.errors == b.zpool.errors);
+    assert(a.zpool.read_bytes_per_sec == b.zpool.read_bytes_per_sec);
+    assert(a.zpool.write_bytes_per_sec == b.zpool.write_bytes_per_sec);
+    assert(bitwise_eq(a.zpool.reads_per_sec, b.zpool.reads_per_sec));
+    assert(bitwise_eq(a.zpool.writes_per_sec, b.zpool.writes_per_sec));
     assert(a.fs.count == b.fs.count && a.fs.present == b.fs.present);
     assert(bitwise_eq(a.fs.max_used_percent,        b.fs.max_used_percent));
     assert(bitwise_eq(a.fs.max_inodes_used_percent, b.fs.max_inodes_used_percent));
@@ -542,16 +566,16 @@ int main() {
     // 11g. v7 backward compat (budyk 0.6) — version=7, length 256. The
     //      v7 fields parsed; what v8 adds is zero, with no present flag,
     //      and groups says what a v7 record carried. One byte short of
-    //      v15 is rejected.
+    //      v16 is rejected.
     {
         Sample in = make_sample();
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        assert(full == 904 && buf[8] == 15);
+        assert(full == 1000 && buf[8] == 16);
         Sample out{};
         assert(sample_decode(buf, full - 1, &out) != 0);
-        buf[8] = 7;                            // version 15 → 7
+        buf[8] = 7;                            // version 16 → 7
         constexpr size_t kV7Size = 256;
         out.tcp.present = true;
         out.proc.zombie = 99;
@@ -563,7 +587,7 @@ int main() {
         assert(out.tcp.established == 0 && out.fs.max_used_percent == 0.0);
         assert(out.groups == kGroupsV7);
         assert(!out.icmp.present && out.icmp.in_msgs_per_sec == 0.0);
-        buf[8] = 16;                           // a version from the future
+        buf[8] = 17;                           // a version from the future
         assert(sample_decode(buf, full, &out) != 0);
     }
 
@@ -577,7 +601,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 8;                            // version 15 → 8
+        buf[8] = 8;                            // version 16 → 8
         constexpr size_t kV8Size = 488;
         Sample out{};
         out.icmp.present = true;
@@ -599,7 +623,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 9;                            // version 15 → 9
+        buf[8] = 9;                            // version 16 → 9
         constexpr size_t kV9Size = 528;
         Sample out{};
         out.cgroup.present      = true;
@@ -621,7 +645,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 10;                           // version 15 → 10
+        buf[8] = 10;                           // version 16 → 10
         constexpr size_t kV10Size = 592;
         Sample out{};
         out.zfs.present  = true;
@@ -646,7 +670,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 11;                           // version 15 → 11
+        buf[8] = 11;                           // version 16 → 11
         constexpr size_t kV11Size = 688;
         Sample out{};
         out.jails.present     = true;
@@ -669,7 +693,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 12;                           // version 15 → 12
+        buf[8] = 12;                           // version 16 → 12
         constexpr size_t kV12Size = 720;
         Sample out{};
         out.zfs.datasets           = 7;
@@ -696,7 +720,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 13;                           // version 15 → 13
+        buf[8] = 13;                           // version 16 → 13
         constexpr size_t kV13Size = 760;
         Sample out{};
         out.gpu.present     = true;
@@ -722,7 +746,7 @@ int main() {
         uint8_t buf[1024] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 14;                           // version 15 → 14
+        buf[8] = 14;                           // version 16 → 14
         constexpr size_t kV14Size = 816;
         Sample out = in;
         assert(sample_decode(buf, kV14Size - 1, &out) != 0);
@@ -735,6 +759,29 @@ int main() {
         assert(out.zfs.arc_throttles_per_sec == 0.0 && out.zfs.l2_device_size == 0);
         assert(out.zfs.l2_read_bytes_per_sec == 0 && out.zfs.l2_write_bytes_per_sec == 0);
         assert(out.zfs.l2_errors == 0);
+    }
+
+    // 11o. v15 backward compat — version=15, length 904: all of v15
+    //      parsed, what it added to the zfs group included, the groups as
+    //      stored; the pools of zpool(8)'s, which v16 adds, zero. One byte
+    //      short of v15 is rejected.
+    {
+        Sample in = make_sample();
+        in.groups = kGroupsAll & ~uint32_t(kGroupZpool);
+        uint8_t buf[1024] = {0};
+        size_t  full = 0;
+        assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
+        buf[8] = 15;                           // version 16 → 15
+        constexpr size_t kV15Size = 904;
+        Sample out = in;
+        assert(sample_decode(buf, kV15Size - 1, &out) != 0);
+        assert(sample_decode(buf, kV15Size, &out) == 0);
+        assert(out.groups == in.groups && out.gpu.present && out.gpu.count == in.gpu.count);
+        assert(out.zfs.l2_errors == in.zfs.l2_errors && out.zfs.arc_data_size == in.zfs.arc_data_size);
+        assert(!out.zpool.present && out.zpool.count == 0 && out.zpool.disks == 0);
+        assert(out.zpool.max_used_percent == 0.0 && out.zpool.size == 0 && out.zpool.free == 0);
+        assert(out.zpool.write_bytes_per_sec == 0 && out.zpool.writes_per_sec == 0.0);
+        assert(out.zpool.errors == 0 && out.zpool.disks_unhealthy == 0);
     }
 
     // 12. v3 with length that truncates the proc tail — rejected.

@@ -198,6 +198,7 @@ jobs:
           tests/smoke/zfs.sh build-static/src/budyk
           tests/smoke/jails.sh build-static/src/budyk
           tests/smoke/gpu.sh build-static/src/budyk
+          tests/smoke/zpool.sh build-static/src/budyk
           tests/smoke/metrics.sh build-static/src/budyk
           tests/smoke/cli.sh build-static/src/budyk
           echo "::endgroup::"
@@ -219,6 +220,7 @@ jobs:
             tests/smoke/zfs.sh ./budyk-cross
             tests/smoke/jails.sh ./budyk-cross
             tests/smoke/gpu.sh ./budyk-cross
+            tests/smoke/zpool.sh ./budyk-cross
             tests/smoke/metrics.sh ./budyk-cross
             echo "::endgroup::"
           fi

@@ -10,6 +10,7 @@
 namespace budyk {
 
 class GpuReader;
+class ZpoolReader;
 
 /// CollectContext::cut bits besides the MetricDetail ones: the disk and
 /// the network totals followed BUDYK_MAX_COUNTED devices, the ZFS
@@ -40,6 +41,8 @@ struct CollectContext {
     /// What reads the GPUs (`collection.gpu`); null: off, and the group is
     /// there with present false. The caller's.
     GpuReader* gpu = nullptr;
+    /// What reads the pools (`collection.zpool`), in the same way.
+    ZpoolReader* zpool = nullptr;
     /// Each core, disk, interface and filesystem, and their previous
     /// counters (~1 MB, hence the heap).
     std::unique_ptr<budyk_detail_c> detail{new budyk_detail_c()};
