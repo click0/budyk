@@ -472,6 +472,31 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
         o.gauge("budyk_zfs_l2arc_size_bytes", "Bytes the L2ARC holds.", num(z.l2_size));
         o.gauge("budyk_zfs_l2arc_hits_per_second", "Lookups the L2ARC answered.", num(z.l2_hits_per_sec));
         o.gauge("budyk_zfs_l2arc_misses_per_second", "Lookups the L2ARC missed.", num(z.l2_misses_per_sec));
+        o.gauge("budyk_zfs_arc_data_bytes", "Of the ARC, the files' and volumes' blocks.", num(z.arc_data_size));
+        o.gauge("budyk_zfs_arc_metadata_bytes", "Of the ARC, ZFS's own blocks.", num(z.arc_metadata_size));
+        o.gauge("budyk_zfs_arc_compress_ratio",
+                "The blocks the ARC holds, uncompressed over as held (1 with none).",
+                num(z.arc_compress_ratio));
+        o.gauge("budyk_zfs_arc_demand_hits_per_second",
+                "Lookups the ARC answered that something waited for: no prefetches.",
+                num(z.arc_demand_hits_per_sec));
+        o.gauge("budyk_zfs_arc_demand_misses_per_second",
+                "Lookups that went to the disks and something waited for.",
+                num(z.arc_demand_misses_per_sec));
+        o.gauge("budyk_zfs_arc_demand_hit_percent",
+                "Of the demand lookups over the last interval (100 with none).",
+                num(z.arc_demand_hit_percent));
+        o.gauge("budyk_zfs_arc_throttles_per_second", "Writes held back because memory was short.",
+                num(z.arc_throttles_per_sec));
+        o.gauge("budyk_zfs_l2arc_device_bytes", "Bytes the L2ARC takes on its devices.",
+                num(z.l2_device_size));
+        o.gauge("budyk_zfs_l2arc_read_bytes_per_second", "Read from the L2ARC's devices.",
+                num(z.l2_read_bytes_per_sec));
+        o.gauge("budyk_zfs_l2arc_write_bytes_per_second", "Written to the L2ARC's devices.",
+                num(z.l2_write_bytes_per_sec));
+        o.gauge("budyk_zfs_l2arc_errors",
+                "Reads, writes and checksums that failed on the L2ARC's devices since ZFS was loaded.",
+                num(z.l2_errors));
         o.gauge("budyk_zfs_pools", "Imported pools.", num(static_cast<uint64_t>(z.pools)));
         o.gauge("budyk_zfs_pools_unhealthy", "Pools whose state is not ONLINE.",
                 num(static_cast<uint64_t>(z.pools_unhealthy)));

@@ -55,7 +55,7 @@ int main() {
         assert(budyk_zfs_arcstats_line("name                            type data\n", &a) == 0);
         assert(budyk_zfs_arcstats_line("hits                            4    1238123\n", &a) == 1);
         assert(a.hits == 1238123 && a.found == BUDYK_ARC_HITS);
-        assert(budyk_zfs_arcstats_line("demand_data_hits 4 7\n", &a) == 0);
+        assert(budyk_zfs_arcstats_line("prefetch_data_hits 4 7\n", &a) == 0);
         assert(budyk_zfs_arcstats_line("iohits 4 7\n", &a) == 0);
         assert(a.hits == 1238123);
         assert(budyk_zfs_arcstats_line("misses\t4\t99", &a) == 1 && a.misses == 99);
@@ -70,6 +70,34 @@ int main() {
         assert(a.found == (BUDYK_ARC_SIZE | BUDYK_ARC_C | BUDYK_ARC_C_MIN | BUDYK_ARC_C_MAX |
                            BUDYK_ARC_HITS | BUDYK_ARC_MISSES | BUDYK_ARC_L2_SIZE |
                            BUDYK_ARC_L2_HITS | BUDYK_ARC_L2_MISSES));
+        // The rest, each in its own field: a name's value is its line's.
+        const struct { const char* name; uint64_t budyk_arcstats_c::*at; } more[] = {
+            { "data_size",              &budyk_arcstats_c::data_size },
+            { "metadata_size",          &budyk_arcstats_c::metadata_size },
+            { "compressed_size",        &budyk_arcstats_c::compressed_size },
+            { "uncompressed_size",      &budyk_arcstats_c::uncompressed_size },
+            { "demand_data_hits",       &budyk_arcstats_c::demand_data_hits },
+            { "demand_data_misses",     &budyk_arcstats_c::demand_data_misses },
+            { "demand_metadata_hits",   &budyk_arcstats_c::demand_metadata_hits },
+            { "demand_metadata_misses", &budyk_arcstats_c::demand_metadata_misses },
+            { "memory_throttle_count",  &budyk_arcstats_c::throttles },
+            { "l2_asize",               &budyk_arcstats_c::l2_asize },
+            { "l2_read_bytes",          &budyk_arcstats_c::l2_read_bytes },
+            { "l2_write_bytes",         &budyk_arcstats_c::l2_write_bytes },
+            { "l2_writes_error",        &budyk_arcstats_c::l2_writes_error },
+            { "l2_cksum_bad",           &budyk_arcstats_c::l2_cksum_bad },
+            { "l2_io_error",            &budyk_arcstats_c::l2_io_error },
+        };
+        uint64_t v = 1000;
+        for (const auto& m : more) {
+            const std::string line = std::string(m.name) + " 4 " + std::to_string(++v) + "\n";
+            assert(budyk_zfs_arcstats_line(line.c_str(), &a) == 1);
+        }
+        v = 1000;
+        for (const auto& m : more) assert(a.*m.at == ++v);
+        assert((a.found & BUDYK_ARC_OTHER) != 0 && a.size == UINT64_MAX && a.l2_misses == 7);
+        size_t n = 0;
+        assert(budyk_zfs_arc_fields(&n) != nullptr && n == 9 + sizeof(more) / sizeof(more[0]));
 
         budyk_arcstats_c b;
         std::memset(&b, 0, sizeof(b));
@@ -135,6 +163,49 @@ int main() {
 
         budyk_zfs_arc_totals(&ctx, &a, 15000000000ULL, &z);        // no time passed
         assert(ctx.baseline == 1);
+    }
+
+    // 3b. The rest of arcstats: what the ARC holds, as it is; the demand
+    //     lookups, the throttled writes and the cache devices' bytes as
+    //     rates, none on a baseline; the errors as counted. A counter of
+    //     its own that went back moves nothing and is no baseline.
+    {
+        budyk_zfs_ctx_c ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        budyk_arcstats_c a;
+        std::memset(&a, 0, sizeof(a));
+        a.size = 600; a.hits = 1000; a.misses = 100;
+        a.data_size = 400; a.metadata_size = 150;
+        a.compressed_size = 200; a.uncompressed_size = 500;
+        a.demand_data_hits = 700; a.demand_metadata_hits = 100;
+        a.demand_data_misses = 10; a.demand_metadata_misses = 5;
+        a.throttles = 3; a.l2_asize = 77; a.l2_read_bytes = 5000; a.l2_write_bytes = 9000;
+        a.l2_writes_error = 1; a.l2_cksum_bad = 20; a.l2_io_error = 300;
+        budyk_zfs_c z;
+        std::memset(&z, 0, sizeof(z));
+        budyk_zfs_arc_totals(&ctx, &a, 10000000000ULL, &z);
+        assert(ctx.baseline == 1 && z.arc_data_size == 400 && z.arc_metadata_size == 150);
+        assert(near(z.arc_compress_ratio, 2.5) && z.l2_device_size == 77 && z.l2_errors == 321);
+        assert(z.arc_demand_hits_per_sec == 0.0 && z.arc_demand_misses_per_sec == 0.0);
+        assert(z.arc_demand_hit_percent == 100.0 && z.arc_throttles_per_sec == 0.0);
+        assert(z.l2_read_bytes_per_sec == 0 && z.l2_write_bytes_per_sec == 0);
+
+        a.hits += 100; a.misses += 700;
+        a.demand_data_hits += 60; a.demand_metadata_hits += 20;
+        a.demand_data_misses += 15; a.demand_metadata_misses += 5;
+        a.throttles += 4; a.l2_read_bytes += 4096; a.l2_write_bytes += 1024;
+        budyk_zfs_arc_totals(&ctx, &a, 12000000000ULL, &z);        // 2 s later
+        assert(ctx.baseline == 0 && near(z.arc_hit_percent, 12.5));
+        assert(near(z.arc_demand_hits_per_sec, 40.0) && near(z.arc_demand_misses_per_sec, 10.0));
+        assert(near(z.arc_demand_hit_percent, 80.0) && near(z.arc_throttles_per_sec, 2.0));
+        assert(z.l2_read_bytes_per_sec == 2048 && z.l2_write_bytes_per_sec == 512);
+
+        a.throttles = 1; a.demand_data_hits = 0; a.l2_read_bytes = 0;
+        a.compressed_size = a.uncompressed_size = 0;
+        budyk_zfs_arc_totals(&ctx, &a, 13000000000ULL, &z);
+        assert(ctx.baseline == 0 && z.arc_throttles_per_sec == 0.0 && z.arc_demand_hits_per_sec == 0.0);
+        assert(z.arc_demand_hit_percent == 100.0 && z.l2_read_bytes_per_sec == 0);
+        assert(z.arc_compress_ratio == 1.0);
     }
 
     // 4. The pools: each counted, those not ONLINE as unhealthy; listed

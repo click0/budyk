@@ -360,6 +360,17 @@ int main() {
             x.zfs.write_bytes_per_sec = 1001;                                 // → 1001
             x.zfs.reads_per_sec       = 1.0 * i;                              // → 1.5
             x.zfs.writes_per_sec      = i == 0 ? 8.0 : 0.0;                   // → 2
+            x.zfs.arc_data_size             = 100 * static_cast<uint64_t>(i + 1);     // → 250
+            x.zfs.arc_metadata_size         = 40;
+            x.zfs.arc_compress_ratio        = i < 2 ? 1.0 : 2.0;                       // → 1.5
+            x.zfs.arc_demand_hits_per_sec   = i == 0 ? 400.0 : 0.0;                    // → 100
+            x.zfs.arc_demand_misses_per_sec = i == 0 ? 1200.0 : 0.0;                   // → 300
+            x.zfs.arc_demand_hit_percent    = i == 0 ? 25.0 : 100.0;                   // → 25
+            x.zfs.arc_throttles_per_sec     = i == 1 ? 8.0 : 0.0;                      // → 2
+            x.zfs.l2_device_size            = 32;
+            x.zfs.l2_read_bytes_per_sec     = i == 3 ? 4000 : 0;                       // → 1000
+            x.zfs.l2_write_bytes_per_sec    = i == 3 ? 400 : 0;                        // → 100
+            x.zfs.l2_errors                 = 5 + static_cast<uint64_t>(i);            // → 8
             x.zfs.present            = i == 2;
             agg.add(x);
         }
@@ -378,6 +389,13 @@ int main() {
         assert(out.zfs.datasets == 13);
         assert(out.zfs.read_bytes_per_sec == 1000 && out.zfs.write_bytes_per_sec == 1001);
         assert(near(out.zfs.reads_per_sec, 1.5) && near(out.zfs.writes_per_sec, 2.0));
+        assert(out.zfs.arc_data_size == 250 && out.zfs.arc_metadata_size == 40);
+        assert(near(out.zfs.arc_compress_ratio, 1.5) && near(out.zfs.arc_throttles_per_sec, 2.0));
+        assert(near(out.zfs.arc_demand_hits_per_sec, 100.0));
+        assert(near(out.zfs.arc_demand_misses_per_sec, 300.0));
+        assert(near(out.zfs.arc_demand_hit_percent, 25.0));
+        assert(out.zfs.l2_device_size == 32 && out.zfs.l2_read_bytes_per_sec == 1000);
+        assert(out.zfs.l2_write_bytes_per_sec == 100 && out.zfs.l2_errors == 8);
 
         // No lookup in the whole window: 100, as a tick's.
         for (int i = 0; i < 2; ++i) {
@@ -386,6 +404,7 @@ int main() {
             agg.add(x);
         }
         assert(agg.fold(&out) && out.zfs.arc_hit_percent == 100.0);
+        assert(out.zfs.arc_demand_hit_percent == 100.0);
 
         // A window no sample of which had the group: zero, as any group's.
         Sample none = mk(9000, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);

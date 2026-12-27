@@ -160,6 +160,18 @@ typedef struct {
     uint64_t write_bytes_per_sec;
     double   reads_per_sec;
     double   writes_per_sec;
+    /* What more arcstats says (budyk::ZfsStats). */
+    uint64_t arc_data_size;
+    uint64_t arc_metadata_size;
+    double   arc_compress_ratio;        /**< 1 with nothing compressed or nothing held */
+    double   arc_demand_hits_per_sec;
+    double   arc_demand_misses_per_sec;
+    double   arc_demand_hit_percent;    /**< as arc_hit_percent, prefetches left out */
+    double   arc_throttles_per_sec;     /**< memory_throttle_count */
+    uint64_t l2_device_size;            /**< l2_asize */
+    uint64_t l2_read_bytes_per_sec;
+    uint64_t l2_write_bytes_per_sec;
+    uint64_t l2_errors;                 /**< since the module was loaded */
     uint8_t  present;                   /**< 0 = ZFS not loaded */
 } budyk_zfs_c;
 
@@ -699,6 +711,7 @@ typedef struct {
  * and pass the same one every time. */
 typedef struct {
     uint64_t hits, misses, l2_hits, l2_misses;   /**< at the previous read */
+    uint64_t demand_hits, demand_misses, throttles, l2_read_bytes, l2_write_bytes;
     uint64_t prev_ns;
     int      has_prev;
     /** This read is a baseline, not a reading: the first with ZFS
@@ -718,7 +731,14 @@ typedef struct {
 /** The arcstats fields the zfs group reads, and which of them were. */
 typedef struct {
     uint64_t size, c, c_min, c_max, hits, misses, l2_size, l2_hits, l2_misses;
-    uint32_t found;                /**< BUDYK_ARC_* bits */
+    uint64_t data_size, metadata_size;
+    uint64_t compressed_size, uncompressed_size;   /**< of the blocks held, as held and as read */
+    /** Lookups a reader waits for, not a prefetch's. */
+    uint64_t demand_data_hits, demand_data_misses, demand_metadata_hits, demand_metadata_misses;
+    uint64_t throttles;                 /**< memory_throttle_count */
+    uint64_t l2_asize, l2_read_bytes, l2_write_bytes;
+    uint64_t l2_writes_error, l2_cksum_bad, l2_io_error;
+    uint32_t found;                     /**< BUDYK_ARC_* bits */
 } budyk_arcstats_c;
 #define BUDYK_ARC_SIZE      (1u << 0)
 #define BUDYK_ARC_C         (1u << 1)
@@ -729,8 +749,17 @@ typedef struct {
 #define BUDYK_ARC_L2_SIZE   (1u << 6)
 #define BUDYK_ARC_L2_HITS   (1u << 7)
 #define BUDYK_ARC_L2_MISSES (1u << 8)
+/** One bit for all the others: a field that is not there is 0. */
+#define BUDYK_ARC_OTHER     (1u << 9)
 /** The fields without which there is no reading. */
 #define BUDYK_ARC_NEEDED    (BUDYK_ARC_SIZE | BUDYK_ARC_HITS | BUDYK_ARC_MISSES)
+/** An arcstats field by its name: its bit, and where in budyk_arcstats_c
+ * its value goes. */
+typedef struct {
+    const char* name;
+    uint32_t    bit;
+    size_t      off;
+} budyk_arc_field_c;
 
 /** One dataset's counters as a collector read them, from its objset
  * kstat (Linux: `/proc/spl/kstat/zfs/<pool>/objset-0x<id>`, FreeBSD:
@@ -759,6 +788,7 @@ int budyk_collect_zfs_linux  (budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_det
 int budyk_collect_zfs_freebsd(budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_detail_c* d);
 /** What both platforms share (src/collector/zfs_common.c), exported for
  * the fixture tests and the fuzz target:
+ * - the arcstats fields it reads, *n of them;
  * - one line of Linux's arcstats ("name type value") into a: 1 if it
  *   was one of the fields, 0 if not or malformed;
  * - a pool's state kstat (`ONLINE\n`) into out: its first word, at
@@ -774,6 +804,7 @@ int budyk_collect_zfs_freebsd(budyk_zfs_ctx_c* ctx, budyk_sample_c* s, budyk_det
  *   '.' of a node's name as "%25" (kern_sysctl.c, sysctl_escape_name()),
  *   turned back here into out (cap bytes, cut to fit); a pool's name has
  *   no '%' of its own. */
+const budyk_arc_field_c* budyk_zfs_arc_fields(size_t* n);
 int  budyk_zfs_arcstats_line(const char* line, budyk_arcstats_c* a);
 void budyk_zfs_pool_state(const char* text, char out[16]);
 void budyk_zfs_arc_totals(budyk_zfs_ctx_c* ctx, const budyk_arcstats_c* a,

@@ -12,9 +12,9 @@
 #
 #   tests/smoke/upgrade.sh path/to/budyk path/to/older/budyk [port]
 #
-# CI passes the v0.6.4, v0.7.0, v0.8.12, v0.8.17, v0.8.18, v0.8.20 and
-# v0.8.22 Linux release binaries as the older one, and the build itself for the same
-# format.
+# CI passes the v0.6.4, v0.7.0, v0.8.12, v0.8.17, v0.8.18, v0.8.20,
+# v0.8.22 and v0.8.23 Linux release binaries as the older one, and the
+# build itself for the same format.
 
 set -eu
 BIN=${1:?usage: upgrade.sh path/to/budyk path/to/older/budyk [port]}

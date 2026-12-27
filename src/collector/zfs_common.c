@@ -7,6 +7,7 @@
 #include "core/sample_c.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,21 +18,40 @@ static int is_word(char c) {
     return is_digit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
 }
 
-int budyk_zfs_arcstats_line(const char* line, budyk_arcstats_c* a) {
-    static const struct {
-        const char* name;
-        uint32_t    bit;
-    } kFields[] = {
-        { "size",      BUDYK_ARC_SIZE },
-        { "c",         BUDYK_ARC_C },
-        { "c_min",     BUDYK_ARC_C_MIN },
-        { "c_max",     BUDYK_ARC_C_MAX },
-        { "hits",      BUDYK_ARC_HITS },
-        { "misses",    BUDYK_ARC_MISSES },
-        { "l2_size",   BUDYK_ARC_L2_SIZE },
-        { "l2_hits",   BUDYK_ARC_L2_HITS },
-        { "l2_misses", BUDYK_ARC_L2_MISSES },
+const budyk_arc_field_c* budyk_zfs_arc_fields(size_t* n) {
+#define FIELD(name, bit, member) { name, bit, offsetof(budyk_arcstats_c, member) }
+    static const budyk_arc_field_c kFields[] = {
+        FIELD("size",                   BUDYK_ARC_SIZE,      size),
+        FIELD("c",                      BUDYK_ARC_C,         c),
+        FIELD("c_min",                  BUDYK_ARC_C_MIN,     c_min),
+        FIELD("c_max",                  BUDYK_ARC_C_MAX,     c_max),
+        FIELD("hits",                   BUDYK_ARC_HITS,      hits),
+        FIELD("misses",                 BUDYK_ARC_MISSES,    misses),
+        FIELD("l2_size",                BUDYK_ARC_L2_SIZE,   l2_size),
+        FIELD("l2_hits",                BUDYK_ARC_L2_HITS,   l2_hits),
+        FIELD("l2_misses",              BUDYK_ARC_L2_MISSES, l2_misses),
+        FIELD("data_size",              BUDYK_ARC_OTHER,     data_size),
+        FIELD("metadata_size",          BUDYK_ARC_OTHER,     metadata_size),
+        FIELD("compressed_size",        BUDYK_ARC_OTHER,     compressed_size),
+        FIELD("uncompressed_size",      BUDYK_ARC_OTHER,     uncompressed_size),
+        FIELD("demand_data_hits",       BUDYK_ARC_OTHER,     demand_data_hits),
+        FIELD("demand_data_misses",     BUDYK_ARC_OTHER,     demand_data_misses),
+        FIELD("demand_metadata_hits",   BUDYK_ARC_OTHER,     demand_metadata_hits),
+        FIELD("demand_metadata_misses", BUDYK_ARC_OTHER,     demand_metadata_misses),
+        FIELD("memory_throttle_count",  BUDYK_ARC_OTHER,     throttles),
+        FIELD("l2_asize",               BUDYK_ARC_OTHER,     l2_asize),
+        FIELD("l2_read_bytes",          BUDYK_ARC_OTHER,     l2_read_bytes),
+        FIELD("l2_write_bytes",         BUDYK_ARC_OTHER,     l2_write_bytes),
+        FIELD("l2_writes_error",        BUDYK_ARC_OTHER,     l2_writes_error),
+        FIELD("l2_cksum_bad",           BUDYK_ARC_OTHER,     l2_cksum_bad),
+        FIELD("l2_io_error",            BUDYK_ARC_OTHER,     l2_io_error),
     };
+#undef FIELD
+    *n = sizeof(kFields) / sizeof(kFields[0]);
+    return kFields;
+}
+
+int budyk_zfs_arcstats_line(const char* line, budyk_arcstats_c* a) {
     if (line == NULL || a == NULL) return 0;
 
     /* "name type value": the name, a kstat data type (4 is uint64), the
@@ -55,24 +75,13 @@ int budyk_zfs_arcstats_line(const char* line, budyk_arcstats_c* a) {
     while (is_space(*end)) ++end;
     if (*end != '\0') return 0;
 
-    for (size_t i = 0; i < sizeof(kFields) / sizeof(kFields[0]); ++i) {
-        if (strlen(kFields[i].name) != name_len ||
-            memcmp(kFields[i].name, name, name_len) != 0) {
-            continue;
-        }
+    size_t n = 0;
+    const budyk_arc_field_c* f = budyk_zfs_arc_fields(&n);
+    for (size_t i = 0; i < n; ++i) {
+        if (strlen(f[i].name) != name_len || memcmp(f[i].name, name, name_len) != 0) continue;
         const uint64_t value = (uint64_t)v;
-        switch (kFields[i].bit) {
-        case BUDYK_ARC_SIZE:      a->size      = value; break;
-        case BUDYK_ARC_C:         a->c         = value; break;
-        case BUDYK_ARC_C_MIN:     a->c_min     = value; break;
-        case BUDYK_ARC_C_MAX:     a->c_max     = value; break;
-        case BUDYK_ARC_HITS:      a->hits      = value; break;
-        case BUDYK_ARC_MISSES:    a->misses    = value; break;
-        case BUDYK_ARC_L2_SIZE:   a->l2_size   = value; break;
-        case BUDYK_ARC_L2_HITS:   a->l2_hits   = value; break;
-        default:                  a->l2_misses = value; break;
-        }
-        a->found |= kFields[i].bit;
+        memcpy((char*)a + f[i].off, &value, sizeof(value));
+        a->found |= f[i].bit;
         return 1;
     }
     return 0;
@@ -106,6 +115,20 @@ void budyk_zfs_arc_totals(budyk_zfs_ctx_c* ctx, const budyk_arcstats_c* a,
     z->l2_hits_per_sec    = 0.0;
     z->l2_misses_per_sec  = 0.0;
     z->arc_hit_percent    = 100.0;
+    z->arc_data_size      = a->data_size;
+    z->arc_metadata_size  = a->metadata_size;
+    z->arc_compress_ratio = a->compressed_size > 0 && a->uncompressed_size > 0
+                          ? (double)a->uncompressed_size / (double)a->compressed_size : 1.0;
+    z->l2_device_size     = a->l2_asize;
+    z->l2_errors          = a->l2_writes_error + a->l2_cksum_bad + a->l2_io_error;
+    z->arc_demand_hits_per_sec   = 0.0;
+    z->arc_demand_misses_per_sec = 0.0;
+    z->arc_demand_hit_percent    = 100.0;
+    z->arc_throttles_per_sec     = 0.0;
+    z->l2_read_bytes_per_sec     = 0;
+    z->l2_write_bytes_per_sec    = 0;
+    const uint64_t demand_hits   = a->demand_data_hits + a->demand_metadata_hits;
+    const uint64_t demand_misses = a->demand_data_misses + a->demand_metadata_misses;
 
     /* A counter that went back: the module was unloaded and loaded again
      * between the reads (its counters start over). The same as a first
@@ -122,12 +145,28 @@ void budyk_zfs_arc_totals(budyk_zfs_ctx_c* ctx, const budyk_arcstats_c* a,
         z->l2_hits_per_sec    = (double)(a->l2_hits - ctx->l2_hits) / dt;
         z->l2_misses_per_sec  = (double)(a->l2_misses - ctx->l2_misses) / dt;
         if (dh + dm > 0.0) z->arc_hit_percent = 100.0 * dh / (dh + dm);
+        const uint64_t dns = now_ns - ctx->prev_ns;
+        const double demand_h = budyk_rate(demand_hits, &ctx->demand_hits, dns);
+        const double demand_m = budyk_rate(demand_misses, &ctx->demand_misses, dns);
+        z->arc_demand_hits_per_sec   = demand_h;
+        z->arc_demand_misses_per_sec = demand_m;
+        if (demand_h + demand_m > 0.0) {
+            z->arc_demand_hit_percent = 100.0 * demand_h / (demand_h + demand_m);
+        }
+        z->arc_throttles_per_sec  = budyk_rate(a->throttles, &ctx->throttles, dns);
+        z->l2_read_bytes_per_sec  = budyk_rate_u64(a->l2_read_bytes, &ctx->l2_read_bytes, dns);
+        z->l2_write_bytes_per_sec = budyk_rate_u64(a->l2_write_bytes, &ctx->l2_write_bytes, dns);
         ctx->baseline = 0;
     }
     ctx->hits      = a->hits;
     ctx->misses    = a->misses;
     ctx->l2_hits   = a->l2_hits;
     ctx->l2_misses = a->l2_misses;
+    ctx->demand_hits    = demand_hits;
+    ctx->demand_misses  = demand_misses;
+    ctx->throttles      = a->throttles;
+    ctx->l2_read_bytes  = a->l2_read_bytes;
+    ctx->l2_write_bytes = a->l2_write_bytes;
     ctx->prev_ns   = now_ns;
     ctx->has_prev  = 1;
 }

@@ -1594,7 +1594,14 @@ int main() {
                     "hits                            4    " + std::to_string(hits) + "\n"
                     "iohits                          4    999999\n"
                     "misses                          4    " + std::to_string(misses) + "\n"
-                    "demand_data_hits                4    424242\n"
+                    "demand_data_hits                4    " + std::to_string(hits / 2) + "\n"
+                    "demand_data_misses              4    " + std::to_string(misses / 2) + "\n"
+                    "prefetch_data_hits              4    424242\n"
+                    "compressed_size                 4    1000\n"
+                    "uncompressed_size               4    3000\n"
+                    "metadata_size                   4    555\n"
+                    "l2_cksum_bad                    4    2\n"
+                    "l2_io_error                     4    1\n"
                     "c                               4    3221225472\n"
                     "c_min                           4    1073741824\n"
                     "c_max                           4    8589934592\n"
@@ -1665,6 +1672,9 @@ int main() {
         assert(near(s->zfs.reads_per_sec, 12.0) && near(s->zfs.writes_per_sec, 20.0));
         assert(near(s->zfs.arc_hits_per_sec, 4000.0) && near(s->zfs.arc_misses_per_sec, 1000.0));
         assert(near(s->zfs.arc_hit_percent, 80.0) && near(s->zfs.l2_hits_per_sec, 20.0));
+        assert(near(s->zfs.arc_demand_hits_per_sec, 2000.0) && near(s->zfs.arc_demand_hit_percent, 80.0));
+        assert(near(s->zfs.arc_compress_ratio, 3.0) && s->zfs.arc_metadata_size == 555);
+        assert(s->zfs.l2_errors == 3 && s->zfs.arc_data_size == 0);     // a field not there is 0
 
         fx.file("spl/kstat/zfs/arcstats", "hits 4 5\nsize 4 1\n");    // no misses
         s->timestamp_nanos += 1000000000ULL;

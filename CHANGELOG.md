@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **More of the ARC and the L2ARC** in the `zfs` group, on Linux and
+  FreeBSD: `arc_data_size` and `arc_metadata_size`;
+  `arc_compress_ratio`; `arc_demand_hits_per_sec`,
+  `arc_demand_misses_per_sec` and `arc_demand_hit_percent`, the lookups
+  something waited for, without the prefetches that make
+  `arc_hit_percent` look better or worse than what applications see;
+  `arc_throttles_per_sec`, the writes held back because memory was
+  short; `l2_device_size`, `l2_read_bytes_per_sec`,
+  `l2_write_bytes_per_sec` and `l2_errors`, what the cache devices hold,
+  read, write and fail at. They are in the rules, the JSON, `/metrics`
+  (`budyk_zfs_arc_demand_hit_percent`, `budyk_zfs_l2arc_errors` and
+  more) and the hint of the dashboard's ZFS row. They come from the
+  arcstats budyk reads already.
+
+### Changed
+
+- The records grow to 918 bytes (codec v15). Rings of older releases are
+  converted on start, and 0.8.23 refuses the new ones. A ring of the same
+  size holds 10 % fewer records.
+
 ## [0.8.23] — 2026-12-26
 
 NVIDIA GPUs, read through the driver's `nvidia-smi` and off by default:
