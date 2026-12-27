@@ -157,7 +157,7 @@ jobs:
   # Cross-compiled for FreeBSD with clang and lld (cmake/toolchains/),
   # against the sysroot of 14.5, the oldest supported 14.x: the static
   # release configuration, tests included, for amd64 and aarch64. The
-  # FreeBSD workflow runs the amd64 binary on FreeBSD 15.1; the aarch64
+  # FreeBSD workflow runs the amd64 binary on FreeBSD 15.x; the aarch64
   # binary and unit tests run here, in an emulated arm64 FreeBSD 14.5.
   freebsd-cross:
     # The compiler is clang 18, the toolchain's first choice (clang 21 when
@@ -218,7 +218,7 @@ jobs:
 
       - name: Start a FreeBSD arm64 (emulated) VM
         if: matrix.arch == 'aarch64'
-        uses: cross-platform-actions/action@v1.8.0
+        uses: cross-platform-actions/action@v1.9.0
         timeout-minutes: 20
         with:
           operating_system: freebsd

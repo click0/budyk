@@ -8,7 +8,7 @@
 #   cmake -B build-freebsd --toolchain cmake/toolchains/freebsd-ARCH.cmake \
 #         -DFREEBSD_SYSROOT=DIR
 #
-# VERSION is a FreeBSD release (14.5, 15.1, ...), ARCH amd64 or aarch64.
+# VERSION is a FreeBSD release (14.5, 15.2, ...), ARCH amd64 or aarch64.
 # DIR gets the release's headers and libraries (/usr/include, /usr/lib and
 # /lib of base.txz), and in usr/local the static libyaml, Lua and Argon2
 # budyk links: the budyk-static-deps archive for that major and machine

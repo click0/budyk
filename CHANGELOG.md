@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **FreeBSD 15.2**, released on 15 December 2026: CI builds and tests
+  budyk on it beside 14.5 and 15.1, and a release has files built on it,
+  `budyk-<version>-freebsd15.2-amd64.tar.gz` and its `-debug` variant.
+  15.1 stays: it is supported until 31 March 2027.
+
 ## [0.9.0] — 2026-12-27
 
 ZFS pools, disks and datasets, read through `zpool` and `zfs` and off by

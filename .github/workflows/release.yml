@@ -1,7 +1,8 @@
 name: Release binaries
 
-# Builds release tarballs for Linux (x86_64), FreeBSD amd64 (14.5, 15.1) and
-# FreeBSD aarch64 (14.5, cross-compiled), and publishes them as a release:
+# Builds release tarballs for Linux (x86_64), FreeBSD amd64 (14.5, 15.1,
+# 15.2) and FreeBSD aarch64 (14.5, cross-compiled), and publishes them as a
+# release:
 #
 #   * Run workflow on main with `tag` vX.Y.Z (the usual way after 0.8.9:
 #     the session starts it through the API once the release PR is merged,
@@ -242,8 +243,8 @@ jobs:
           retention-days: 14
 
   # ----------------------------------------------------------------------
-  # 3. FreeBSD amd64 matrix (14.5 / 15.1, the oldest supported release
-  #    of each branch) — Release + RelWithDebInfo.
+  # 3. FreeBSD amd64 matrix (14.5, the oldest supported 14.x, and the
+  #    supported 15.x, 15.1 and 15.2) — Release + RelWithDebInfo.
   #    Both variants built inside the same VM run to avoid paying the
   #    cross-platform-actions boot cost twice.
   # ----------------------------------------------------------------------
@@ -254,7 +255,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        freebsd-version: ['14.5', '15.1']
+        freebsd-version: ['14.5', '15.1', '15.2']
     name: FreeBSD ${{ matrix.freebsd-version }} amd64
     steps:
       - uses: actions/checkout@v5
@@ -263,7 +264,7 @@ jobs:
           persist-credentials: false
 
       - name: Start a FreeBSD VM
-        uses: cross-platform-actions/action@v1.8.0
+        uses: cross-platform-actions/action@v1.9.0
         timeout-minutes: 10
         with:
           operating_system: freebsd
@@ -451,7 +452,7 @@ jobs:
       # The build trees are gone, so the VM gets the sources, the tarballs
       # and the binary under test only.
       - name: Start a FreeBSD arm64 (emulated) VM
-        uses: cross-platform-actions/action@v1.8.0
+        uses: cross-platform-actions/action@v1.9.0
         timeout-minutes: 20
         with:
           operating_system: freebsd
@@ -524,7 +525,7 @@ jobs:
       # a release whose packages sat in a subdirectory of the artifact
       # was published with no files, and the dry run had passed (the
       # publish job is skipped there).
-      - name: The release's 20 files are here
+      - name: The release's 24 files are here
         working-directory: dist
         run: |
           set -eu
@@ -535,7 +536,7 @@ jobs:
             [ "$c" -gt 0 ] || { echo "::error::no file matches dist/$p"; exit 1; }
             n=$((n + c))
           done
-          [ "$n" -eq 20 ] || { echo "::error::$n release files, not 20"; exit 1; }
+          [ "$n" -eq 24 ] || { echo "::error::$n release files, not 24"; exit 1; }
 
   # ----------------------------------------------------------------------
   # 6. Publish the GitHub Release: a tag push, or the `tag` input (the

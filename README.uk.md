@@ -160,13 +160,14 @@ budyk serve (один процес на сервер)
 ### Готові бінарні файли
 
 До кожного [релізу](https://github.com/click0/budyk/releases) додаються
-статичні бінарні файли для Linux amd64, FreeBSD 14.5 / 15.1 amd64 і
-FreeBSD aarch64:
+статичні бінарні файли для Linux amd64, FreeBSD 14.5 / 15.1 / 15.2 amd64
+і FreeBSD aarch64:
 
 ```
 budyk-<версія>-linux-amd64.tar.gz
 budyk-<версія>-freebsd14.5-amd64.tar.gz
 budyk-<версія>-freebsd15.1-amd64.tar.gz
+budyk-<версія>-freebsd15.2-amd64.tar.gz
 budyk-<версія>-freebsd14.5-aarch64.tar.gz
 ```
 
@@ -251,8 +252,8 @@ CI будує його на кожен push і зберігає як артеф�
 install clang-18 lld-18 llvm-18`, типовий для Ubuntu 24.04), а якщо його
 немає — clang 21 (`-DBUDYK_FREEBSD_CLANG_VERSIONS=21` ставить 21 першим).
 libc++ у sysroot підтримує лише Clang свого релізу і попереднього: libc++
-19 у 15.1 приймає 18, а libc++ 21 у 14.5 вимагає 20 або новіший, і крок
-configure попереджає, коли clang старіший.
+19 у 15.1 приймає 18, а libc++ 21 у 14.5 і 15.2 вимагає 20 або новіший,
+і крок configure попереджає, коли clang старіший.
 
 ```sh
 cmake/toolchains/freebsd-sysroot.sh 14.5 aarch64 ~/sysroot-14.5-aarch64
@@ -267,7 +268,8 @@ budyk-static-deps, перевірені за SHA-256, який закріплю�
 `cmake/static-deps.sh`. Бінарник, зібраний для 14.5, працює на новіших
 14.x і на 15.x.
 Тести збираються, але запускаються лише на FreeBSD; CI запускає
-smoke-скрипти з крос-зібраним бінарником amd64 на FreeBSD 15.1.
+smoke-скрипти з крос-зібраним бінарником amd64 на FreeBSD 15.1 і
+15.2.
 
 ### Запуск як служби
 
@@ -280,7 +282,8 @@ smoke-скрипти з крос-зібраним бінарником amd64 н�
   `budyk_config`, `budyk_user`, `budyk_group` і `budyk_args` (додаткові
   параметри для `budyk serve`, наприклад `--enable-exec`); журнал budyk
   іде в syslog (`/var/log/messages`). `addons/freebsd/test-port.sh`
-  збирає, встановлює і запускає його повністю, як CI на 14.5 і 15.1.
+  збирає, встановлює і запускає його повністю, як CI на 14.5, 15.1
+  і 15.2.
 - **Linux:** пакети вище встановлюють захищений systemd-юніт; для
   бінарного файлу, встановленого вручну, він лежить у
   [`addons/linux/budyk.service`](addons/linux/budyk.service). Юніт
@@ -1152,7 +1155,8 @@ scrape_configs:
 
 ## Платформи
 
-- **FreeBSD 14.5, 15.1:** основна платформа, збирається і тестується в CI.
+- **FreeBSD 14.5, 15.1, 15.2:** основна платформа, збирається і
+  тестується в CI.
 - **FreeBSD aarch64:** крос-компілюється; перед публікацією релізний
   бінарник проходить smoke-скрипти в емульованій arm64 FreeBSD 14.5.
 - **Linux:** збирається і тестується в CI на Ubuntu.
