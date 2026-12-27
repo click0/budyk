@@ -476,6 +476,31 @@ int main() {
         assert(budyk_collect_netstat_freebsd(nullptr, &s) != 0);
     }
 
+    // 13a. budyk_freebsd_read_stats(): a struct shorter than the kernel's
+    //      (a build for an older FreeBSD) gets its own part, nothing past
+    //      it is written; one longer is zeros after the kernel's; a kernel
+    //      with less than what is needed is refused.
+    {
+        uint64_t words = 0;
+        size_t len = 0;
+        assert(sysctlbyname("net.inet.tcp.stats", nullptr, &len, nullptr, 0) == 0);
+        words = len / sizeof(uint64_t);
+        assert(words > 40 && words < 500);
+        std::vector<uint64_t> full(words), part(words, ~0ull), more(words + 8, ~0ull);
+        const char* name = "net.inet.tcp.stats";
+        assert(budyk_freebsd_read_stats(name, full.data(), len, len) == 0);
+        assert(budyk_freebsd_read_stats(name, part.data(), len - 16, 280) == 0);
+        assert(part[words - 1] == ~0ull && part[words - 2] == ~0ull);
+        for (size_t i = 0; i < 35; ++i) assert(part[i] >= full[i]);   // counters: they only grow
+        assert(budyk_freebsd_read_stats(name, more.data(), len + 64, len) == 0);
+        for (size_t i = 0; i < 35; ++i) assert(more[i] >= part[i]);
+        for (size_t i = words; i < words + 8; ++i) assert(more[i] == 0);
+        assert(budyk_freebsd_read_stats(name, full.data(), len, len + 8) == -EPROTO);
+        assert(budyk_freebsd_read_stats("net.inet.budyk.stats", full.data(), len, 8) == -ENOENT);
+        assert(budyk_freebsd_read_stats(nullptr, full.data(), len, 8) == -EINVAL);
+        assert(budyk_freebsd_read_stats(name, nullptr, len, 8) == -EINVAL);
+    }
+
     // 13b. budyk_freebsd_icmp_totals(): a 64-bit kernel's counters, one a
     //      field of struct icmpstat, and a 32-bit kernel's (i386, armv7),
     //      one for each pair of fields, where the group was left out. The

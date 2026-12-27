@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system could start no process any more. It asks now, on every FreeBSD.
   0.8.22 to 0.9.0 do this on 15.2; there,
   `sysctl kern.pdfork_implicit_nowaitpid=1` stops it.
+- **TCP counters on FreeBSD 15.x of a budyk built on 14.5.** The kernel's
+  `struct tcpstat` is longer on 15.x, and the read of a shorter one
+  failed: no connections, segments or retransmits, `tcp.present` false,
+  and nothing in the log. This was so for the release's `freebsd14.5`
+  files, amd64 and aarch64, on a 15.x host. budyk now takes whatever
+  length the kernel has.
 
 ## [0.9.0] — 2026-12-27
 
