@@ -3,6 +3,7 @@
 #include "core/metric_set.h"
 #include "rules/lua_engine.h"
 #include "rules/alert.h"
+#include "rules/cpu_meter.h"
 #include "rules/freeze.h"
 
 extern "C" {
@@ -2782,6 +2783,20 @@ int main() {
         assert(big.cpu_limit_ns() == 4 * limit);
         big.shutdown();
         e.shutdown();
+    }
+
+    // 45c2. A thread's CPU clock that steps back, as FreeBSD's may, counts
+    //       as nothing: the difference, unsigned, was past every limit
+    //       and stopped a rule of a few ms.
+    {
+        CpuMeter m;
+        m.begin(5'000'000);
+        assert(m.total_ns() == 0 && m.read(5'000'400) == 400);
+        assert(m.read(1'000'000) == 0 && m.total_ns() == 400);     // 4 ms back
+        assert(m.read(1'000'250) == 250 && m.total_ns() == 650);   // on from there
+        assert(m.read(1'000'250) == 0 && m.total_ns() == 650);
+        m.begin(10);
+        assert(m.total_ns() == 0 && m.read(0) == 0 && m.read(7) == 7 && m.total_ns() == 7);
     }
 
     // 45d. The hook's interval follows the work: while comparisons of

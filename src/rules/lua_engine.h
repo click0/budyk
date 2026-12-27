@@ -4,6 +4,7 @@
 #include "core/sample.h"
 #include "core/sample_c.h"
 #include "rules/alert.h"
+#include "rules/cpu_meter.h"
 #include "rules/worker.h"
 #include "security/file_watcher.h"
 
@@ -354,8 +355,7 @@ private:
     uint64_t                 instructions_used_ = 0;
     size_t                   alloc_bytes_       = 0;   ///< allocated, not yet charged
     int                      hook_interval_     = 0;   ///< the count hook's, now
-    uint64_t                 call_cpu_ns_       = 0;   ///< the thread's CPU time at begin_call()
-    uint64_t                 hook_cpu_ns_       = 0;   ///< and at the last hook
+    CpuMeter                 cpu_;                     ///< the thread's CPU time, since begin_call()
     uint64_t                 clock_reads_       = 0;   ///< by the hook, since begin_call()
     size_t                   memory_limit_      = kDefaultMemoryLimit;
     size_t                   memory_used_       = 0;

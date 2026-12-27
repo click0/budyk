@@ -51,6 +51,16 @@ if [ "$OS" = Linux ]; then
         [ "$i" -lt 50 ] || skip "the zfs module has no arcstats"
         sleep 0.1
     done
+    # budyk, not root here, runs zpool(8), and OpenZFS's udev rule opens
+    # /dev/zfs to every user. A module loaded in the second its package
+    # was unpacked is there before udevd has read the rule (it looks for
+    # new ones every 3 s): /dev/zfs stayed root's alone, until the rule is
+    # applied to it once more.
+    if ! { [ -r /dev/zfs ] && [ -w /dev/zfs ]; }; then
+        ls -l /dev/zfs
+        $SUDO udevadm trigger --action=change --settle /dev/zfs || true
+    fi
+    ls -l /dev/zfs
 else
     kldstat -q -m zfs || $SUDO kldload zfs 2> /dev/null || skip "cannot load zfs.ko"
 fi
@@ -191,7 +201,7 @@ EOF
 VDEVS=
 if zpool get -H -p -o value state "$POOL" mirror-0 > /dev/null 2>&1; then VDEVS=1; fi
 vdevs() {
-    python3 - "$PORT" "$POOL" "$DIR" "$1" "$VDEVS" <<'EOF'
+    python3 - "$PORT" "$POOL" "$DIR" "$1" "$VDEVS" <<'EOF' && return 0
 import json, subprocess, sys, time, urllib.parse, urllib.request
 
 port, pool, top, what, vdevs = sys.argv[1:6]
@@ -270,6 +280,9 @@ while True:
         sys.exit(1)
     time.sleep(0.5)
 EOF
+    echo "budyk's log:"
+    tail -n 30 "$DIR/log"
+    exit 1
 }
 
 echo "== $POOL created"

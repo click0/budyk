@@ -44,6 +44,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   converted on start, and 0.8.23 refuses the new ones. A ring of the same
   size holds 18 % fewer records.
 
+### Fixed
+
+- **A rule stopped for a CPU time it had not used** (FreeBSD). Where the
+  CPU's ticks have no fixed rate, the kernel corrects the rate now and
+  then, and a thread's CPU time then steps back. budyk took the
+  difference for a huge one: a rule that ran for a few ms failed on that
+  tick with `CPU time limit of 1000 ms exceeded`. A step back now counts
+  as nothing.
+
 ## [0.8.23] — 2026-12-26
 
 NVIDIA GPUs, read through the driver's `nvidia-smi` and off by default:
