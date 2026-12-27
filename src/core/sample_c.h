@@ -955,9 +955,10 @@ typedef struct {
     budyk_jail_net_c* net_prev;
     uint32_t nnet_prev;
     /** The traffic helper (budyk_jail_net_start()): FreeBSD's process
-     * descriptor and the socket to it, while net_on is set. */
+     * descriptor, its pid and the socket to it, while net_on is set. */
     int      net_on;
     int      net_pd;
+    int      net_pid;                   /**< to reap it by */
     int      net_sock;
     /** Its reply, being read: `net_seq` the request it answers,
      * `net_got` bytes so far in net_buf, while net_owed is set. */

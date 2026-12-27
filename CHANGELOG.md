@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `budyk-<version>-freebsd15.2-amd64.tar.gz` and its `-debug` variant.
   15.1 stays: it is supported until 31 March 2027.
 
+### Fixed
+
+- **Zombies on FreeBSD 15.2.** Where budyk runs as root beside VNET jails,
+  a short-lived process reads each one's traffic. From 15.2 on the
+  kernel keeps such a process as a zombie until its parent asks for it,
+  which budyk did not: every read left one per VNET jail, until the
+  system could start no process any more. It asks now, on every FreeBSD.
+  0.8.22 to 0.9.0 do this on 15.2; there,
+  `sysctl kern.pdfork_implicit_nowaitpid=1` stops it.
+
 ## [0.9.0] — 2026-12-27
 
 ZFS pools, disks and datasets, read through `zpool` and `zfs` and off by

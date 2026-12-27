@@ -28,6 +28,7 @@
 #     host's network stack, has none; a rule on them raises its alert,
 #     /metrics has them, the L2 history too;
 #   - the helper that reads them is budyk's child, cannot be traced,
+#     leaves no zombie (each read's child was one from FreeBSD 15.2 on),
 #     keeps no removed jail dying, ends with budyk killed (SIGKILL) and
 #     is not kept where no level reads jails.list.
 # On Linux the group is there with present false and no list. FreeBSD
@@ -514,6 +515,14 @@ EOF
     F2=$(ps -o flags2= -p "$HELPER" | tr -d ' ')
     if [ $((0x$F2 & 2)) -eq 0 ]; then echo "FAIL: the helper can be traced (flags2 $F2)"; exit 1; fi
     echo "ok   the helper: $(ps -ww -o command= -p "$HELPER"), not to be traced (flags2 $F2)"
+    # Some ten reads were made by now; one child may be ending just now.
+    Z=$(ps -ax -o ppid= -o stat= | awk -v h="$HELPER" '$1 == h && $2 ~ /^Z/ { n++ } END { print n + 0 }')
+    if [ "$Z" -gt 1 ]; then
+        echo "FAIL: the helper left $Z zombies"
+        ps -ax -o pid,ppid,jid,stat,command | awk -v h="$HELPER" 'NR == 1 || $2 == h'
+        exit 1
+    fi
+    echo "ok   no zombie of the helper's"
 fi
 
 echo "== $B removed"
