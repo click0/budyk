@@ -580,6 +580,26 @@ void bind_vdevs(lua_State* L, int zpool_idx, const budyk_detail_c* d) {
     lua_pop(L, 2);
 }
 
+void bind_spaces(lua_State* L, int zpool_idx, const budyk_detail_c* d) {
+    push_collection(L, zpool_idx, "zpool.datasets", "datasets", has(d, budyk::kDetailSpaces));
+    const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
+    for (uint32_t i = 0; d != nullptr && i < d->nspaces; ++i) {
+        const budyk_dataset_space_c& x = d->spaces[i];
+        lua_pushstring(L, x.name);
+        push_item(L, items, data, "zpool.datasets");
+        set_boolean(L, "volume", x.volume != 0);
+        set_integer(L, "used",              static_cast<lua_Integer>(x.used));
+        set_integer(L, "available",         static_cast<lua_Integer>(x.available));
+        set_number (L, "used_percent",      budyk_dataset_used_percent(&x));
+        set_integer(L, "referenced",        static_cast<lua_Integer>(x.referenced));
+        set_integer(L, "used_by_snapshots", static_cast<lua_Integer>(x.used_by_snapshots));
+        set_integer_if(L, "quota", x.quota != 0, x.quota);
+        lua_pop(L, 1);
+    }
+    drop_stale_items(L, items, data);
+    lua_pop(L, 2);
+}
+
 void bind_gpus(lua_State* L, int gpu_idx, const budyk_detail_c* d) {
     push_collection(L, gpu_idx, "gpu.devices", "devices", has(d, budyk::kDetailGpus));
     const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
@@ -931,9 +951,13 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     set_number (L, "reads_per_sec",             s.zpool.reads_per_sec);
     set_number (L, "writes_per_sec",            s.zpool.writes_per_sec);
     set_integer(L, "errors",                    static_cast<lua_Integer>(s.zpool.errors));
+    set_integer_if(L, "dataset_count",            s.zpool.datasets_read, s.zpool.dataset_count);
+    set_number_if (L, "max_dataset_used_percent", s.zpool.datasets_read, s.zpool.max_dataset_used_percent);
+    set_integer_if(L, "used_by_snapshots",        s.zpool.datasets_read, s.zpool.used_by_snapshots);
     set_boolean(L, "present",                   s.zpool.present);
     bind_zpools(L, -1, d);
     bind_vdevs(L, -1, d);
+    bind_spaces(L, -1, d);
     lua_pop(L, 1);
 
     lua_pushnumber(L, s.uptime_seconds);

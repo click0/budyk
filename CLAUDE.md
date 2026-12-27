@@ -175,6 +175,16 @@ the code still differ, the code wins and this file says how.
   run, and the first after ticks that did not read the group, is a
   baseline (`Outcome::baseline`: the next run within 2 s). A vdev's name
   is `pool/vdev` (`tank/sda`; a path too long keeps its end).
+  The datasets' space comes in the same run, after the pools
+  (`Job::read_datasets()`: `zfs list -H -p -t filesystem,volume -o
+  kZfsListColumns`, `zfs_parse_list()`; `collection.zpool.datasets`,
+  `zfs_path`): the list is `zpool.datasets` to the rules, but
+  `dataset_space` in the JSON and `/api/detail` (`datasets` there is the
+  `zfs` group's I/O), `DetailKind::Space`, `budyk_detail_c::spaces`. A
+  `zfs` that fails is a warning: the pools stay, the totals
+  (`ZpoolStats::datasets_read` false) are null, nil, no series, and
+  `kDetailSpaces` is left out of `collected`; one that took longer than
+  the run may is not run again for 10 minutes.
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -247,7 +257,7 @@ the code still differ, the code wins and this file says how.
   in order there: `count_unindexed()` and the reader allow them). An L2
   or L1 tick stores the lists it collected (L1's `standard`: none, so an
   idle host writes nothing); finer ticks are folded by
-  `DetailAggregator` (means, the fullest filesystem, a pool's and a
+  `DetailAggregator` (means, the fullest filesystem and dataset, a pool's and a
   vdev's worst state, a jail's means and most processes, the top processes by mean
   CPU and largest RSS), driven in `DetailStore::store()` as
   `TierManager::store()` drives its folds, right after it in the tick;
@@ -389,7 +399,7 @@ There is no event-loop library (no libuv, kqueue or epoll). The daemon is:
 - **The program readers** (`ProgramReader`, `src/daemon/program_reader.*`:
   `GpuReader`'s and `ZpoolReader`'s, each only with its `collection`
   section on and a level that reads the group): a thread each, which runs
-  the program (`nvidia-smi`, `zpool`), 20 s a run at most, through
+  the program (`nvidia-smi`; `zpool`, then `zfs`), 20 s a run at most, through
   `exec_command()`, its output taken off a pipe as it comes
   (`ExecOptions::on_wait`). Before each sleep the loop tells it
   when the next tick that reads the group is (`expect()`, 0 for none);
@@ -461,8 +471,8 @@ src/daemon/        — the daemon: serve.cpp (loop, signals, reload, shutdown),
                      a socket), collect.cpp (C collectors → Sample),
                      suggester.cpp (the dashboard's suggest-rules child),
                      program_reader.cpp (a thread that runs a program for a
-                     group), gpu_reader.cpp and zpool_reader.cpp (nvidia-smi
-                     and zpool on it)
+                     group), gpu_reader.cpp and zpool_reader.cpp (nvidia-smi,
+                     zpool and zfs on it)
 src/cli/           — the one-shot commands: hash-password, suggest-rules,
                      watch-files, tui, fsck (fsck.cpp)
 src/main.cpp       — dispatch only
@@ -532,7 +542,8 @@ tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two
                                          # a dataset's 32 MiB written and read against
                                          # its objset kstat, a rule's alert, its history;
                                          # the zpool group against zpool list and get, a
-                                         # file overwritten and scrubbed for its errors
+                                         # file overwritten and scrubbed for its errors;
+                                         # zpool.datasets against zfs list
 tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one VNET)
                                          # against jls(8) and ps(1), a busy loop's CPU,
                                          # a rule's alert, the history; RACCT: why none,
@@ -543,8 +554,9 @@ tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one
 tests/smoke/gpu.sh build/src/budyk       # collection.gpu against a stand-in nvidia-smi: its
                                          # values everywhere, the ticks on time, a driver
                                          # gone, one that hangs, off and unread
-tests/smoke/zpool.sh build/src/budyk     # collection.zpool against a stand-in zpool: values,
-                                         # rates, history, no vdev properties, a failure
+tests/smoke/zpool.sh build/src/budyk     # collection.zpool against a stand-in zpool and zfs:
+                                         # values, rates, history, no vdev properties, zfs's
+                                         # failure and zpool's, no datasets
 tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
                                          # the API; scrapes leave an idle budyk at L1;
                                          # the token with a password, too short a token
@@ -699,7 +711,7 @@ The gates a local build does not show:
    converted on start (`convert_ring()`, tests/smoke/upgrade.sh against
    v0.6.4, v0.7.0, v0.8.12, v0.8.17, v0.8.18, v0.8.20, v0.8.22 and v0.8.23, and against the
    build itself: rings of the same record format are used as they are;
-   codec v16, 1014-byte records, since the zpool group). On start
+   codec v17, 1038-byte records, since the datasets' space). On start
    `TierManager::init()` also counts in a record that reached its slot but
    not the index (`count_unindexed()`), so a daemon crash loses no stored
    record (`tests/smoke/crash.sh`, `fsck.sh`). `budyk serve` holds an

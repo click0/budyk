@@ -151,6 +151,10 @@ static Sample make_sample() {
     s.zpool.reads_per_sec             = 1500.5;
     s.zpool.writes_per_sec            = 2500.25;
     s.zpool.errors                    = 17;
+    s.zpool.dataset_count             = 41;
+    s.zpool.max_dataset_used_percent  = 99.5;
+    s.zpool.used_by_snapshots         = 7ULL << 40;
+    s.zpool.datasets_read             = true;
     s.zpool.present                   = true;
     s.groups                    = kGroupsAll & ~kGroupThermal;
     s.uptime_seconds         = 123456.789;
@@ -279,6 +283,9 @@ static void assert_samples_equal(const Sample& a, const Sample& b) {
     assert(a.zpool.write_bytes_per_sec == b.zpool.write_bytes_per_sec);
     assert(bitwise_eq(a.zpool.reads_per_sec, b.zpool.reads_per_sec));
     assert(bitwise_eq(a.zpool.writes_per_sec, b.zpool.writes_per_sec));
+    assert(a.zpool.dataset_count == b.zpool.dataset_count && a.zpool.datasets_read == b.zpool.datasets_read);
+    assert(bitwise_eq(a.zpool.max_dataset_used_percent, b.zpool.max_dataset_used_percent));
+    assert(a.zpool.used_by_snapshots == b.zpool.used_by_snapshots);
     assert(a.fs.count == b.fs.count && a.fs.present == b.fs.present);
     assert(bitwise_eq(a.fs.max_used_percent,        b.fs.max_used_percent));
     assert(bitwise_eq(a.fs.max_inodes_used_percent, b.fs.max_inodes_used_percent));
@@ -295,7 +302,7 @@ int main() {
     // 1. Roundtrip — populated struct
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         assert(len == enc_size);
@@ -309,7 +316,7 @@ int main() {
     {
         Sample in{};
         in.level = Level::L1;
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         Sample out{};
@@ -328,7 +335,7 @@ int main() {
         in.load.avg_1m       = 1e300;
         in.load.avg_5m       = -1e-300;
         in.uptime_seconds    = 0.0;
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         Sample out{};
@@ -347,7 +354,7 @@ int main() {
     // 5. Corrupt magic — rejected
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         buf[0] ^= 0xFF;
@@ -358,7 +365,7 @@ int main() {
     // 6. Unsupported version — rejected
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         buf[8] = 0xEE; // version byte
@@ -370,7 +377,7 @@ int main() {
     //    (kFirstCustomLevel..kMaxLevelId) decode; 0 and above-max don't.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         Sample out{};
@@ -390,7 +397,7 @@ int main() {
     {
         Sample in{};
         in.level = Level::L1;
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  len = 0;
         assert(sample_encode(nullptr, buf, sizeof(buf), &len) != 0);
         assert(sample_encode(&in, nullptr, sizeof(buf), &len) != 0);
@@ -404,7 +411,7 @@ int main() {
     // 9. Short buffer on decode — rejected
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         Sample out{};
@@ -414,7 +421,7 @@ int main() {
     // 10. Encoding is deterministic — same input ⇒ identical bytes
     {
         Sample in = make_sample();
-        uint8_t a[1024] = {0}, b[1024] = {0};
+        uint8_t a[2048] = {0}, b[2048] = {0};
         size_t la = 0, lb = 0;
         assert(sample_encode(&in, a, sizeof(a), &la) == 0);
         assert(sample_encode(&in, b, sizeof(b), &lb) == 0);
@@ -470,7 +477,7 @@ int main() {
     //      version=2) decodes successfully; proc + entropy zeroed.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
         buf[8] = 2;                            // version 4 → 2
@@ -493,7 +500,7 @@ int main() {
     //      entropy + self zeroed.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
         buf[8] = 3;                            // version 5 → 3
@@ -512,7 +519,7 @@ int main() {
     //      self + thermal zeroed.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
         buf[8] = 4;                            // version 6 → 4
@@ -531,7 +538,7 @@ int main() {
     //      thermal zeroed.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
         buf[8] = 5;                            // version 7 → 5
@@ -548,7 +555,7 @@ int main() {
     //      file_watch zeroed.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
         buf[8] = 6;                            // version 8 → 6
@@ -566,16 +573,16 @@ int main() {
     // 11g. v7 backward compat (budyk 0.6) — version=7, length 256. The
     //      v7 fields parsed; what v8 adds is zero, with no present flag,
     //      and groups says what a v7 record carried. One byte short of
-    //      v16 is rejected.
+    //      v17 is rejected.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        assert(full == 1000 && buf[8] == 16);
+        assert(full == 1024 && buf[8] == 17);
         Sample out{};
         assert(sample_decode(buf, full - 1, &out) != 0);
-        buf[8] = 7;                            // version 16 → 7
+        buf[8] = 7;                            // version 17 → 7
         constexpr size_t kV7Size = 256;
         out.tcp.present = true;
         out.proc.zombie = 99;
@@ -587,7 +594,7 @@ int main() {
         assert(out.tcp.established == 0 && out.fs.max_used_percent == 0.0);
         assert(out.groups == kGroupsV7);
         assert(!out.icmp.present && out.icmp.in_msgs_per_sec == 0.0);
-        buf[8] = 17;                           // a version from the future
+        buf[8] = 18;                           // a version from the future
         assert(sample_decode(buf, full, &out) != 0);
     }
 
@@ -598,10 +605,10 @@ int main() {
     {
         Sample in = make_sample();
         in.groups = kGroupsAll & ~uint32_t(kGroupIcmp) & ~uint32_t(kGroupThermal);
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 8;                            // version 16 → 8
+        buf[8] = 8;                            // version 17 → 8
         constexpr size_t kV8Size = 488;
         Sample out{};
         out.icmp.present = true;
@@ -620,10 +627,10 @@ int main() {
     {
         Sample in = make_sample();
         in.groups = kGroupsAll & ~uint32_t(kGroupCgroup) & ~uint32_t(kGroupZfs);
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 9;                            // version 16 → 9
+        buf[8] = 9;                            // version 17 → 9
         constexpr size_t kV9Size = 528;
         Sample out{};
         out.cgroup.present      = true;
@@ -642,10 +649,10 @@ int main() {
     {
         Sample in = make_sample();
         in.groups = kGroupsAll & ~uint32_t(kGroupZfs);
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 10;                           // version 16 → 10
+        buf[8] = 10;                           // version 17 → 10
         constexpr size_t kV10Size = 592;
         Sample out{};
         out.zfs.present  = true;
@@ -667,10 +674,10 @@ int main() {
     {
         Sample in = make_sample();
         in.groups = kGroupsAll & ~uint32_t(kGroupJails);
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 11;                           // version 16 → 11
+        buf[8] = 11;                           // version 17 → 11
         constexpr size_t kV11Size = 688;
         Sample out{};
         out.jails.present     = true;
@@ -690,10 +697,10 @@ int main() {
     //      group, zero. One byte short of v12 is rejected.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 12;                           // version 16 → 12
+        buf[8] = 12;                           // version 17 → 12
         constexpr size_t kV12Size = 720;
         Sample out{};
         out.zfs.datasets           = 7;
@@ -717,10 +724,10 @@ int main() {
     {
         Sample in = make_sample();
         in.groups = kGroupsAll & ~uint32_t(kGroupGpu);
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 13;                           // version 16 → 13
+        buf[8] = 13;                           // version 17 → 13
         constexpr size_t kV13Size = 760;
         Sample out{};
         out.gpu.present     = true;
@@ -743,10 +750,10 @@ int main() {
     {
         Sample in = make_sample();
         in.groups = kGroupsAll;
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 14;                           // version 16 → 14
+        buf[8] = 14;                           // version 17 → 14
         constexpr size_t kV14Size = 816;
         Sample out = in;
         assert(sample_decode(buf, kV14Size - 1, &out) != 0);
@@ -768,10 +775,10 @@ int main() {
     {
         Sample in = make_sample();
         in.groups = kGroupsAll & ~uint32_t(kGroupZpool);
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  full = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
-        buf[8] = 15;                           // version 16 → 15
+        buf[8] = 15;                           // version 17 → 15
         constexpr size_t kV15Size = 904;
         Sample out = in;
         assert(sample_decode(buf, kV15Size - 1, &out) != 0);
@@ -784,10 +791,28 @@ int main() {
         assert(out.zpool.errors == 0 && out.zpool.disks_unhealthy == 0);
     }
 
+    // 11p. v16 backward compat — version=16, length 1000: all of v16
+    //      parsed; the datasets' space, which v17 adds, not read. One byte
+    //      short of v16 is rejected.
+    {
+        Sample in = make_sample();
+        uint8_t buf[2048] = {0};
+        size_t  full = 0;
+        assert(sample_encode(&in, buf, sizeof(buf), &full) == 0);
+        buf[8] = 16;                           // version 17 → 16
+        constexpr size_t kV16Size = 1000;
+        Sample out = in;
+        assert(sample_decode(buf, kV16Size - 1, &out) != 0);
+        assert(sample_decode(buf, kV16Size, &out) == 0);
+        assert(out.zpool.present && out.zpool.count == in.zpool.count && out.zpool.errors == in.zpool.errors);
+        assert(!out.zpool.datasets_read && out.zpool.dataset_count == 0);
+        assert(out.zpool.max_dataset_used_percent == 0.0 && out.zpool.used_by_snapshots == 0);
+    }
+
     // 12. v3 with length that truncates the proc tail — rejected.
     {
         Sample in = make_sample();
-        uint8_t buf[1024] = {0};
+        uint8_t buf[2048] = {0};
         size_t  len = 0;
         assert(sample_encode(&in, buf, sizeof(buf), &len) == 0);
         // Feed decode a length that's smaller than the v2 encoded size

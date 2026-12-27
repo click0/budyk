@@ -336,7 +336,8 @@ const KeySpec kLevelKeys[]      = {{"name"}, {"interval"}, {"priority"}, {"when"
                                    {"storage_mb"}, {"metrics"}, {nullptr}};
 const KeySpec kHotBufferKeys[]  = {{"capacity"}, {"warm_grace"}, {nullptr}};
 const KeySpec kGpuKeys[]        = {{"enabled"}, {"nvidia_smi"}, {"interval"}, {nullptr}};
-const KeySpec kZpoolKeys[]      = {{"enabled"}, {"zpool_path"}, {"interval"}, {nullptr}};
+const KeySpec kZpoolKeys[]      = {{"enabled"}, {"zpool_path"}, {"datasets"}, {"zfs_path"}, {"interval"},
+                                   {nullptr}};
 const KeySpec kCollectionKeys[] = {{"mode"}, {"l1", kL1Keys}, {"l2", kL2Keys},
                                    {"l3", kL3Keys}, {"levels", kLevelKeys, true},
                                    {"hot_buffer", kHotBufferKeys}, {"host_root"},
@@ -664,6 +665,9 @@ void apply_collection(yaml_document_t* d, const yaml_node_t* col, Config* out) {
         apply_bool   (d, zpool, "enabled", &out->zpool_enabled, "collection.zpool.enabled");
         apply_str    (d, zpool, "zpool_path", out->zpool_path, sizeof(out->zpool_path),
                       "collection.zpool.zpool_path");
+        apply_bool   (d, zpool, "datasets", &out->zpool_datasets, "collection.zpool.datasets");
+        apply_str    (d, zpool, "zfs_path", out->zfs_path, sizeof(out->zfs_path),
+                      "collection.zpool.zfs_path");
         apply_seconds(d, zpool, "interval", &out->zpool_interval_sec, "collection.zpool.interval");
     }
 }

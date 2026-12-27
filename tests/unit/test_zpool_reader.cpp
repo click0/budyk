@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// zpool(8)'s pools and vdevs (src/daemon/zpool_reader.cpp): what the
-// program prints, the rates between two readings, and the thread that
-// runs it against a stand-in script. The rows are OpenZFS 2.2's to 2.4's
+// zpool(8)'s pools and vdevs and zfs(8)'s datasets
+// (src/daemon/zpool_reader.cpp): what the programs print, the rates
+// between two readings, the thread that runs them, here stand-in scripts,
+// and the tick that takes its reading. The rows are OpenZFS 2.2's to 2.4's
 // (`zpool get -H -p` of all-vdevs); test_gpu_reader has the thread's own
 // timing.
 
 #include "core/clock.h"
 #include "core/sample.h"
+#include "core/metric_set.h"
+#include "daemon/collect.h"
 #include "daemon/zpool_reader.h"
 
 #include <cassert>
@@ -302,13 +305,48 @@ void test_rates() {
     assert(z.size == 1100 && z.allocated == 340 && z.free == 760 && z.read_bytes_per_sec == 7);
 }
 
+void test_datasets() {
+    const std::string text =
+        "tank\tfilesystem\t900\t100\t24\t0\t0\n"
+        "tank/vm\tvolume\t500\t600\t300\t150\t-\n"
+        "tank/my home\tfilesystem\t99\t1\t50\t49\t100\n"
+        "tank/new\tfilesystem\t0\t100\t0\t-\t0\n"           // before `used` was broken down
+        "tank@snap\tsnapshot\t1\t-\t1\t-\t-\n"
+        "tank/odd\tfilesystem\t9x\t100\t0\t0\t0\n"
+        "tank/short\tfilesystem\t9\t100\t0\t0\n"
+        "tank/long\tfilesystem\t9\t100\t0\t0\t0\t0\n"
+        "tank/vm\tvolume\t1\t1\t1\t1\t-\n"                   // twice: the first
+        "\tfilesystem\t9\t100\t0\t0\t0\n" +
+        std::string(256, 'n') + "\tfilesystem\t9\t100\t0\t0\t0\n" +
+        std::string(255, 'n') + "\tfilesystem\t18446744073709551615\t18446744073709551615\t0\t0\t0";
+    const std::vector<budyk_dataset_space_c> d = zfs_parse_list(text);
+    assert(d.size() == 5);
+    assert(std::string(d[0].name) == std::string(255, 'n') && budyk_dataset_used_percent(&d[0]) == 50.0);
+    assert(std::strcmp(d[1].name, "tank") == 0 && d[1].used == 900 && d[1].available == 100);
+    assert(d[1].referenced == 24 && d[1].used_by_snapshots == 0 && d[1].quota == 0 && d[1].volume == 0);
+    assert(budyk_dataset_used_percent(&d[1]) == 90.0);
+    assert(std::strcmp(d[2].name, "tank/my home") == 0 && d[2].quota == 100 && d[2].used_by_snapshots == 49);
+    assert(std::strcmp(d[3].name, "tank/new") == 0 && budyk_dataset_used_percent(&d[3]) == 0.0);
+    assert(std::strcmp(d[4].name, "tank/vm") == 0 && d[4].volume == 1 && d[4].used == 500);
+    assert(d[4].used_by_snapshots == 150 && d[4].quota == 0);
+    ZpoolStats t{};
+    for (size_t i = 1; i < d.size(); ++i) zfs_totals_add(&t, d[i]);
+    assert(t.dataset_count == 4 && t.used_by_snapshots == 199 && t.max_dataset_used_percent == 99.0);
+    assert(zfs_parse_list("").empty() && zfs_parse_list("no datasets available\n").empty());
+    // A NUL in a name (a fuzzer's) would cut it short, to "" at its worst.
+    const std::string nul(1, '\0');
+    assert(zfs_parse_list(nul + "tank\tfilesystem\t9\t1\t0\t0\t0\ntank/" + nul +
+                          "a\tfilesystem\t9\t1\t0\t0\t0\n").empty());
+    assert(zpool_parse_list(nul + "tank\t100\t50\t50\t1\tONLINE\n").empty());
+}
+
 using R = ZpoolReader::Result;
 
 // Ticks until the reader says `want`, 20 s at most.
 bool until(ZpoolReader* r, R want, ZpoolStats* t, budyk_detail_c* d = nullptr) {
     for (int i = 0; i < 2000; ++i) {
         r->expect(now_monotonic_ns());
-        if (r->take(now_monotonic_ns(), t, d, d) == want) return true;
+        if (r->take(now_monotonic_ns(), t, d, d, d) == want) return true;
         ::usleep(10000);
     }
     return false;
@@ -336,10 +374,10 @@ void test_reader() {
                "echo 'cannot get cache device' >&2; exit 1\n");
         const std::string path = std::string(::getenv("PATH"));
         assert(::setenv("PATH", (g_dir + ":" + path).c_str(), 1) == 0);
-        ZpoolReader r("zpool", 3600);
+        ZpoolReader r("zpool", "", 3600);
         assert(r.start() == 0);
         t.count = 9; d->nzpools = d->nvdevs = 9;
-        assert(r.take(now_monotonic_ns(), &t, d.get(), d.get()) == R::Waiting);
+        assert(r.take(now_monotonic_ns(), &t, d.get(), d.get(), d.get()) == R::Waiting);
         assert(t.count == 0 && !t.present && d->nzpools == 0 && d->nvdevs == 0);
         assert(until(&r, R::Read, &t, d.get()));
         assert(runs() == 4);
@@ -366,8 +404,8 @@ void test_reader() {
         r.expect(now_monotonic_ns());
         ::usleep(200000);
         assert(runs() == 4);
-        assert(r.take(now_monotonic_ns(), &t, d.get(), nullptr) == R::Read && d->nzpools == 1);
-        assert(r.take(now_monotonic_ns(), &t, nullptr, d.get()) == R::Read && d->nvdevs == 3);
+        assert(r.take(now_monotonic_ns(), &t, d.get(), nullptr, nullptr) == R::Read && d->nzpools == 1);
+        assert(r.take(now_monotonic_ns(), &t, nullptr, d.get(), nullptr) == R::Read && d->nvdevs == 3);
         r.stop(5000);
         assert(log.count("zpool reads 1 ZFS pool(s), 2 disk(s)") == 1);
         // What it says of a cache device and its status 1 are no complaint.
@@ -380,15 +418,15 @@ void test_reader() {
     {
         Log log;
         clear_runs();
-        ZpoolReader r(g_dir + "/zpool", 1);
+        ZpoolReader r(g_dir + "/zpool", "", 1);
         assert(r.start() == 0);
         assert(until(&r, R::Read, &t));
         const size_t had = runs();
         assert(had >= 4);
         r.expect(0);
-        for (int i = 0; i < 1000 && r.take(now_monotonic_ns(), &t, nullptr, nullptr) == R::Read; ++i) ::usleep(10000);
+        for (int i = 0; i < 1000 && r.take(now_monotonic_ns(), &t, nullptr, nullptr, nullptr) == R::Read; ++i) ::usleep(10000);
         for (int i = 0; i < 1000 && runs() < had + 2; ++i) { r.expect(now_monotonic_ns()); ::usleep(5000); }
-        assert(r.take(now_monotonic_ns(), &t, nullptr, nullptr) == R::Waiting);
+        assert(r.take(now_monotonic_ns(), &t, nullptr, nullptr, nullptr) == R::Waiting);
         assert(until(&r, R::Read, &t) && runs() >= had + 4 && t.read_bytes_per_sec > 0);
     }
 
@@ -400,7 +438,7 @@ void test_reader() {
             "if [ \"$1\" = list ]; then printf 'b\\t10\\t9\\t1\\t-\\tONLINE\\na\\t1000\\t1\\t999\\t0\\tONLINE\\n'; exit; fi\n"
             "echo 'bad property list: invalid property '\"'state'\" >&2; exit 2\n");
         clear_runs();
-        ZpoolReader r(p, 1);
+        ZpoolReader r(p, "", 1);
         assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
         assert(t.count == 2 && t.disks == 0 && t.size == 1010 && t.max_used_percent == 90.0);
         assert(d->nzpools == 2 && d->nvdevs == 0 && std::strcmp(d->zpools[0].name, "a") == 0);
@@ -416,7 +454,7 @@ void test_reader() {
     // 4. No pool: a reading of none.
     {
         Log log;
-        ZpoolReader r(script("none", "exit 0\n"), 5);
+        ZpoolReader r(script("none", "exit 0\n"), "", 5);
         assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
         assert(t.present && t.count == 0 && d->nzpools == 0 && t.max_used_percent == 0);
     }
@@ -434,7 +472,7 @@ void test_reader() {
         };
         for (const auto& c : cases) {
             Log log;
-            ZpoolReader r(c.program, 5);
+            ZpoolReader r(c.program, "", 5);
             assert(r.start() == 0 && until(&r, R::Failed, &t, d.get()));
             assert(!t.present && d->nzpools == 0);
             r.stop(5000);
@@ -447,7 +485,7 @@ void test_reader() {
         Log log;
         ZpoolReader r(script("slow",
             "if [ \"$1\" = list ]; then printf 'a\\t9\\t1\\t8\\t0\\tONLINE\\nb\\t9\\t1\\t8\\t0\\tONLINE\\n'; exit; fi\n"
-            "case \"$*\" in *' b '*) exec sleep 60 ;; esac\nsleep 0.5; cat $dir/vdevs\n"), 1, 2);
+            "case \"$*\" in *' b '*) exec sleep 60 ;; esac\nsleep 0.5; cat $dir/vdevs\n"), "", 1, 2);
         const uint64_t a = now_monotonic_ns();
         assert(r.start() == 0 && until(&r, R::Failed, &t));
         assert(now_monotonic_ns() - a < 4 * kSec);
@@ -464,10 +502,121 @@ void test_reader() {
         }
         spill(g_dir + "/many", many);
         ZpoolReader r(script("big",
-            "if [ \"$1\" = list ]; then printf 'big\\t9\\t1\\t8\\t0\\tONLINE\\n'; else cat $dir/many; fi\n"), 5);
+            "if [ \"$1\" = list ]; then printf 'big\\t9\\t1\\t8\\t0\\tONLINE\\n'; else cat $dir/many; fi\n"), "", 5);
         assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
         assert(t.disks == 2000 && d->nvdevs == BUDYK_MAX_ENTITIES);
         assert(std::strcmp(d->vdevs[BUDYK_MAX_ENTITIES - 1].name, "big/disk255") == 0);
+    }
+}
+
+// A tick: the list of the datasets is collected where zfs was read, and
+// left out where it was not, the pools' beside it.
+void test_collected() {
+    const std::string zpool = script("old", "if [ \"$1\" = list ]; then printf 'a\\t10\\t9\\t1\\t-\\tONLINE\\n'; exit; fi\n"
+                                            "echo 'bad property list' >&2; exit 2\n");
+    constexpr uint32_t kLists = kDetailZpools | kDetailVdevs | kDetailSpaces;
+    const std::string zfs = script("zfs", "printf 'a\\tfilesystem\\t1\\t3\\t1\\t0\\t0\\n'\n");
+    for (const std::string& program : {zfs, script("a", "exit 1\n"), std::string()}) {
+        Log log;
+        ZpoolStats t{};
+        ZpoolReader r(zpool, program, 3600);
+        assert(r.start() == 0 && until(&r, R::Read, &t));
+        CollectContext ctx;
+        ctx.zpool = &r;
+        Sample s{};
+        s.timestamp_nanos = now_realtime_ns();
+        collect_one(&s, &ctx, metric_set_full());
+        assert((s.groups & kGroupZpool) != 0 && s.zpool.count == 1 && ctx.detail->nzpools == 1);
+        assert((ctx.detail->collected & kLists) == (program == zfs ? kLists : kLists & ~kDetailSpaces));
+        assert(ctx.detail->nspaces == (program == zfs ? 1u : 0u) && s.zpool.datasets_read == (program == zfs));
+    }
+}
+
+// The datasets, read by zfs in the same run.
+void test_reader_datasets() {
+    std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+    ZpoolStats t{};
+    const std::string zpool = script("old", "if [ \"$1\" = list ]; then printf 'a\\t10\\t9\\t1\\t-\\tONLINE\\n'; exit; fi\n"
+                                            "echo 'bad property list' >&2; exit 2\n");
+
+    // 1. The totals of all, the list the first BUDYK_MAX_ENTITIES; asked
+    //    for as they are parsed.
+    {
+        Log log;
+        clear_runs();
+        std::string many = "a\tfilesystem\t90\t10\t1\t0\t0\n";
+        for (int i = 0; i < 300; ++i) {
+            many += "a/" + std::to_string(1000 + i) + "\tvolume\t1\t10\t1\t2\t-\n";
+        }
+        spill(g_dir + "/many", many);
+        ZpoolReader r(zpool, script("zfs", "cat $dir/many\n"), 3600);
+        assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
+        assert(t.datasets_read && t.dataset_count == 301 && t.used_by_snapshots == 600);
+        assert(t.max_dataset_used_percent == 90.0 && t.count == 1);
+        assert(d->nspaces == BUDYK_MAX_ENTITIES && std::strcmp(d->spaces[0].name, "a") == 0);
+        assert(std::strcmp(d->spaces[255].name, "a/1254") == 0 && d->spaces[255].volume == 1);
+        assert(slurp(g_dir + "/runs").find("\nlist -H -p -t filesystem,volume -o name,type,used,available,"
+                                           "referenced,usedbysnapshots,quota\n") != std::string::npos);
+        assert(r.take(now_monotonic_ns(), &t, nullptr, nullptr, nullptr) == R::Read && t.dataset_count == 301);
+        r.stop(5000);
+        assert(log.count("read 1 ZFS pool(s), 0 disk(s), 301 dataset(s) and said: no vdevs of a") == 1);
+    }
+
+    // 2. It fails: the pools without the datasets, why once a change.
+    {
+        struct { std::string program, said; } const cases[] = {
+            {g_dir + "/none/zfs", "cannot be run (not installed, or not in PATH: collection.zpool.zfs_path"},
+            {script("a", "echo 'Permission denied' >&2\nexit 1\n"), "Permission denied (exit status 1)"},
+            {script("b", "echo 'usage: zfs command args ...'\n"), "usage: zfs command args ... (exit status 0)"},
+            {script("e", "kill -11 $$\n"), "killed by signal 11"},
+        };
+        for (const auto& c : cases) {
+            Log log;
+            d->nspaces = 9;
+            ZpoolReader r(zpool, c.program, 1);
+            assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
+            assert(t.count == 1 && !t.datasets_read && t.dataset_count == 0 && t.max_dataset_used_percent == 0);
+            assert(d->nzpools == 1 && d->nspaces == 0);
+            r.stop(5000);
+            assert(log.count("no datasets' space: " + c.program + ": ") == 1 && log.count(c.said) == 1);
+        }
+    }
+
+    // 3. A pool it cannot reach: the others' datasets, and what it said.
+    {
+        Log log;
+        ZpoolReader r(zpool, script("c", "printf 'a\\tfilesystem\\t1\\t3\\t1\\t0\\t0\\n'\n"
+                                         "echo 'cannot open b: I/O error' >&2; exit 1\n"), 5);
+        assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
+        assert(t.datasets_read && t.dataset_count == 1 && t.max_dataset_used_percent == 25.0);
+        r.stop(5000);
+        assert(log.count("cannot open b: I/O error (exit status 1)") == 1 && log.count("no datasets' space") == 0);
+    }
+
+    // 4. No dataset: read, none.
+    {
+        ZpoolReader r(zpool, script("none", "exit 0\n"), 5);
+        assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
+        assert(t.datasets_read && t.dataset_count == 0 && d->nspaces == 0);
+    }
+
+    // 5. One that takes too long: the pools are read, and the runs after
+    //    leave it alone, what was said of it once.
+    {
+        Log log;
+        const std::string zfs = script("slow", "exec sleep 60\n");
+        clear_runs();
+        ZpoolReader r(zpool, zfs, 1, 2);
+        assert(r.start() == 0 && until(&r, R::Read, &t, d.get()));
+        assert(t.count == 1 && !t.datasets_read);
+        const size_t had = runs();                    // zpool twice and zfs, or more
+        for (int i = 0; i < 1000 && runs() < had + 4; ++i) { r.expect(now_monotonic_ns()); ::usleep(10000); }
+        const std::string all = slurp(g_dir + "/runs");
+        size_t zfs_runs = 0;
+        for (size_t at = 0; (at = all.find("filesystem,volume", at)) != std::string::npos; ++at) ++zfs_runs;
+        assert(runs() >= had + 4 && zfs_runs == 1);
+        r.stop(5000);
+        assert(log.count("it did not finish in ") == 1 && log.count("tried again every 10 min") == 1);
     }
 }
 
@@ -481,8 +630,11 @@ int main() {
     test_list();
     test_vdevs();
     test_rates();
+    test_datasets();
     test_reader();
-    for (const char* f : {"zpool", "old", "none", "a", "b", "c", "e", "slow", "big", "many", "vdevs", "runs", "log"}) {
+    test_reader_datasets();
+    test_collected();
+    for (const char* f : {"zpool", "zfs", "old", "none", "a", "b", "c", "e", "slow", "big", "many", "vdevs", "runs", "log"}) {
         ::unlink((g_dir + "/" + f).c_str());
     }
     assert(::rmdir(g_dir.c_str()) == 0);

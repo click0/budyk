@@ -91,3 +91,9 @@ extern "C" double budyk_zpool_used_percent(const budyk_zpool_c* p) {
     if (p == nullptr || (p->found & BUDYK_ZPOOL_SPACE) == 0 || p->size == 0) return 0.0;
     return 100.0 * static_cast<double>(p->allocated) / static_cast<double>(p->size);
 }
+
+extern "C" double budyk_dataset_used_percent(const budyk_dataset_space_c* d) {
+    if (d == nullptr || d->used == 0) return 0.0;
+    const auto used = static_cast<double>(d->used);
+    return 100.0 * used / (used + static_cast<double>(d->available));
+}

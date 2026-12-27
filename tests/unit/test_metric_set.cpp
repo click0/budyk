@@ -50,6 +50,7 @@ int main() {
         assert(same(parse({"zpool.pools", "zpool.vdevs"}),
                     MetricSet{kGroupsMinimal | kGroupZpool, kDetailZpools | kDetailVdevs}));
         assert(same(parse({"zpool.vdevs"}), MetricSet{kGroupsMinimal | kGroupZpool, kDetailVdevs}));
+        assert(same(parse({"zpool.datasets"}), MetricSet{kGroupsMinimal | kGroupZpool, kDetailSpaces}));
         assert(same(parse({"net.interfaces"}),
                     MetricSet{kGroupsMinimal | kGroupNet, kDetailInterfaces}));
         assert(same(parse({"cpu.cores", "disk.devices", "fs.mounts"}),
@@ -113,7 +114,8 @@ int main() {
         assert(std::string(metric_detail_name(kDetailGpus)) == "gpu.devices");
         assert(std::string(metric_detail_name(kDetailZpools)) == "zpool.pools");
         assert(std::string(metric_detail_name(kDetailVdevs)) == "zpool.vdevs");
-        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 11) == nullptr);
+        assert(std::string(metric_detail_name(kDetailSpaces)) == "zpool.datasets");
+        assert(metric_detail_name(0) == nullptr && metric_detail_name(1u << 12) == nullptr);
         for (uint32_t bit = 1; bit <= kGroupsAll; bit <<= 1) {
             assert(metric_group_bit(metric_group_name(bit)) == bit);
         }

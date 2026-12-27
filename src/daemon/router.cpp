@@ -219,9 +219,10 @@ std::string cookie_attrs(const HttpRequest& req) {
 
 // GET /api/detail: the per-entity history (DetailStore).
 //   kind   cores, disks, interfaces, filesystems, processes, pools, jails,
-//          datasets, gpus, zpools, vdevs (or the rules' names: cpu.cores, disk.devices,
-//          net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list,
-//          zfs.datasets, gpu.devices), comma-separated; all when absent
+//          datasets, gpus, zpools, vdevs, dataset_space (or the rules' names:
+//          cpu.cores, disk.devices, net.interfaces, fs.mounts, proc.top,
+//          zfs.pools, jails.list, zfs.datasets, gpu.devices, zpool.pools,
+//          zpool.vdevs, zpool.datasets), comma-separated; all when absent
 //   name   one entity: a core's or a GPU's number, a disk's or interface's name, a
 //          mount point, a process's, a pool's, a jail's or a dataset's
 //          name (percent-encoded)
@@ -248,7 +249,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         {"cores", kDetailCores}, {"disks", kDetailDisks}, {"interfaces", kDetailInterfaces},
         {"filesystems", kDetailMounts}, {"processes", kDetailProcesses}, {"pools", kDetailPools},
         {"jails", kDetailJails}, {"datasets", kDetailDatasets}, {"gpus", kDetailGpus},
-        {"zpools", kDetailZpools}, {"vdevs", kDetailVdevs},
+        {"zpools", kDetailZpools}, {"vdevs", kDetailVdevs}, {"dataset_space", kDetailSpaces},
     };
     size_t p = 0;
     while (p < kind.size()) {
@@ -263,7 +264,8 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         }
         if (bit == 0) {
             return bad(400, "unknown kind '" + k + "' (cores, disks, interfaces, filesystems, "
-                            "processes, pools, jails, datasets, gpus, zpools, vdevs)");
+                            "processes, pools, jails, datasets, gpus, zpools, vdevs, "
+                            "dataset_space)");
         }
         kinds |= bit;
     }
@@ -339,6 +341,7 @@ HttpResponse detail_response(const std::string& query, const DetailStore* ds,
         l.gpus   = t.gpus.data();   l.ngpus   = t.gpus.size();
         l.zpools = t.zpools.data(); l.nzpools = t.zpools.size();
         l.vdevs  = t.vdevs.data();  l.nvdevs  = t.vdevs.size();
+        l.spaces = t.spaces.data(); l.nspaces = t.spaces.size();
         append_detail_lists(&body, l);
         body.push_back('}');
     }

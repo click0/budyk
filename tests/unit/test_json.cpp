@@ -139,6 +139,10 @@ int main() {
         s.zpool.reads_per_sec      = 1.5;
         s.zpool.writes_per_sec     = 2.5;
         s.zpool.errors             = 3;
+        s.zpool.datasets_read      = true;
+        s.zpool.dataset_count      = 7;
+        s.zpool.max_dataset_used_percent = 99.5;
+        s.zpool.used_by_snapshots  = 4096;
         s.zpool.present            = true;
         s.uptime_seconds           = 7200.5;
 
@@ -190,7 +194,8 @@ int main() {
                            "\"zpool\":{\"count\":2,\"disks\":5,\"disks_unhealthy\":1,\"max_used_percent\":81.5,"
                            "\"max_fragmentation_percent\":12,\"size\":1000,\"allocated\":600,\"free\":400,"
                            "\"read_bytes_per_sec\":11,\"write_bytes_per_sec\":12,\"reads_per_sec\":1.5,"
-                           "\"writes_per_sec\":2.5,\"errors\":3,\"present\":true},"
+                           "\"writes_per_sec\":2.5,\"errors\":3,\"dataset_count\":7,\"max_dataset_used_percent\":99.5,"
+                           "\"used_by_snapshots\":4096,\"present\":true},"
                            "\"uptime_seconds\":7200.5}"));
         assert(contains(j, "\"net\":{"));
         assert(contains(j, "\"interface_count\":3"));
@@ -394,12 +399,13 @@ int main() {
         d->ncores = d->ndisks = d->nifaces = d->nmounts = 0;
         assert(detail_to_json(*d) ==
                "{\"collected\":[],\"cores\":[],\"disks\":[],\"interfaces\":[],\"filesystems\":[],"
-               "\"processes\":[],\"pools\":[],\"jails\":[],\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}");
+               "\"processes\":[],\"pools\":[],\"jails\":[],\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[],"
+                        "\"dataset_space\":[]}");
         d->collected = kDetailAll;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"cpu.cores\",\"disk.devices\","
                                             "\"net.interfaces\",\"fs.mounts\",\"proc.top\","
                                             "\"zfs.pools\",\"jails.list\",\"zfs.datasets\","
-                                            "\"gpu.devices\",\"zpool.pools\",\"zpool.vdevs\"],"
+                                            "\"gpu.devices\",\"zpool.pools\",\"zpool.vdevs\",\"zpool.datasets\"],"
                                             "\"cores\":[]"));
         // The processes: names escaped (not UTF-8 included), the state a
         // letter.
@@ -411,7 +417,8 @@ int main() {
                         "\"threads\":3,\"cpu_percent\":12.5,\"rss_bytes\":4096},"
                         "{\"pid\":1,\"name\":\"init\",\"state\":\"\",\"threads\":1,"
                         "\"cpu_percent\":0,\"rss_bytes\":0}],\"pools\":[],\"jails\":[],"
-                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
+                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[],"
+                        "\"dataset_space\":[]}"));
         d->nprocs = 0;
         // The pools: a name escaped as the others are (a pool's name is
         // ASCII to ZFS, but the kstat directory's is anyone's bytes).
@@ -421,7 +428,8 @@ int main() {
         assert(contains(detail_to_json(*d),
                         "\"pools\":[{\"name\":\"tank\",\"state\":\"ONLINE\"},"
                         "{\"name\":\"back\\\"up.1\",\"state\":\"DEGRADED\"}],\"jails\":[],"
-                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
+                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[],"
+                        "\"dataset_space\":[]}"));
         d->npools = 0;
         // The jails: their names, hostnames and paths are anyone's bytes
         // (jail(8) takes them as given), escaped and made valid UTF-8.
@@ -448,7 +456,8 @@ int main() {
                         "{\"jid\":7,\"name\":\"b\\\"ad\\ufffd\",\"hostname\":\"\",\"path\":\"\","
                         "\"vnet\":false,\"processes\":0,\"cpu_percent\":0,\"rss_bytes\":0,"
                         "\"racct\":null,\"net\":null}],"
-                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
+                        "\"datasets\":[],\"gpus\":[],\"zpools\":[],\"vdevs\":[],"
+                        "\"dataset_space\":[]}"));
         d->jails[0].has_racct = 1;
         for (int r = 0; r < BUDYK_RACCT_COUNT; ++r) {
             d->jails[0].racct[r]       = static_cast<uint64_t>(r) * 10;
@@ -490,7 +499,8 @@ int main() {
                         "\"read_bytes_per_sec\":4096,\"write_bytes_per_sec\":1048576,"
                         "\"reads_per_sec\":1.5,\"writes_per_sec\":256},"
                         "{\"name\":\"tank/b\\\"ad\\ufffd@snap\",\"read_bytes_per_sec\":0,"
-                        "\"write_bytes_per_sec\":0,\"reads_per_sec\":0,\"writes_per_sec\":0}],\"gpus\":[],\"zpools\":[],\"vdevs\":[]}"));
+                        "\"write_bytes_per_sec\":0,\"reads_per_sec\":0,\"writes_per_sec\":0}],\"gpus\":[],\"zpools\":[],\"vdevs\":[],"
+                        "\"dataset_space\":[]}"));
         d->ndatasets = 0;
         // The GPUs: null for a value the card does not report, whatever
         // its field holds.
@@ -564,8 +574,29 @@ int main() {
                         "{\"name\":\"tank/a\\\"b\",\"state\":\"FAULTED\",\"depth\":1,\"leaf\":true,"
                         "\"size\":5,\"allocated\":null,\"read_bytes_per_sec\":0,\"write_bytes_per_sec\":0,"
                         "\"reads_per_sec\":0,\"writes_per_sec\":0,\"read_errors\":1,\"write_errors\":2,"
-                        "\"checksum_errors\":1}]}"));
+                        "\"checksum_errors\":1}],\"dataset_space\":[]}"));
         d->nzpools = d->nvdevs = 0;
+
+        // The datasets' space: a quota of none is null; not read, the
+        // totals are.
+        d->nspaces = 2;
+        d->spaces[0] = budyk_dataset_space_c{};
+        std::snprintf(d->spaces[0].name, sizeof(d->spaces[0].name), "tank/a\"b");
+        d->spaces[0].used = 750;       d->spaces[0].available = 250;
+        d->spaces[0].referenced = 500; d->spaces[0].used_by_snapshots = 200; d->spaces[0].quota = 1000;
+        d->spaces[1] = budyk_dataset_space_c{};
+        std::snprintf(d->spaces[1].name, sizeof(d->spaces[1].name), "tank/vol");
+        d->spaces[1].volume = 1;
+        assert(contains(detail_to_json(*d),
+                        "\"vdevs\":[],\"dataset_space\":[{\"name\":\"tank/a\\\"b\",\"volume\":false,"
+                        "\"used\":750,\"available\":250,\"used_percent\":75,\"referenced\":500,"
+                        "\"used_by_snapshots\":200,\"quota\":1000},{\"name\":\"tank/vol\",\"volume\":true,"
+                        "\"used\":0,\"available\":0,\"used_percent\":0,\"referenced\":0,"
+                        "\"used_by_snapshots\":0,\"quota\":null}]}"));
+        d->nspaces = 0;
+        assert(contains(sample_to_json(Sample{}),
+                        "\"errors\":0,\"dataset_count\":null,\"max_dataset_used_percent\":null,"
+                        "\"used_by_snapshots\":null,\"present\":false}"));
         d->collected = kDetailDisks | kDetailMounts;
         assert(contains(detail_to_json(*d), "{\"collected\":[\"disk.devices\",\"fs.mounts\"],\"cores\""));
         d->baseline = kDetailCores | kDetailInterfaces;

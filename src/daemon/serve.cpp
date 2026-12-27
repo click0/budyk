@@ -517,14 +517,17 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             std::fprintf(stderr, "budyk serve: collection.zpool is on, but no level's metrics have "
                                  "zpool: the pools are not read by it\n");
         } else if (cfg.zpool_enabled) {
-            zpool.reset(new budyk::ZpoolReader(cfg.zpool_path, cfg.zpool_interval_sec));
+            const char* zfs = cfg.zpool_datasets ? cfg.zfs_path : "";
+            zpool.reset(new budyk::ZpoolReader(cfg.zpool_path, zfs,
+                                               cfg.zpool_interval_sec));
             if (const int rc = zpool->start(); rc != 0) {
                 std::fprintf(stderr, "budyk serve: cannot start the thread that runs zpool: %s; "
                                      "no zpool group\n", std::strerror(-rc));
                 zpool.reset();
             } else {
-                std::fprintf(stderr, "budyk serve: the ZFS pools are read by %s, every %d s at most\n",
-                             cfg.zpool_path, cfg.zpool_interval_sec);
+                std::fprintf(stderr, "budyk serve: the ZFS pools are read by %s%s%s, every %d s at most\n",
+                             cfg.zpool_path, *zfs != '\0' ? " and the datasets by " : "", zfs,
+                             cfg.zpool_interval_sec);
             }
         }
         collect_ctx.zpool = zpool.get();

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// What zpool(8) prints (src/daemon/zpool_reader.cpp): the pools of
-// `zpool list`, the vdevs of `zpool get`, and the rates between two
-// readings. The names in it are anyone's who makes a pool, a vdev's path
+// What zpool(8) and zfs(8) print (src/daemon/zpool_reader.cpp): the pools
+// of `zpool list`, the vdevs of `zpool get`, the rates between two
+// readings, and the datasets of `zfs list`. The names in it are anyone's who makes a pool, a vdev's path
 // any file's; the program is OpenZFS's, or whatever
-// collection.zpool.zpool_path names. The input is three texts between NUL
-// bytes: the list, the vdevs, the same vdevs later.
+// collection.zpool.zpool_path names. The input is four texts between NUL
+// bytes: the list, the vdevs, the same vdevs later, the datasets.
 
 #include "core/sample.h"
 #include "core/sample_c.h"
@@ -43,10 +43,10 @@ void check(const std::vector<ZpoolVdev>& v) {
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    std::string part[3];
+    std::string part[4];
     size_t k = 0;
     for (size_t i = 0; i < size; ++i) {
-        if (data[i] == 0 && k < 2) ++k; else part[k].push_back(static_cast<char>(data[i]));
+        if (data[i] == 0 && k < 3) ++k; else part[k].push_back(static_cast<char>(data[i]));
     }
 
     const std::vector<budyk_zpool_c> pools = zpool_parse_list(part[0]);
@@ -81,5 +81,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         assert(std::isfinite(x.v.writes_per_sec) && x.v.writes_per_sec >= 0.0);
     }
     assert(std::isfinite(p.reads_per_sec) && std::isfinite(p.writes_per_sec));
+
+    const std::vector<budyk_dataset_space_c> d = zfs_parse_list(part[3]);
+    for (size_t i = 0; i < d.size(); ++i) {
+        assert(std::memchr(d[i].name, 0, sizeof(d[i].name)) != nullptr && d[i].name[0] != 0);
+        assert(i == 0 || std::strcmp(d[i - 1].name, d[i].name) < 0);
+        const double used = budyk_dataset_used_percent(&d[i]);
+        assert(used >= 0.0 && used <= 100.0);
+        zfs_totals_add(&t, d[i]);
+    }
+    assert(t.dataset_count == d.size() && t.max_dataset_used_percent <= 100.0);
     return 0;
 }

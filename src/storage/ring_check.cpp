@@ -141,7 +141,7 @@ int convert_ring(const char* path, uint8_t tier, uint32_t record_size,
     const uint64_t total  = count + unidx;
     const uint64_t skip   = total > capacity ? total - capacity : 0;
     std::vector<uint8_t> in(h.record_size);
-    uint8_t enc[1024];
+    uint8_t enc[kRecordBufSize];
     int rc = 0;
     for (uint64_t logical = first + skip; logical < widx + unidx; ++logical) {
         Sample s{};

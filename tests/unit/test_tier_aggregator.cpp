@@ -444,7 +444,8 @@ int main() {
 
     // 11c. zpool's pools: their I/O a mean, the fullest, the most
     //      fragmented, the disks not ONLINE and the errors the window's
-    //      most, the space and the counts the last.
+    //      most, the space and the counts the last. The datasets' come
+    //      from the samples that read them.
     {
         TierAggregator agg(Level::L2);
         for (int i = 0; i < 4; ++i) {
@@ -464,6 +465,10 @@ int main() {
             x.zpool.writes_per_sec            = 2.0 * i;                     // → 3
             x.zpool.errors                    = i == 1 ? 9 : 1;              // → 9
             x.zpool.present                   = i == 1;
+            x.zpool.datasets_read             = i < 3;
+            x.zpool.dataset_count             = i < 3 ? 10 + static_cast<uint32_t>(i) : 0;          // → 12
+            x.zpool.max_dataset_used_percent  = i == 1 ? 97.5 : (i < 3 ? 60.0 : 0.0);               // → 97.5
+            x.zpool.used_by_snapshots         = i < 3 ? 100 * u : 0;                                // → 200
             agg.add(x);
         }
         Sample gone = mk(7204, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0);
@@ -477,10 +482,14 @@ int main() {
         assert(near(z.max_fragmentation_percent, 33.0) && z.size == 1003 && z.allocated == 503 && z.free == 497);
         assert(z.read_bytes_per_sec == 150 && z.write_bytes_per_sec == 1500);
         assert(near(z.reads_per_sec, 1.5) && near(z.writes_per_sec, 3.0));
+        assert(z.datasets_read && z.dataset_count == 12 && z.used_by_snapshots == 200);
+        assert(near(z.max_dataset_used_percent, 97.5));
         // A new window starts from nothing.
         agg.add(mk(7300, Level::L3, 10.0, 1.0, 8ULL << 30, 50.0));
         assert(agg.fold(&out) && out.zpool.errors == 0 && out.zpool.max_used_percent == 0.0);
         assert(out.zpool.write_bytes_per_sec == 0 && !out.zpool.present && out.zpool.disks_unhealthy == 0);
+        assert(!out.zpool.datasets_read && out.zpool.dataset_count == 0 && out.zpool.used_by_snapshots == 0);
+        assert(out.zpool.max_dataset_used_percent == 0.0);
     }
 
     // 12. Jails: the processes' CPU % and RSS a mean, the processes the

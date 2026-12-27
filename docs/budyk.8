@@ -302,7 +302,12 @@ each ZFS pool's space, and each of its vdevs' state, I/O and errors
 .RB ( collection.zpool.zpool_path )
 in the same way, no more often than every
 .B collection.zpool.interval
-(30 seconds). It needs no root; under the systemd unit it needs
+(30 seconds). Each dataset's space comes with them, from
+.BR zfs (8)
+.RB ( collection.zpool.zfs_path ),
+unless
+.B collection.zpool.datasets
+is false. It needs no root; under the systemd unit it needs
 .BR PrivateDevices=no ,
 as
 .I /dev/zfs

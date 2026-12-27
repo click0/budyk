@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their space alone. No root needed. A thread of its own runs `zpool`
   before the tick that reads the group, `collection.zpool.interval`
   (30 s) apart at least. Off by default, and then nothing is run.
+- **The ZFS datasets' space.** With `collection.zpool.enabled: true`
+  budyk also runs `zfs list`. The new list `zpool.datasets` has each file
+  system's and volume's `used`, `available`, `used_percent`,
+  `referenced`, `used_by_snapshots` and `quota`; the `zpool` group has
+  how many there are, the fullest one's use and what the snapshots hold.
+  They are in the rules, the live `detail` (`"dataset_space"`),
+  `/metrics` (`budyk_zpool_dataset_used_bytes`), the dashboard and the
+  detail rings (`/api/detail?kind=dataset_space`). If `zfs` fails, the
+  pools and disks stay; if it takes over 20 s, it is tried again every
+  10 minutes. `collection.zpool.datasets: false` leaves it out, and
+  `zfs_path` says where it is.
 - **More of the ARC and the L2ARC** in the `zfs` group, on Linux and
   FreeBSD: `arc_data_size` and `arc_metadata_size`;
   `arc_compress_ratio`; `arc_demand_hits_per_sec`,
@@ -40,9 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The records grow to 1014 bytes (codec v16). Rings of older releases are
+- The records grow to 1038 bytes (codec v17). Rings of older releases are
   converted on start, and 0.8.23 refuses the new ones. A ring of the same
-  size holds 18 % fewer records.
+  size holds 20 % fewer records.
 
 ### Fixed
 

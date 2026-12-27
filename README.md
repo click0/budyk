@@ -114,9 +114,9 @@ single dashboard that combines servers isn't part of budyk yet.
   TCP, UDP and ICMP, filesystem usage (space and inodes), clock sync,
   entropy, temperature, uptime, a container's cgroup limits, ZFS (the
   ARC, the L2ARC, each pool's health, each dataset's I/O; and, if asked
-  for, each pool's space and each disk's I/O and errors), FreeBSD's jails (each jail,
-  the CPU and memory its processes use, a VNET jail's network traffic,
-  and with RACCT its usage against its rctl(8) limits), NVIDIA GPUs (off
+  for, each pool's and dataset's space and each disk's I/O and errors),
+  FreeBSD's jails (each jail, the CPU and memory its processes use, a
+  VNET jail's network traffic, and with RACCT its usage against its rctl(8) limits), NVIDIA GPUs (off
   unless asked for), and budyk's own CPU/RSS; each
   core, disk, interface and filesystem, and the top processes by CPU and
   by memory, live and in a history of their own.
@@ -502,7 +502,7 @@ collection:
 |-----|-------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
 | `standard` | every group: the above and `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup`, `zfs`, `jails`, `gpu`, `zpool` |
-| `full` | `standard` and the per-entity lists `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools`, `jails.list`, `zfs.datasets`, `gpu.devices`, `zpool.pools`, `zpool.vdevs` |
+| `full` | `standard` and the per-entity lists `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools`, `jails.list`, `zfs.datasets`, `gpu.devices`, `zpool.pools`, `zpool.vdevs`, `zpool.datasets` |
 
 A list may name sets, groups and lists. Every set includes `minimal`
 (the thresholds are checked against it), and a list brings its group
@@ -582,23 +582,27 @@ read.
 ### ZFS pools' space and disks
 
 The `zfs` group has what the kernel module publishes: the ARC, each
-pool's state, each dataset's I/O. How full a pool is, and what each of
-its disks reads, writes and fails at, only ZFS's own `zpool` tells, so
-budyk runs that. It is off until you turn it on:
+pool's state, each dataset's I/O. How full a pool is, what each of its
+disks reads, writes and fails at, and how much space each dataset takes,
+only ZFS's own `zpool` and `zfs` tell, so budyk runs those. It is off
+until you turn it on:
 
 ```yaml
 collection:
   zpool:
     enabled: true
     zpool_path: zpool           # a name in PATH, or the full path
+    datasets: true              # the datasets' space too
+    zfs_path: zfs               # what tells it
     interval: 30                # seconds; the least between two runs
 ```
 
 Each pool then has its size, its allocated and free space, its
 fragmentation, its I/O and its errors. Each vdev (a disk, or the mirror,
 raidz or draid it is in) has its state, its I/O and its read, write and
-checksum errors. They are in the rules, the dashboard, the TUI,
-`/metrics` and the history.
+checksum errors. Each dataset (a file system or a volume) has the space
+it uses, what is left to it, what its snapshots hold and its quota. They
+are in the rules, the dashboard, the TUI, `/metrics` and the history.
 
 - **The ticks do not wait for it**, and a failure leaves the `zpool`
   group out, as with [the GPUs](#nvidia-gpus). The rates are the change
@@ -610,7 +614,16 @@ checksum errors. They are in the rules, the dashboard, the TUI,
   the rest is `nil`, and the log says so once.
 - **Space is counted as `zpool list` counts it:** a raidz with its
   parity, a mirror once. So a pool's `free` is not what a dataset has
-  left.
+  left: that is the dataset's `available`.
+- **A dataset's space is `zfs list`'s:** `used` has its snapshots' and
+  its children's in it, `available` is what its quota and the pool leave
+  it, and `used_percent` is `used` of the two. `used_by_snapshots` is
+  what deleting all of its snapshots would free. Snapshots are not
+  listed one by one.
+- **Many datasets:** the first 256 by name are listed, the totals count
+  every one. If `zfs list` takes too long, budyk leaves the datasets out
+  and tries again every 10 minutes; `datasets: false` does without them.
+  If `zfs` fails, the pools and disks stay.
 - **I/O is counted at the disks.** Both halves of a mirror's write
   count, and a mirror's or a raidz's rate is its disks' summed.
 - **Errors** are counted since the pool was imported or `zpool clear`
@@ -621,8 +634,8 @@ checksum errors. They are in the rules, the dashboard, the TUI,
 - **Under systemd** the unit's `PrivateDevices=yes` hides `/dev/zfs`.
   Run `systemctl edit budyk` and add `[Service]` and
   `PrivateDevices=no`.
-- **In a container:** the Docker image has no `zpool`. Run budyk on the
-  host.
+- **In a container:** the Docker image has no `zpool` and no `zfs`. Run
+  budyk on the host.
 
 ```lua
 watch("pool_filling", {
@@ -643,6 +656,16 @@ watch("disk_errors", {
         return false
     end,
     message = "a ZFS disk has errors: see zpool status",
+})
+
+watch("dataset_filling", {
+    when = function()
+        for name, d in pairs(zpool.datasets) do
+            if d.quota and d.used_percent > 90 then return true end
+        end
+        return false
+    end,
+    message = "a ZFS dataset is close to its quota",
 })
 ```
 
@@ -738,7 +761,7 @@ Metrics are refreshed every tick as globals:
 | `zfs` | `arc_size`, `arc_target` (the size the ARC aims at), `arc_min`, `arc_max`, `arc_hits_per_sec`, `arc_misses_per_sec`, `arc_hit_percent` (of the lookups since the last tick; 100 with none), `l2_size`, `l2_hits_per_sec`, `l2_misses_per_sec` (the L2ARC: 0 without one), `arc_data_size`, `arc_metadata_size` (what of the ARC is files' and volumes' blocks, and ZFS's own), `arc_compress_ratio` (the blocks held, uncompressed over as held; 1 with none), `arc_demand_hits_per_sec`, `arc_demand_misses_per_sec`, `arc_demand_hit_percent` (the lookups something waited for: no prefetches), `arc_throttles_per_sec` (writes held back because memory was short), `l2_device_size` (what `l2_size` takes on the cache devices), `l2_read_bytes_per_sec`, `l2_write_bytes_per_sec` (from and to them), `l2_errors` (failed reads, writes and checksums there since ZFS was loaded), `pools` (imported), `pools_unhealthy` (whose state is not `ONLINE`), `datasets` (those with I/O counters: a mounted filesystem, a volume, a mounted snapshot), `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec` (their I/O summed, as applications ask for it: a read the ARC answers counts, a write counts when it is made, before compression; a dataset new since the last tick or mounted anew moves nothing), `present` (false without ZFS loaded) |
 | `jails` | `count` (a dying jail left out), `vnet` (those with a network stack of their own), `processes` (in a jail), `cpu_percent` (theirs, of the host's CPUs, since the last tick), `rss_bytes` (summed: a page shared by two processes counts twice), `present` (false on Linux). FreeBSD: a budyk not root on a system that hides other users' processes (`security.bsd.see_other_uids` or `see_other_gids` 0, `see_jail_proc` 0, mac_seeotheruids) leaves the group out |
 | `gpu` | `count`, `max_util_percent` (the busiest card's), `max_memory_percent` (the fullest card's, of its own memory), `max_celsius`, `power_watts`, `memory_total`, `memory_used` (summed), `present` (false unless [`collection.gpu`](#nvidia-gpus) is on) |
-| `zpool` | `count` (pools), `disks` (disks, partitions and files), `disks_unhealthy` (of them, not `ONLINE`), `max_used_percent` (the fullest pool's), `max_fragmentation_percent`, `size`, `allocated`, `free` (summed), `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec` (the disks'), `errors` (reads, writes and checksums that failed), `present` (false unless [`collection.zpool`](#zfs-pools-space-and-disks) is on) |
+| `zpool` | `count` (pools), `disks` (disks, partitions and files), `disks_unhealthy` (of them, not `ONLINE`), `max_used_percent` (the fullest pool's), `max_fragmentation_percent`, `size`, `allocated`, `free` (summed), `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec` (the disks'), `errors` (reads, writes and checksums that failed), `dataset_count`, `max_dataset_used_percent` (the fullest dataset's), `used_by_snapshots` (summed; the three are `nil` where `zfs` was not read), `present` (false unless [`collection.zpool`](#zfs-pools-space-and-disks) is on) |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | number |
 | `files` | `files["/path"].modifies`, `.deletes`, `.tampered` (with `security.file_watch` on: an entry for every watched path, and a rule reading it runs when one changes, between ticks too; an empty table otherwise, so a shared rules file runs everywhere) |
@@ -772,12 +795,14 @@ name has its `@`), `gpu.devices[0]` (by the card's index, from 0: `index`,
 name, `/` and the vdev's as `zpool status` has it: `state`, `online`,
 `leaf` (a disk), `depth` (0 right under the pool), `size`, `allocated`
 (`nil` with a depth), the four rates, `read_errors`, `write_errors`,
-`checksum_errors`) and `jails.list["www"]` (`jid`, `hostname`,
+`checksum_errors`), `zpool.datasets["tank/home"]` (`volume`, `used`,
+`available`, `used_percent`, `referenced`, `used_by_snapshots`, `quota`,
+`nil` without one) and `jails.list["www"]` (`jid`, `hostname`,
 `path`, `vnet`, `processes`, `cpu_percent` of the host's CPUs,
 `rss_bytes`, and `racct` and `net`: the jail's RACCT and its network
 traffic read, see below).
 `gpu.devices` holds the first 64 cards;
-`disk.devices`, `net.interfaces`, `fs.mounts`, `zfs.pools`, `zfs.datasets`, `zpool.pools`, `zpool.vdevs` and `jails.list` hold the first 256 of
+`disk.devices`, `net.interfaces`, `fs.mounts`, `zfs.pools`, `zfs.datasets`, `zpool.pools`, `zpool.vdevs`, `zpool.datasets` and `jails.list` hold the first 256 of
 each, in the kernel's order (the pools and the datasets by name, the vdevs pool by pool, the jails by jid), and the disk, network
 and datasets' totals follow 1024 devices or datasets of each kind; past that the log says so once.
 A device that is gone is `nil`; iterate with `ipairs` / `pairs`:
@@ -955,8 +980,8 @@ second daemon: `budyk serve` locks `budyk.lock` in the data directory.
 
 ### The per-entity history
 
-Each core, disk, interface, filesystem, ZFS pool and dataset and jail, and the top
-processes, are kept in two rings of their own: `tier2-detail.ring` at the L2 cadence
+Each core, disk, interface, filesystem, ZFS pool, dataset and vdev, jail
+and GPU, and the top processes, are kept in two rings of their own: `tier2-detail.ring` at the L2 cadence
 and `tier3-detail.ring` at the L1 cadence (`storage.tier2_detail_max_mb`,
 100, and `tier3_detail_max_mb`, 50; 0 leaves a ring out). A tick stores
 the lists its [metric set](#what-each-level-collects) reads: L2 and L3
@@ -965,8 +990,8 @@ none and the history has the stretches when a dashboard was open, an
 anomaly raised the level, or a level set to read them ran. L3 and the
 custom levels are folded into one tick per L2 and per L1 interval: per
 entity the mean of its rates and percentages, the fullest a filesystem
-was, the worst state a pool was in, a dataset's mean I/O, a jail's mean CPU and RSS and its
-most processes (its RACCT: the mean of the rates, the most of the
+or a dataset was, the worst state a pool or a disk was in, a dataset's
+mean I/O, a jail's mean CPU and RSS and its most processes (its RACCT: the mean of the rates, the most of the
 amounts, the last limits; its traffic: the mean), and the top 10 processes by mean CPU and by largest RSS. Records
 are 1 KiB; a tick of a small server takes three or four, so 100 MiB
 holds about a week of its L2 ticks.
@@ -1012,7 +1037,7 @@ line's "registered N alert channel(s)" counts channels that can send.
 | `POST` | `/api/auth/logout` | no | clears the session |
 | `GET` | `/api/samples` | yes | the newest 300 samples of the in-memory buffer (the catch-up's size); `?last=N` the newest N, up to the buffer |
 | `GET` | `/api/range` | yes | stored history: `since`, `until` (nanoseconds since the epoch), `limit` (up to 5000), and either `level` (`L1`–`L3`, a custom level's name, or `all` for every level merged and thinned over the window) or `tier` (`1` = L3 samples, `2` = L2, `3` = L1) |
-| `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails","datasets","gpus","zpools","vdevs"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails`, `datasets`, `gpus`, `zpools`, `vdevs`, comma-separated, or the rules' names), `name` (one entity: a core's or a GPU's number, a disk's or interface's name, a mount point, a process's, a pool's, a jail's, a dataset's or a vdev's (`tank%2Fsda`) name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
+| `GET` | `/api/detail` | yes | the per-entity history: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails","datasets","gpus","zpools","vdevs","dataset_space"}]}`, each list as in the live `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails`, `datasets`, `gpus`, `zpools`, `vdevs`, `dataset_space`, comma-separated, or the rules' names), `name` (one entity: a core's or a GPU's number, a disk's or interface's name, a mount point, a process's, a pool's, a jail's, a dataset's or a vdev's (`tank%2Fsda`) name; percent-encoded), `since`, `until`, `level` (`all`, the default, `L2` or `L1`), `limit` (ticks, 300 by default, up to 2000, fewer when they are wide: some 10 000 rows in all) |
 | `GET` | `/api/alerts` | yes | the latest 100 alerts (RAM only), oldest first: `ts`, `severity`, `rule`, `message`; new ones also come over `/api/ws` as `{"alerts":[...]}` |
 | `GET` | `/api/levels` | yes | every level: `id` (the value of a sample's `level`), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false for L1 and L2 in on-demand mode), `metrics` (its set, by name) |
 | `POST` | `/api/suggest` | yes | starts the rule suggestions over `window` (`7d` by default, up to a year), same origin: 202, or 409 while a run goes on |
@@ -1040,8 +1065,9 @@ line's "registered N alert channel(s)" counts channels that can send.
   a VNET jail, `budyk_jail_network_receive_bytes_per_second{jail="www"}`
   and three more; `budyk_gpu_temperature_celsius{gpu="0"}`, the card's
   name and uuid in `budyk_gpu_info`, and no series for a value the card
-  does not report; `budyk_zpool_free_bytes{pool="tank"}` and
-  `budyk_zpool_vdev_checksum_errors{pool="tank",vdev="sda"}`.
+  does not report; `budyk_zpool_free_bytes{pool="tank"}`,
+  `budyk_zpool_vdev_checksum_errors{pool="tank",vdev="sda"}` and
+  `budyk_zpool_dataset_used_bytes{dataset="tank/home",type="filesystem"}`.
 
 The top processes are left out, because their pids come and go.
 

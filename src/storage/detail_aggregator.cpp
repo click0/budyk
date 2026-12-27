@@ -70,6 +70,7 @@ void DetailAggregator::reset() {
     cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear(); pools_.clear();
     jails_.clear(); datasets_.clear(); gpus_.clear(); gpu_at_.clear();
     zpools_.clear(); vdevs_.clear(); zpool_at_.clear(); vdev_at_.clear();
+    spaces_.clear(); space_at_.clear();
     core_at_.clear(); disk_at_.clear(); iface_at_.clear(); mount_at_.clear(); proc_at_.clear();
     pool_at_.clear(); jail_at_.clear(); dataset_at_.clear();
 }
@@ -284,6 +285,15 @@ void DetailAggregator::add(const DetailTick& t) {
         add_rates(x, a.sum);
         ++a.n;
     }
+    for (const auto& x : t.spaces) {
+        const auto it = space_at_.emplace(x.name, spaces_.size());
+        if (it.second) {
+            spaces_.push_back(x);
+        } else if (budyk_dataset_space_c& a = spaces_[it.first->second];
+                   budyk_dataset_used_percent(&x) >= budyk_dataset_used_percent(&a)) {
+            a = x;
+        }
+    }
 }
 
 bool DetailAggregator::fold(DetailTick* out) {
@@ -389,6 +399,11 @@ bool DetailAggregator::fold(DetailTick* out) {
         out->vdevs.push_back(a.v);
         mean_rates(a.sum, a.n, &out->vdevs.back());
     }
+    out->spaces = spaces_;
+    std::sort(out->spaces.begin(), out->spaces.end(),
+              [](const budyk_dataset_space_c& x, const budyk_dataset_space_c& y) {
+                  return std::strcmp(x.name, y.name) < 0;
+              });
 
     // The top by the window's mean CPU and by RSS, as the live list.
     std::vector<budyk_process_c> all;

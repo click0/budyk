@@ -34,10 +34,13 @@ struct Config {
     /// collection.zpool: the ZFS pools' space and their vdevs' I/O, read
     /// by running zpool(8) (ZpoolReader), a path or a name looked up in
     /// PATH, no more often than every zpool_interval_sec. Off, the zpool
-    /// group says present false.
+    /// group says present false. The datasets' space comes from zfs(8) in
+    /// the same run, unless zpool_datasets is false.
     bool zpool_enabled       = false;
+    bool zpool_datasets      = true;
     int  zpool_interval_sec  = 30;
     char zpool_path[256]     = "zpool";
+    char zfs_path[256]       = "zfs";
 
     bool  auth_enabled        = false;
     char  password_hash[256]  = "";

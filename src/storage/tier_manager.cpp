@@ -352,10 +352,7 @@ int TierManager::store(const Sample& s) {
 }
 
 int TierManager::append(RingFile* ring, const Sample& s) {
-    // Headroom over the current record size (14 + 528 = 542 for codec
-    // v9); record_encode() refuses rather than overflow if it ever grows
-    // past this.
-    uint8_t buf[1024];
+    uint8_t buf[kRecordBufSize];
     size_t  len = 0;
     if (record_encode(s, buf, sizeof(buf), &len) != 0) return -3;
     const bool failed = ring->append(buf, len) != 0;

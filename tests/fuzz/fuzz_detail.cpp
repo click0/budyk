@@ -92,6 +92,7 @@ void one_record(const uint8_t* p, size_t n) {
         back.gpus.insert(back.gpus.end(), part.gpus.begin(), part.gpus.end());
         back.zpools.insert(back.zpools.end(), part.zpools.begin(), part.zpools.end());
         back.vdevs.insert(back.vdevs.end(), part.vdevs.begin(), part.vdevs.end());
+        back.spaces.insert(back.spaces.end(), part.spaces.begin(), part.spaces.end());
     }
     assert(back.rows() == t.rows());
     for (size_t i = 0; i < t.disks.size(); ++i) {
@@ -143,6 +144,12 @@ void one_record(const uint8_t* p, size_t n) {
         assert(x.read_bytes_per_sec == y.read_bytes_per_sec && x.write_bytes_per_sec == y.write_bytes_per_sec);
         assert(x.read_errors == y.read_errors && x.write_errors == y.write_errors);
         assert(x.checksum_errors == y.checksum_errors);
+    }
+    for (size_t i = 0; i < t.spaces.size(); ++i) {
+        const budyk_dataset_space_c &x = back.spaces[i], &y = t.spaces[i];
+        assert(std::strcmp(x.name, y.name) == 0 && x.volume == y.volume);
+        assert(x.used == y.used && x.available == y.available && x.referenced == y.referenced);
+        assert(x.used_by_snapshots == y.used_by_snapshots && x.quota == y.quota);
     }
     for (size_t i = 0; i < t.datasets.size(); ++i) {
         assert(std::strcmp(back.datasets[i].name, t.datasets[i].name) == 0);

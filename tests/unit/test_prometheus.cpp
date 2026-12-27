@@ -401,6 +401,8 @@ int main() {
         s.groups = kGroupCpu | kGroupZfs | kGroupDisk | kGroupGpu | kGroupZpool;
         s.zpool.present = true; s.zpool.count = 2; s.zpool.disks = 5; s.zpool.disks_unhealthy = 1;
         s.zpool.max_used_percent = 81.5; s.zpool.write_bytes_per_sec = 12; s.zpool.errors = 3;
+        s.zpool.datasets_read = true; s.zpool.dataset_count = 7; s.zpool.used_by_snapshots = 4096;
+        s.zpool.max_dataset_used_percent = 99.5;
         s.cpu.total_percent = std::numeric_limits<double>::quiet_NaN();
         s.cpu.user_percent = std::numeric_limits<double>::infinity();
         s.cpu.system_percent = -std::numeric_limits<double>::infinity();
@@ -410,7 +412,15 @@ int main() {
         s.gpu.present = true; s.gpu.count = 2; s.gpu.max_util_percent = 97; s.gpu.power_watts = 65.5;
         s.gpu.max_celsius = 81; s.gpu.memory_used = 2048;
         d->collected = kDetailCores | kDetailDisks | kDetailPools | kDetailDatasets | kDetailGpus |
-                       kDetailZpools | kDetailVdevs;
+                       kDetailZpools | kDetailVdevs | kDetailSpaces;
+        d->nspaces = 2;
+        d->spaces[0] = budyk_dataset_space_c{};
+        std::strcpy(d->spaces[0].name, "tank/my \"fs\"");
+        d->spaces[0].used = 900; d->spaces[0].available = 100; d->spaces[0].referenced = 600;
+        d->spaces[0].used_by_snapshots = 300; d->spaces[0].quota = 1000;
+        d->spaces[1] = budyk_dataset_space_c{};
+        std::strcpy(d->spaces[1].name, "tank/vm");
+        d->spaces[1].volume = 1; d->spaces[1].used = 5;
         d->nzpools = 2;
         d->zpools[0] = budyk_zpool_c{};
         std::strcpy(d->zpools[0].name, "tank");
@@ -511,6 +521,17 @@ int main() {
         assert(has(t, "budyk_zpool_vdev_state{pool=\"tank\",vdev=\"/var/d \\\"0\\\"\",state=\"FAULTED\"} 1"));
         assert(has(t, "budyk_zpool_vdev_online{pool=\"tank\",vdev=\"mirror-0\"} 1"));
         assert(has(t, "budyk_zpool_vdev_checksum_errors{pool=\"tank\",vdev=\"/var/d \\\"0\\\"\"} 5"));
+        assert(has(t, "budyk_zpools_datasets 7") && has(t, "budyk_zpools_used_by_snapshots_bytes 4096"));
+        assert(has(t, "budyk_zpools_max_dataset_used_percent 99.5"));
+        const std::string fs = "{dataset=\"tank/my \\\"fs\\\"\",type=\"filesystem\"} ";
+        const std::string vol = "{dataset=\"tank/vm\",type=\"volume\"} ";
+        assert(has(t, "budyk_zpool_dataset_used_bytes" + fs + "900"));
+        assert(has(t, "budyk_zpool_dataset_available_bytes" + fs + "100"));
+        assert(has(t, "budyk_zpool_dataset_referenced_bytes" + fs + "600"));
+        assert(has(t, "budyk_zpool_dataset_used_by_snapshots_bytes" + fs + "300"));
+        assert(has(t, "budyk_zpool_dataset_quota_bytes" + fs + "1000"));
+        assert(has(t, "budyk_zpool_dataset_used_bytes" + vol + "5"));
+        assert(!mentions(t, "budyk_zpool_dataset_quota_bytes" + vol));      // none: no series
         assert(has(t, "budyk_gpus 2") && has(t, "budyk_gpu_max_utilization_percent 97"));
         assert(has(t, "budyk_gpus_power_watts 65.5") && has(t, "budyk_gpus_memory_used_bytes 2048"));
         assert(has(t, "budyk_gpu_info{gpu=\"0\",name=\"Tesla \\\"T4\\\"\",uuid=\"GPU-a\"} 1"));
@@ -572,13 +593,15 @@ int main() {
             d->gpus[i].index = i;
             d->gpus[i].found = BUDYK_GPU_ALL;
         }
-        d->nzpools = d->nvdevs = BUDYK_MAX_ENTITIES;
+        d->nzpools = d->nvdevs = d->nspaces = BUDYK_MAX_ENTITIES;
         for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
             d->zpools[i] = budyk_zpool_c{};
             d->zpools[i].found = BUDYK_ZPOOL_ALL;
             std::snprintf(d->zpools[i].name, sizeof(d->zpools[i].name), "p%u", i);
             d->vdevs[i] = budyk_vdev_c{};
             std::snprintf(d->vdevs[i].name, sizeof(d->vdevs[i].name), "p/d%u", i);
+            d->spaces[i] = budyk_dataset_space_c{};
+            std::snprintf(d->spaces[i].name, sizeof(d->spaces[i].name), "p/fs%u", i);
         }
         big.update(s, d.get());
         MetricsInfo info;
@@ -592,6 +615,8 @@ int main() {
         assert(has(t, "budyk_jail_racct_limit{jail=\"e255\",resource=\"writeiops\"} 9223372036854775807"));
         assert(has(t, "budyk_jail_network_transmit_packets_per_second{jail=\"e255\"} 0"));
         assert(has(t, "budyk_gpu_power_watts{gpu=\"63\"} 0"));
+        assert(has(t, "budyk_zpool_dataset_available_bytes{dataset=\"p/fs255\",type=\"filesystem\"} 0"));
+        assert(!mentions(t, "budyk_zpools_datasets"));          // not read
         assert(has(t, "budyk_self_resident_bytes 1"));
         assert(has(t, "budyk_entropy_available_bits 0"));
         assert(has(t, "budyk_cgroup_cpu_limited 0"));

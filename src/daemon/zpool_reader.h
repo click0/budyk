@@ -17,8 +17,10 @@ namespace budyk {
 /// and no sysctl, and its ioctls are libzfs's own, changed from release
 /// to release. A run is a `zpool list` and, for each pool, a `zpool get`
 /// of its vdevs' properties (OpenZFS 2.2 and later: with an older one the
-/// pools have their space only, said once). ProgramReader says when it
-/// runs and what a tick gets; the rates are the change between two runs,
+/// pools have their space only, said once), then a `zfs list` for the
+/// datasets' space (when it fails they are left out alone, said once; one
+/// that takes too long is not tried again for ten minutes). ProgramReader
+/// says when it runs and what a tick gets; the rates are the change between two runs,
 /// so the first one, and the first after a stretch without ticks that
 /// read the group, is a baseline.
 class ZpoolReader {
@@ -26,9 +28,9 @@ public:
     using Result = ProgramReader::Result;               ///< what a tick got
     static constexpr int kDefaultGraceMs = ProgramReader::kDefaultGraceMs;
 
-    /// `program`: a path, or a name looked up in PATH. The last two are
-    /// given by the tests only.
-    ZpoolReader(const std::string& program, int interval_s,
+    /// `zpool`, `zfs`: a path, or a name looked up in PATH; an empty `zfs`
+    /// leaves the datasets out. The last two are given by the tests only.
+    ZpoolReader(const std::string& zpool, const std::string& zfs, int interval_s,
                 int timeout_s = ProgramReader::kTimeoutS,
                 int retry_s = ProgramReader::kRetryFailedS);
     ~ZpoolReader();                                     ///< stop(kDefaultGraceMs)
@@ -37,9 +39,11 @@ public:
     void   expect(uint64_t mono_ns) { reader_.expect(mono_ns); }    ///< ProgramReader::expect()
     void   stop(int grace_ms)       { reader_.stop(grace_ms); }     ///< ProgramReader::stop()
     /// The last reading into `t` (all 0 when not Read) and, when they are
-    /// not null, the pools into `pools`' list and the vdevs into `vdevs`'
-    /// (the same struct or not). `now_ns`: the monotonic clock now.
-    Result take(uint64_t now_ns, ZpoolStats* t, budyk_detail_c* pools, budyk_detail_c* vdevs);
+    /// not null, the pools into `pools`' list, the vdevs into `vdevs`' and
+    /// the datasets into `spaces`' (the same struct or not); without
+    /// `t->datasets_read` there are none. `now_ns`: the monotonic clock now.
+    Result take(uint64_t now_ns, ZpoolStats* t, budyk_detail_c* pools, budyk_detail_c* vdevs,
+                budyk_detail_c* spaces);
 
     class Job;                                          ///< zpool's own part
 
@@ -87,5 +91,16 @@ void zpool_vdev_rates(const std::vector<ZpoolVdev>& prev, uint64_t dt_ns,
 
 /// One pool counted into the totals `t`, all 0 before the first.
 void zpool_totals_add(ZpoolStats* t, const budyk_zpool_c& p);
+
+/// The datasets in what `zfs list -H -p -t filesystem,volume -o
+/// kZfsListColumns` printed, a line each and its columns between tabs,
+/// sorted by name; other lines are skipped. What a dataset does not have
+/// (`-`: a volume's quota) is 0.
+std::vector<budyk_dataset_space_c> zfs_parse_list(const std::string& text);
+/// What zfs_parse_list() reads, in its order.
+extern const char* const kZfsListColumns;
+
+/// One dataset counted into the totals `t`.
+void zfs_totals_add(ZpoolStats* t, const budyk_dataset_space_c& d);
 
 } // namespace budyk

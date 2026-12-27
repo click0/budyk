@@ -123,6 +123,7 @@ void MetricsSnapshot::update(const Sample& s, const budyk_detail_c* d) {
     take(kDetailGpus,       gpus,   d->gpus,   d->ngpus);
     take(kDetailZpools,     zpools, d->zpools, d->nzpools);
     take(kDetailVdevs,      vdevs,  d->vdevs,  d->nvdevs);
+    take(kDetailSpaces,     spaces, d->spaces, d->nspaces);
 }
 
 const char* prometheus_content_type() { return "text/plain; version=0.0.4; charset=utf-8"; }
@@ -155,7 +156,8 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
     Out o;
     o.s.reserve(16384 + m.cores.size() * 900 + (m.disks.size() + m.ifaces.size()) * 600 +
                 m.mounts.size() * 1500 + m.pools.size() * 300 + m.jails.size() * 1200 +
-                m.gpus.size() * 900 + m.zpools.size() * 1600 + m.vdevs.size() * 1000);
+                m.gpus.size() * 900 + m.zpools.size() * 1600 + m.vdevs.size() * 1000 +
+                m.spaces.size() * 700);
     const auto fresh = [&](uint64_t ts) {
         return ts != 0 && (info.max_age_ns == 0 || info.now_ns <= ts ||
                            info.now_ns - ts <= info.max_age_ns);
@@ -609,6 +611,15 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
         o.gauge("budyk_zpools_errors",
                 "Reads, writes and checksums that failed on the pools' vdevs, each since its pool was "
                 "imported or cleared.", num(z.errors));
+        if (z.datasets_read) {
+            o.gauge("budyk_zpools_datasets", "The pools' filesystems, mounted or not, and volumes.",
+                    num(static_cast<uint64_t>(z.dataset_count)));
+            o.gauge("budyk_zpools_max_dataset_used_percent",
+                    "The fullest dataset's space used, of what its quota or its pool leaves it.",
+                    num(z.max_dataset_used_percent));
+            o.gauge("budyk_zpools_used_by_snapshots_bytes", "Held by the datasets' snapshots alone.",
+                    num(z.used_by_snapshots));
+        }
     }
     if (list(kDetailZpools)) {
         // A family has the pools that tell the value.
@@ -677,6 +688,25 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
                 [](const budyk_vdev_c& x) { return num(x.write_errors); });
         per_row(o, "budyk_zpool_vdev_checksum_errors", "Reads whose checksum was wrong since then.", rows,
                 [](const budyk_vdev_c& x) { return num(x.checksum_errors); });
+    }
+    if (list(kDetailSpaces)) {
+        const auto rows = rows_of(m.spaces, [](const budyk_dataset_space_c& x) {
+            return label("dataset", x.name) + "," + label("type", x.volume != 0 ? "volume" : "filesystem");
+        });
+        per_row(o, "budyk_zpool_dataset_used_bytes",
+                "Used by the dataset, its snapshots and those below it.", rows,
+                [](const budyk_dataset_space_c& x) { return num(x.used); });
+        per_row(o, "budyk_zpool_dataset_available_bytes",
+                "Left to the dataset: the pool's free space, less with a quota.", rows,
+                [](const budyk_dataset_space_c& x) { return num(x.available); });
+        per_row(o, "budyk_zpool_dataset_referenced_bytes", "The dataset's own data, as it is now.", rows,
+                [](const budyk_dataset_space_c& x) { return num(x.referenced); });
+        per_row(o, "budyk_zpool_dataset_used_by_snapshots_bytes", "Held by the dataset's snapshots alone.",
+                rows, [](const budyk_dataset_space_c& x) { return num(x.used_by_snapshots); });
+        std::vector<std::pair<std::string, const budyk_dataset_space_c*>> quota;
+        for (const auto& r : rows) if (r.second->quota != 0) quota.push_back(r);
+        per_row(o, "budyk_zpool_dataset_quota_bytes", "The dataset's quota, of those with one.", quota,
+                [](const budyk_dataset_space_c& x) { return num(x.quota); });
     }
 
     if (has(kGroupJails) && s.jails.present) {

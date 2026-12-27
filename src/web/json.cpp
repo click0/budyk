@@ -359,7 +359,14 @@ std::string sample_to_json(const Sample& s) {
     append_kv_uint  (&out, "write_bytes_per_sec",       s.zpool.write_bytes_per_sec);       out.push_back(',');
     append_kv_double(&out, "reads_per_sec",             s.zpool.reads_per_sec);             out.push_back(',');
     append_kv_double(&out, "writes_per_sec",            s.zpool.writes_per_sec);            out.push_back(',');
-    append_kv_uint  (&out, "errors",                    s.zpool.errors);
+    append_kv_uint  (&out, "errors",                    s.zpool.errors);                    out.push_back(',');
+    if (s.zpool.datasets_read) {
+        append_kv_uint  (&out, "dataset_count",            s.zpool.dataset_count);            out.push_back(',');
+        append_kv_double(&out, "max_dataset_used_percent", s.zpool.max_dataset_used_percent); out.push_back(',');
+        append_kv_uint  (&out, "used_by_snapshots",        s.zpool.used_by_snapshots);
+    } else {
+        out.append("\"dataset_count\":null,\"max_dataset_used_percent\":null,\"used_by_snapshots\":null");
+    }
     out.append(",\"present\":");
     out.append(s.zpool.present ? "true" : "false");
     out.append("},");
@@ -373,6 +380,20 @@ namespace {
 
 void append_null(std::string* out, const char* key) {
     out->append("\"").append(key).append("\":null");
+}
+
+// A dataset's space; "quota" null for none.
+void append_space(std::string* out, const budyk_dataset_space_c& x) {
+    out->push_back('{');
+    append_kv_str   (out, "name", x.name);
+    out->append(x.volume != 0 ? ",\"volume\":true," : ",\"volume\":false,");
+    append_kv_uint  (out, "used",              x.used);                         out->push_back(',');
+    append_kv_uint  (out, "available",         x.available);                    out->push_back(',');
+    append_kv_double(out, "used_percent",      budyk_dataset_used_percent(&x)); out->push_back(',');
+    append_kv_uint  (out, "referenced",        x.referenced);                   out->push_back(',');
+    append_kv_uint  (out, "used_by_snapshots", x.used_by_snapshots);            out->push_back(',');
+    if (x.quota != 0) append_kv_uint(out, "quota", x.quota); else append_null(out, "quota");
+    out->push_back('}');
 }
 
 // A pool as zpool(8) reads it; null for what it does not tell.
@@ -583,6 +604,11 @@ void append_detail_lists(std::string* out_p, const DetailLists& l) {
         if (i > 0) out.push_back(',');
         append_vdev(&out, l.vdevs[i]);
     }
+    out.append("],\"dataset_space\":[");
+    for (size_t i = 0; i < l.nspaces; ++i) {
+        if (i > 0) out.push_back(',');
+        append_space(&out, l.spaces[i]);
+    }
     out.push_back(']');
 }
 
@@ -590,7 +616,7 @@ std::string detail_to_json(const budyk_detail_c& d) {
     std::string out;
     out.reserve(256 + d.ncores * 160 + (d.ndisks + d.nifaces) * 200 + d.nmounts * 320 +
                 d.nprocs * 160 + d.npools * 80 + d.njails * 400 + d.ndatasets * 200 +
-                d.ngpus * 300 + d.nzpools * 400 + d.nvdevs * 320);
+                d.ngpus * 300 + d.nzpools * 400 + d.nvdevs * 320 + d.nspaces * 260);
     out.push_back('{');
     append_names(&out, "collected", d.collected, metric_detail_name, kDetailAll);
     if (d.baseline != 0) append_names(&out, "baseline", d.baseline, metric_detail_name, kDetailAll);
@@ -606,6 +632,7 @@ std::string detail_to_json(const budyk_detail_c& d) {
     l.gpus   = d.gpus;   l.ngpus   = d.ngpus;
     l.zpools = d.zpools; l.nzpools = d.nzpools;
     l.vdevs  = d.vdevs;  l.nvdevs  = d.nvdevs;
+    l.spaces = d.spaces; l.nspaces = d.nspaces;
     append_detail_lists(&out, l);
     out.push_back('}');
     return out;

@@ -32,10 +32,11 @@ std::string sample_to_json(const Sample& s);
 /// The per-entity detail of the newest sample: {"collected":[...],
 /// "cores":[...],"disks":[...],"interfaces":[...],"filesystems":[...],
 /// "processes":[...],"pools":[...],"jails":[...],"datasets":[...],
-/// "gpus":[...],"zpools":[...],"vdevs":[...]}, names escaped. "collected" names the lists the sample's level read
+/// "gpus":[...],"zpools":[...],"vdevs":[...],"dataset_space":[...]}, names
+/// escaped. "collected" names the lists the sample's level read
 /// ("cpu.cores", "disk.devices", "net.interfaces", "fs.mounts",
 /// "proc.top", "zfs.pools", "jails.list", "zfs.datasets",
-/// "gpu.devices", "zpool.pools", "zpool.vdevs"), and
+/// "gpu.devices", "zpool.pools", "zpool.vdevs", "zpool.datasets"), and
 /// "baseline" (when not empty) those read for the first time in a row;
 /// the lists not collected are empty.
 std::string detail_to_json(const budyk_detail_c& d);
@@ -65,12 +66,14 @@ struct DetailLists {
     size_t                  nzpools = 0;
     const budyk_vdev_c*     vdevs  = nullptr;
     size_t                  nvdevs = 0;
+    const budyk_dataset_space_c* spaces = nullptr;
+    size_t                  nspaces = 0;
 };
 
 /// Appends `"cores":[...],"disks":[...],"interfaces":[...],`
 /// `"filesystems":[...],"processes":[...],"pools":[...],"jails":[...],`
-/// `"datasets":[...],"gpus":[...],"zpools":[...],"vdevs":[...]` (no braces) to `*out`, each
-/// entry as detail_to_json() writes it.
+/// `"datasets":[...],"gpus":[...],"zpools":[...],"vdevs":[...],`
+/// `"dataset_space":[...]` (no braces) to `*out`, each entry as detail_to_json() writes it.
 void append_detail_lists(std::string* out, const DetailLists& l);
 
 /// Serialise a span of samples as the body of /api/samples:

@@ -48,14 +48,18 @@ collection:
     nvidia_smi: nvidia-smi
     interval: 5
 
-  # zpool: the ZFS pools' space, and their disks' and mirrors' I/O and
-  # errors (the zpool group, the zpool.pools and zpool.vdevs lists), read
-  # by running zpool(8) in the same way: off unless asked for. The disks
-  # need OpenZFS 2.2 or later. No root needed; under the systemd unit it
-  # needs PrivateDevices=no, as /dev/zfs is hidden there.
+  # zpool: the ZFS pools' space, their disks' and mirrors' I/O and errors,
+  # and the datasets' space (the zpool group, the zpool.pools, zpool.vdevs
+  # and zpool.datasets lists), read by running zpool(8) and zfs(8) in the
+  # same way: off unless asked for. The disks need OpenZFS 2.2 or later.
+  # No root needed; under the systemd unit it needs PrivateDevices=no, as
+  # /dev/zfs is hidden there. datasets: false leaves zfs out, for a pool
+  # of thousands of datasets, which it takes seconds to list.
   zpool:
     enabled: false
     zpool_path: zpool
+    datasets: true
+    zfs_path: zfs
     interval: 30
 
   # metrics: what a level reads on each tick. A set or a list of names:
