@@ -154,12 +154,14 @@ single dashboard that combines servers isn't part of budyk yet.
 ### Release binaries
 
 Each [release](https://github.com/click0/budyk/releases) has static
-binaries for Linux amd64, FreeBSD 14.5 / 15.1 amd64 and FreeBSD aarch64:
+binaries for Linux amd64, FreeBSD 14.5 / 15.1 / 15.2 amd64 and FreeBSD
+aarch64:
 
 ```
 budyk-<version>-linux-amd64.tar.gz
 budyk-<version>-freebsd14.5-amd64.tar.gz
 budyk-<version>-freebsd15.1-amd64.tar.gz
+budyk-<version>-freebsd15.2-amd64.tar.gz
 budyk-<version>-freebsd14.5-aarch64.tar.gz
 ```
 
@@ -241,8 +243,9 @@ or aarch64, against a sysroot of a FreeBSD release. The toolchain takes
 clang 18 (`apt install clang-18 lld-18 llvm-18`, Ubuntu 24.04's default),
 or clang 21 when there is no 18 (`-DBUDYK_FREEBSD_CLANG_VERSIONS=21` puts
 21 first). The sysroot's libc++ supports only the Clang of its own release
-and the one before: 15.1's libc++ 19 takes 18, but 14.5's libc++ 21 wants
-20 or later, and the configure step warns when the clang is older.
+and the one before: 15.1's libc++ 19 takes 18, but 14.5's and 15.2's
+libc++ 21 wants 20 or later, and the configure step warns when the clang
+is older.
 
 ```sh
 cmake/toolchains/freebsd-sysroot.sh 14.5 aarch64 ~/sysroot-14.5-aarch64
@@ -257,7 +260,7 @@ and Argon2 of budyk-static-deps, checked against the SHA-256
 `cmake/static-deps.sh` pins. A binary built for 14.5
 runs on later 14.x and on 15.x. The tests are built but run only on
 FreeBSD; CI runs the smoke scripts with the cross-compiled amd64 binary on
-FreeBSD 15.1.
+FreeBSD 15.1 and 15.2.
 
 ### Running as a service
 
@@ -270,7 +273,7 @@ FreeBSD 15.1.
   `budyk_config`, `budyk_user`, `budyk_group` and `budyk_args` (more
   options for `budyk serve`, such as `--enable-exec`); budyk logs to
   syslog (`/var/log/messages`). `addons/freebsd/test-port.sh` builds,
-  installs and starts it end to end, as CI does on 14.5 and 15.1.
+  installs and starts it end to end, as CI does on 14.5, 15.1 and 15.2.
 - **Linux:** the packages above install a hardened systemd unit; for a
   binary installed by hand it is in
   [`addons/linux/budyk.service`](addons/linux/budyk.service). The unit
@@ -1134,7 +1137,7 @@ How the token is checked:
 
 ## Platforms
 
-- **FreeBSD 14.5, 15.1:** primary target, built and tested in CI.
+- **FreeBSD 14.5, 15.1, 15.2:** primary target, built and tested in CI.
 - **FreeBSD aarch64:** cross-compiled; the release binary passes the
   smoke scripts in an emulated arm64 FreeBSD 14.5 before it is published.
 - **Linux:** built and tested in CI on Ubuntu.

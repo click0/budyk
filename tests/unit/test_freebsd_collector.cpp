@@ -46,6 +46,25 @@ uint64_t now_ns() {
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
 }
 
+// The processes whose parent is `parent`, the ended ones not reaped too.
+int children_of(pid_t parent) {
+    std::vector<struct kinfo_proc> procs;
+    size_t bytes = 0;
+    do {
+        assert(sysctlbyname("kern.proc.proc", nullptr, &bytes, nullptr, 0) == 0);
+        procs.resize(bytes / sizeof(struct kinfo_proc) + 64);
+        bytes = procs.size() * sizeof(struct kinfo_proc);
+        errno = 0;
+    } while (sysctlbyname("kern.proc.proc", procs.data(), &bytes, nullptr, 0) != 0 &&
+             errno == ENOMEM);
+    assert(errno == 0);
+    int n = 0;
+    for (size_t i = 0; i < bytes / sizeof(struct kinfo_proc); ++i) {
+        if (procs[i].ki_ppid == parent) ++n;
+    }
+    return n;
+}
+
 } // namespace
 
 int main() {
@@ -762,9 +781,12 @@ int main() {
     // 20. The helper that reads the VNET jails' traffic: root's only. As
     //     root (and a kernel with VNET) it starts, answers for a jail
     //     that is not there with no rate and no complaint, says who has
-    //     gone when killed, and starts again. The traffic of real jails
+    //     gone when killed, and starts again. Neither its children nor
+    //     itself is left a zombie (from FreeBSD 15.2 on, closing the
+    //     process descriptor reaps nothing). The traffic of real jails
     //     is tests/smoke/jails.sh's.
     {
+        const int mine = children_of(getpid());
         auto ctx = std::make_unique<budyk_jails_ctx_c>();
         std::memset(ctx.get(), 0, sizeof(*ctx));
         std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
@@ -790,9 +812,13 @@ int main() {
             }
             pid_t helper = 0;
             assert(pdgetpid(ctx->net_pd, &helper) == 0 && helper > 0);
+            assert(helper == ctx->net_pid);
+            assert(children_of(helper) == 0);
+            assert(children_of(getpid()) == mine + 1);
             assert(kill(helper, SIGKILL) == 0);
             const int gone = budyk_jail_net_read(ctx.get(), d.get(), 5000);
             assert(gone < 0 && gone != -ETIMEDOUT && ctx->net_on == 0);
+            assert(children_of(getpid()) == mine);
             assert(budyk_jail_net_read(ctx.get(), d.get(), 100) == -ESRCH);
             assert(budyk_jail_net_start(ctx.get()) == 0);
             assert(budyk_jail_net_read(ctx.get(), d.get(), 5000) == 0);
@@ -800,6 +826,7 @@ int main() {
         std::printf("jails: traffic helper %s\n", rc == 0 ? "started" : std::strerror(-rc));
         budyk_jails_ctx_free(ctx.get());
         assert(ctx->net_on == 0);
+        assert(children_of(getpid()) == mine);
     }
 
     std::printf("test_freebsd_collector: PASS\n");

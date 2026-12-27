@@ -3,10 +3,10 @@ name: FreeBSD Build (full)
 # Full build + ctest on a FreeBSD matrix: the port's configuration
 # (shared, as addons/freebsd/Makefile builds it) and the release one
 # (static, as release.yml ships it), plus the smoke scripts against the
-# static binary and, on 15.1, against the amd64 binary cross-compiled on
+# static binary and, on 15.x, against the amd64 binary cross-compiled on
 # the Linux host (cmake/toolchains/); then the port itself, built by the
 # ports framework, packaged, installed and started as a service
-# (addons/freebsd/test-port.sh). 15.1's VM is rebooted with RACCT on
+# (addons/freebsd/test-port.sh). 15.x's VMs are rebooted with RACCT on
 # (kern.racct.enable=1, a loader tunable) and 14.5's left with it off:
 # tests/smoke/jails.sh checks the jails' usage and limits on the one,
 # and why there are none on the other.
@@ -49,17 +49,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        freebsd-version: ['14.5', '15.1']
+        freebsd-version: ['14.5', '15.1', '15.2']
     name: FreeBSD ${{ matrix.freebsd-version }} full
     steps:
       - uses: actions/checkout@v5
 
       # The amd64 binary cross-compiled on this Linux host against the
       # sysroot of 14.5, the oldest supported 14.x (cmake/toolchains/), for
-      # the smoke scripts on 15.1 below: what an upgraded host runs. The
+      # the smoke scripts on 15.x below: what an upgraded host runs. The
       # sysroot and the build tree stay out of the directory the VM gets.
       - name: Cross-compile for FreeBSD amd64 on the Linux host
-        if: matrix.freebsd-version == '15.1'
+        if: startsWith(matrix.freebsd-version, '15.')
         run: |
           set -ex
           cmake/toolchains/freebsd-sysroot.sh 14.5 amd64 "$RUNNER_TEMP/sysroot"
@@ -75,7 +75,7 @@ jobs:
           file budyk-cross
 
       - name: Start a FreeBSD VM
-        uses: cross-platform-actions/action@v1.8.0
+        uses: cross-platform-actions/action@v1.9.0
         timeout-minutes: 10
         with:
           operating_system: freebsd
@@ -86,8 +86,8 @@ jobs:
 
       # RACCT is a loader tunable: on with a reboot, which shutdown(8)
       # starts once the step's shell has returned.
-      - name: RACCT on (15.1)
-        if: matrix.freebsd-version == '15.1'
+      - name: RACCT on (15.x)
+        if: startsWith(matrix.freebsd-version, '15.')
         shell: cpa.sh {0}
         run: |
           {
@@ -96,8 +96,8 @@ jobs:
           sudo sh -c 'sleep 3; shutdown -r now' > /dev/null 2>&1 < /dev/null &
           } < /dev/null
 
-      - name: The VM back with RACCT on (15.1)
-        if: matrix.freebsd-version == '15.1'
+      - name: The VM back with RACCT on (15.x)
+        if: startsWith(matrix.freebsd-version, '15.')
         timeout-minutes: 8
         run: |
           set -x

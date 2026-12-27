@@ -16,7 +16,9 @@
  *   - stopped by the jail's root, it is given up after CHILD_MS and
  *     killed.
  * The helper is behind a process descriptor (pdfork(2)): it ends with
- * budyk however budyk ends, and so do its children with it. */
+ * budyk however budyk ends, and so do its children with it. Each is
+ * reaped with waitpid(2) too: up to FreeBSD 15.1 closing the descriptor
+ * did, from 15.2 on the zombie stays until its parent has asked. */
 
 #include "core/sample_c.h"
 
@@ -26,6 +28,7 @@
 #include <sys/procdesc.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -63,6 +66,7 @@ typedef struct {
 typedef struct {
     uint32_t jid;
     int      pd;
+    pid_t    pid;
 } stuck_c;
 
 static int64_t mono_ms(void) {
@@ -101,6 +105,22 @@ static int write_full(int fd, const void* buf, size_t len) {
     return 0;
 }
 
+/* The child `pid` behind `pd`, once it has ended, by `end` (mono_ms) at
+ * the latest: reaped and `pd` closed (1), or neither (0). The descriptor
+ * says so when only the zombie is left, so waitpid(2) does not wait. */
+static int reap(pid_t pid, int pd, int64_t end) {
+    for (;;) {
+        struct pollfd p = { .fd = pd, .events = 0, .revents = 0 };
+        const int64_t left = end - mono_ms();
+        const int rc = poll(&p, 1, left > 0 ? (int)left : 0);
+        if (rc > 0 && (p.revents & POLLHUP) != 0) break;
+        if (rc >= 0 || errno != EINTR || left <= 0) return 0;
+    }
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    close(pd);
+    return 1;
+}
+
 /* In the child, single-threaded, its own copy of the helper's memory:
  * into the jail, and what its interfaces counted down the pipe. */
 static _Noreturn void child(uint32_t jid, int out) {
@@ -122,9 +142,7 @@ static _Noreturn void child(uint32_t jid, int out) {
 static int is_stuck(stuck_c* stuck, uint32_t* nstuck, uint32_t jid) {
     int has = 0;
     for (uint32_t i = 0; i < *nstuck;) {
-        struct pollfd p = { .fd = stuck[i].pd, .events = 0, .revents = 0 };
-        if (poll(&p, 1, 0) > 0 && (p.revents & POLLHUP) != 0) {
-            close(stuck[i].pd);
+        if (reap(stuck[i].pid, stuck[i].pd, 0)) {
             stuck[i] = stuck[--*nstuck];
             continue;
         }
@@ -172,13 +190,13 @@ static void read_jail(stuck_c* stuck, uint32_t* nstuck, uint32_t jid, budyk_jail
         else *v = got;
     }
     close(p[0]);
-    if (ready > 0) {
-        close(pd);   /* ended or about to: killed if not, and reaped */
-        return;
-    }
+    /* Its answer given, it has ended or is about to: killed if not (the
+     * jail's root may have stopped it), and gone before the reply is. */
     (void)pdkill(pd, SIGKILL);
+    if (reap(pid, pd, end)) return;
     stuck[*nstuck].jid = jid;
     stuck[*nstuck].pd  = pd;
+    stuck[*nstuck].pid = pid;
     ++*nstuck;
 }
 
@@ -266,6 +284,7 @@ int budyk_jail_net_start(budyk_jails_ctx_c* ctx) {
     close(sv[1]);
     ctx->net_on   = 1;
     ctx->net_pd   = pd;
+    ctx->net_pid  = (int)pid;
     ctx->net_sock = sv[0];
     ctx->net_owed = 0;
     ctx->net_seq  = 0;
@@ -283,7 +302,8 @@ void budyk_jail_net_stop(budyk_jails_ctx_c* ctx) {
     if (ctx == NULL) return;
     if (ctx->net_on) {
         close(ctx->net_sock);
-        close(ctx->net_pd);   /* SIGKILL, should it still run */
+        (void)pdkill(ctx->net_pd, SIGKILL);   /* should it still run */
+        if (!reap((pid_t)ctx->net_pid, ctx->net_pd, mono_ms() + 100)) close(ctx->net_pd);
     }
     free(ctx->net_buf);
     ctx->net_buf  = NULL;

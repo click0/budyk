@@ -130,7 +130,7 @@ the code still differ, the code wins and this file says how.
   `kern.racct.enable`, a loader tunable) or budyk not root (EPERM)
   leaves every jail without it, the group as it was, and is logged once
   (`budyk_jails_ctx_c::racct_errno`, `CollectContext::jails_racct`); CI
-  reboots 15.1's VM with it on, 14.5's has it off. The detail row
+  reboots 15.x's VMs with it on, 14.5's has it off. The detail row
   appends it (an older row has none); its fold is the rates' mean, the
   amounts' most, the last limits.
   A VNET jail's traffic (`has_net`, four rates; per jail only, no total)
@@ -582,15 +582,19 @@ cmake -B build-fbsd --toolchain cmake/toolchains/freebsd-amd64.cmake -DFREEBSD_S
 CI is `linux-build.yml` (Linux builds, the .deb and .rpm, ASan + UBSan and
 TSan with the smoke scripts, the fuzz targets, cppcheck, clang-tidy, Doxygen, whitespace,
 Docker, coverage, the FreeBSD cross builds and an emulated arm64 FreeBSD)
-and `freebsd-build.yml` (14.5 and 15.1: the port and the static
+and `freebsd-build.yml` (14.5, 15.1 and 15.2: the port and the static
 configuration, the smoke scripts, the port installed and started); each
 file's header says what it runs. Everything must be green before a merge.
-The FreeBSD releases there (14.5 and 15.1: CI, the release's files, the
-cross sysroot, budyk-static-deps' targets) are the oldest supported 14.x
-and the supported 15.x: when one nears its end of life (FreeBSD's
-security page lists the dates; 14.5's is 30 June 2027, 15.1's 31 March
-2027), move them all on, budyk-static-deps first, before its `base.txz`
-leaves download.freebsd.org.
+The FreeBSD releases there (14.5, 15.1 and 15.2: CI and the release's
+files; the cross sysroot is 14.5's, budyk-static-deps' targets are built
+on 14.5 and 15.1) are the oldest supported 14.x and the supported 15.x:
+when one nears its end of life (FreeBSD's security page lists the dates;
+15.1's is 31 March 2027, 14.5's 30 June 2027, 15.2's 30 September 2027),
+move them all on, budyk-static-deps first, before its `base.txz` leaves
+download.freebsd.org. A release added or dropped changes the number of
+the release's files too (`release.yml`'s `checksums` job counts them). The
+VMs are cross-platform-actions': a new FreeBSD needs a version of the
+action that has its image.
 The gates a local build does not show:
 
 - `-DENABLE_WERROR=ON`: `-Wall -Wextra -Wshadow -Wconversion
@@ -750,7 +754,7 @@ The gates a local build does not show:
    The workflow checks that `CMakeLists.txt` and `CHANGELOG.md` are at that
    version and that the tag is new, builds, and creates the tag on the
    commit it built and the release: the CHANGELOG section as the body, the
-   20 files, about 10 minutes later. The release's author is
+   24 files, about 10 minutes later. The release's author is
    github-actions[bot]; a tag made with the workflow's token starts no run
    of its own. Every release up to 0.8.9 was published by hand
    (**Releases → Draft a new release**, tag created on publish, target
@@ -758,7 +762,7 @@ The gates a local build does not show:
    and it is the way back if the publish job fails. The other ways in and
    what to do when the publish job gets a 403 are in the header of
    `release.yml`.
-5. Verify the published release: tag → commit, the body, 20 assets,
+5. Verify the published release: tag → commit, the body, 24 assets,
    checksums, `file` on every binary, `budyk version`, and the smoke scripts
    against the published Linux binary.
 

@@ -40,8 +40,8 @@ set(CMAKE_SYSROOT "${FREEBSD_SYSROOT}")
 # The compilers: clang 18 (Ubuntu 24.04's, budyk's compiler until 0.8.11)
 # first, clang 21 when there is no 18, else plain clang. The sysroot's C++
 # library is FreeBSD's own libc++, which supports only the Clang of its own
-# release and the one before: 15.1's libc++ 19 takes 18, 14.5's libc++ 21
-# wants 20 or later, and cmake/platform.cmake says so when the clang taken
+# release and the one before: 15.1's libc++ 19 takes 18, 14.5's and 15.2's
+# libc++ 21 wants 20 or later, and cmake/platform.cmake says so when the clang taken
 # is older (clang-tidy 18 misread 14.5's unique_ptr; CI's FreeBSD
 # clang-tidy is the libc++'s version). -DBUDYK_FREEBSD_CLANG_VERSIONS=21
 # takes 21 first.
