@@ -1,4 +1,4 @@
-# What zpool(8) prints: the columns' and the properties' names and values.
+# What zpool(8) and zfs(8) print: the columns' and the properties' names and values.
 "\x00"
 "\x09"
 "\x0A"
@@ -27,3 +27,6 @@
 "draid-0"
 "replacing-1"
 "18446744073709551615"
+"filesystem"
+"volume"
+"tank/home"

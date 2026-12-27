@@ -118,7 +118,7 @@ This is the critical phase. FreeBSD has **no** `/proc` by default and will **nev
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` from `libutil` | `<libutil.h>` + `-lutil` |
 | cgroup limits and use (as implemented: the `cgroup` group) | `/proc/self/cgroup` + `/proc/self/mountinfo`, then v2's `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, or v1's memory, cpu, cpuacct and cpuset hierarchies | none (no cgroups; rctl(8) limits are not read) | file reads |
 | ZFS: ARC, L2ARC, pools' health, datasets' I/O (as implemented: the `zfs` group, the `zfs.pools` and `zfs.datasets` lists) | `/proc/spl/kstat/zfs/arcstats`; each pool's `/proc/spl/kstat/zfs/<pool>/state`; each dataset's `/proc/spl/kstat/zfs/<pool>/objset-0x<id>` (`dataset_name`, `reads`, `nread`, `writes`, `nwritten`: a mounted filesystem's, a volume's) | `sysctl kstat.zfs.misc.arcstats.*`; each pool's `kstat.zfs.<pool>.misc.state`, found by walking the OIDs (`CTL_SYSCTL_NEXTNOSKIP`: the state is hidden from `sysctl -a`; a dot in a pool's name is `%25` in its node's); each dataset's `kstat.zfs.<pool>.dataset.objset-0x<id>.*` | file reads / `sysctl(3)` |
-| ZFS: the pools' space, their vdevs' state, I/O and errors (as implemented: the `zpool` group, the `zpool.pools` and `zpool.vdevs` lists; `collection.zpool`, off by default) | `zpool list -H -p` and, for each pool, `zpool get -H -p ... <pool> all-vdevs` (the vdev properties of OpenZFS 2.2 and later; without them the pools' space alone), run by a thread of its own shortly before the tick that reads the group, no more often than `collection.zpool.interval` (30 s). The kernel module has them in no kstat and no sysctl. The I/O is read from the disks and summed up: the kernel's own sums for a mirror or a raidz change at every run | the same program | `fork(2)` / `execvp(3)`, no shell |
+| ZFS: the pools' space, their vdevs' state, I/O and errors, the datasets' space (as implemented: the `zpool` group, the `zpool.pools`, `zpool.vdevs` and `zpool.datasets` lists; `collection.zpool`, off by default) | `zpool list -H -p`, for each pool `zpool get -H -p ... <pool> all-vdevs` (the vdev properties of OpenZFS 2.2 and later; without them the pools' space alone) and `zfs list -H -p -t filesystem,volume` (`collection.zpool.datasets`; the pools stay when it fails), run by a thread of its own shortly before the tick that reads the group, no more often than `collection.zpool.interval` (30 s). The kernel module has them in no kstat and no sysctl. The I/O is read from the disks and summed up: the kernel's own sums for a mirror or a raidz change at every run | the same program | `fork(2)` / `execvp(3)`, no shell |
 | Jails and what their processes use (as implemented: the `jails` group, the `jails.list` list) | none (no jails: present false) | `jail_get(2)` from `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet` where the kernel has VIMAGE; a dying jail left out); `kern.proc.proc`'s `ki_jid`, `ki_runtime` (the CPU % is each process's change since the last read), `ki_rssize`; with RACCT on and budyk root, each jail's usage (`rctl_get_racct(2)`, `jail:<name>:`) and its limits, the lowest amount of its own rules that enforce, per jail (one `rctl_get_rules(2)`, `jail:`); with budyk root, a VNET jail's network traffic, its interfaces' counters summed by a process that attaches to the jail for each read (`jail_attach(2)`) | `jail_get(2)` / `sysctlbyname(3)` / `rctl_get_racct(2)` / `getifaddrs(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA (as implemented: the `gpu` group, the `gpu.devices` list; `collection.gpu`, off by default) | the driver's `nvidia-smi --query-gpu=... --format=csv,noheader,nounits`, run by a thread of its own shortly before the tick that reads the group, no more often than `collection.gpu.interval` (5 s); not NVML, which a static binary cannot load | the same program, from the driver's port | `fork(2)` / `execvp(3)`, no shell |
@@ -379,7 +379,7 @@ the rates, `pcpu` and the I/O, the most of the amounts, the last
 limits; its network traffic's mean), a GPU's mean utilisation, watts and
 fan speed, its highest temperature and most memory used, the space of the
 tick a pool was fullest at, a pool's and a vdev's mean I/O, most errors
-and worst state, a process's mean CPU and largest RSS, and the top 10 processes by each, as the live list. The header is the same;
+and worst state, a dataset's space as it was at its fullest, a process's mean CPU and largest RSS, and the top 10 processes by each, as the live list. The header is the same;
 the records are 1024 bytes, a tick taking as many as its rows need,
 each with the tick's timestamp (a row is never split):
 
@@ -422,12 +422,14 @@ Detail record (1024 B):
   kind 11 vdev       str pool/vdev, state; u8 depth; u8 leaf; u64 size,
                      allocated bytes; u64 read, write B/s; f32 reads/s,
                      writes/s; u64 read, write, checksum errors
+  kind 12 space      str dataset; u8 volume; u64 used, available,
+                     referenced, used by snapshots, quota (0: none) bytes
   (str: u8 length, the bytes)
 ```
 
 A reader skips a kind it does not know and the bytes after the fields it
 knows, so a later version adds kinds and appends fields without a new
-record size: the pools, the jails, the datasets, the GPUs and what zpool(8) tells came that way, and a
+record size: the pools, the jails, the datasets, the GPUs and what zpool(8) and zfs(8) tell came that way, and a
 budyk of before them skips their rows; a jail's row that ends at its RSS
 (before RACCT) or after its RACCT (before its traffic) has none of what
 came later. `GET /api/detail` serves them (by kind, by an entity's
@@ -647,7 +649,7 @@ Milestones (each = a separate PR series, a separate `0.x` release):
 - AI rule suggestions Tier B (LLM-assisted) — architecture prepared, implementation deferred to v1.1; Tier A (local heuristics) is in scope. As implemented: `suggest-rules --ai` (§3.7.1), with `ENABLE_LLM` (on by default; off in the FreeBSD port and the Docker image)
 - AI in dashboard (interactive rule builder) — v1.2+. As implemented: Tier A's suggestions, each to edit, accept or reject, the accepted ones to copy or download (§3.7.2); nothing is written to the rules file, and the dashboard sends nothing to an LLM
 - Jails/VNET-aware metrics (deferred to v1.1 — FreeBSD-specific, separate topic). As implemented: each jail (jid, name, hostname, path, whether it has a network stack of its own) and what its processes use, CPU % and RSS (the `jails` group, the `jails.list` list); with RACCT on (`kern.racct.enable`) and budyk root, its usage and its rctl(8) limits (`racct`, `<resource>`, `<resource>_limit` in the rules, the dashboard's nearest limit, `budyk_jail_racct` and `budyk_jail_racct_limit`); with budyk root, a VNET jail's network traffic (`net` and its four rates in the rules, `budyk_jail_network_*`), read by a helper process forked before the config is read, whose children attach to the jails; a jail on the host's network stack has none, as the kernel does not count its traffic apart
-- ZFS-specific metrics (`kstat.zfs.*` — rich separate topic, v1.2). As implemented: the ARC and the L2ARC (sizes, hits, the demand lookups alone, compression, throttled writes, the cache devices' bytes and errors), each pool's state and each dataset's I/O, reads and writes and their bytes as applications ask for them (the `zfs` group, the `zfs.pools` and `zfs.datasets` lists); a vdev's I/O and a dataset's space are not read
+- ZFS-specific metrics (`kstat.zfs.*` — rich separate topic, v1.2). As implemented: the ARC and the L2ARC (sizes, hits, the demand lookups alone, compression, throttled writes, the cache devices' bytes and errors), each pool's state and each dataset's I/O, reads and writes and their bytes as applications ask for them (the `zfs` group, the `zfs.pools` and `zfs.datasets` lists); a vdev's I/O and a dataset's space are the `zpool` group's (§2.1)
 - Windows/macOS
 
 ---

@@ -96,6 +96,10 @@ void fill_detail(budyk_detail_c* d) {
     std::snprintf(d->vdevs[1].name, sizeof(d->vdevs[1].name), "tank/sda");
     d->vdevs[1].depth = d->vdevs[1].leaf = 1;
     d->vdevs[1].checksum_errors = 3;
+    d->nspaces = 1;
+    std::snprintf(d->spaces[0].name, sizeof(d->spaces[0].name), "tank/home");
+    d->spaces[0].used = 95;
+    d->spaces[0].available = 5;
     d->njails = 2;
     std::snprintf(d->jails[0].name, sizeof(d->jails[0].name), "www");
     d->jails[0].jid = 1;

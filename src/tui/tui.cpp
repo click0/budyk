@@ -1142,6 +1142,13 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                            sample_number(b, "zpool", "errors"),
                            sample_number(b, "zpool", "disks_unhealthy"),
                            sample_number(b, "zpool", "disks"));
+                // The datasets', where zfs was read (null where not).
+                const double datasets = sample_number(b, "zpool", "dataset_count", -1.0);
+                if (datasets >= 0.0) {
+                    ::mvprintw(row++, 0, "       %5.1f%% the fullest dataset (%.0f)   %s in snapshots",
+                               sample_number(b, "zpool", "max_dataset_used_percent"), datasets,
+                               fmt_bytes(as_count<uint64_t>(sample_number(b, "zpool", "used_by_snapshots"))).c_str());
+                }
             }
 
             // The top processes, as many as the window has rows for.

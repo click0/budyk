@@ -222,6 +222,12 @@ struct ZpoolStats {
     /// Reads, writes and checksums that failed on the vdevs, each since
     /// its pool was imported or cleared.
     uint64_t errors;
+    /// The datasets, as zfs(8) reads them: 0 with datasets_read false (zfs
+    /// failed, or is not asked: `collection.zpool.datasets`).
+    uint32_t dataset_count;              ///< filesystems and volumes
+    double   max_dataset_used_percent;   ///< the fullest one's, of what its quota or pool leaves it
+    uint64_t used_by_snapshots;          ///< bytes, summed
+    bool     datasets_read;
     bool     present;
 };
 

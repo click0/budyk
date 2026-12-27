@@ -22,8 +22,9 @@ enum MetricDetail : uint32_t {
     kDetailGpus       = 1u << 8,   ///< gpu.devices
     kDetailZpools     = 1u << 9,   ///< zpool.pools
     kDetailVdevs      = 1u << 10,  ///< zpool.vdevs
+    kDetailSpaces     = 1u << 11,  ///< zpool.datasets
 };
-constexpr uint32_t kDetailAll = (1u << 11) - 1;
+constexpr uint32_t kDetailAll = (1u << 12) - 1;
 
 /// What the scheduler's anomaly check reads, and spec §3.4.1's L1 set:
 /// every level collects these.
@@ -45,7 +46,8 @@ struct MetricSet {
 ///   standard  every group (the totals), no per-entity detail
 ///   full      standard and the detail: cpu.cores, disk.devices,
 ///             net.interfaces, fs.mounts, proc.top, zfs.pools, jails.list,
-///             zfs.datasets, gpu.devices, zpool.pools, zpool.vdevs
+///             zfs.datasets, gpu.devices, zpool.pools, zpool.vdevs,
+///             zpool.datasets
 MetricSet metric_set_minimal();
 MetricSet metric_set_standard();
 MetricSet metric_set_full();
@@ -56,7 +58,8 @@ MetricSet metric_set_full();
 /// "cgroup", "zfs", "jails", "gpu", "zpool") and
 /// collection names ("cpu.cores", "disk.devices",
 /// "net.interfaces", "fs.mounts", "proc.top", "zfs.pools", "jails.list",
-/// "zfs.datasets", "gpu.devices", "zpool.pools", "zpool.vdevs"),
+/// "zfs.datasets", "gpu.devices", "zpool.pools", "zpool.vdevs",
+/// "zpool.datasets"),
 /// case-sensitive. The result is their
 /// union plus the minimal set; a collection brings its group with it.
 /// Returns 0, or -EINVAL with *error naming the first unknown name (*out

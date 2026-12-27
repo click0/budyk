@@ -16,9 +16,8 @@
 /// the groups: cpu.cores and proc.top (arrays), disk.devices,
 /// net.interfaces, fs.mounts, zfs.pools, zfs.datasets and jails.list
 /// (keyed by name / mount point), gpu.devices (keyed by the GPU's
-/// index, from 0), zpool.pools and zpool.vdevs (by name and by
-/// `pool/vdev`), those in d->collected. Item
-/// tables are reused while the item is there and dropped when it goes.
+/// index, from 0), zpool.pools, zpool.vdevs and zpool.datasets (by
+/// name, a vdev's `pool/vdev`), those in d->collected. Item tables are reused while the item is there and dropped when it goes.
 ///
 /// A group the sample lacks (s.groups) and a list `d` lacks (or every list,
 /// without `d`) has no reading on this tick: reading it, or its length, or

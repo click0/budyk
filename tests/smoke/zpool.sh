@@ -2,21 +2,25 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # collection.zpool: the ZFS pools' space and their vdevs through zpool(8),
-# here a stand-in script that prints what OpenZFS 2.2's does (a DEGRADED
-# mirror, each disk's counters growing with the clock), on any machine;
-# tests/smoke/zfs.sh has a real pool. What every program read in a thread
-# of its own has in common, tests/smoke/gpu.sh checks.
-#   1. off, the default, with a zpool in PATH: it is never run, the group
-#      says present false, no lists;
-#   2. on: the first run is a baseline; then the totals, zpool.pools and
-#      zpool.vdevs are what it printed, the rates what the counters moved;
-#      a rule on zpool.vdevs raises its alert, /metrics has the series,
-#      /api/detail the folded rows, a vdev asked for by its name; the
-#      ticks are not late for it;
+# the datasets' space through zfs(8), here stand-in scripts that print what
+# OpenZFS 2.2's do (a DEGRADED mirror, each disk's counters growing with
+# the clock; three datasets), on any machine; tests/smoke/zfs.sh has a real
+# pool. What every program read in a thread of its own has in common,
+# tests/smoke/gpu.sh checks.
+#   1. off, the default, with a zpool and a zfs in PATH: neither is run,
+#      the group says present false, no lists;
+#   2. on: the first run is a baseline; then the totals, zpool.pools,
+#      zpool.vdevs and zpool.datasets are what they printed, the rates
+#      what the counters moved; rules on a vdev and on a dataset raise
+#      their alerts, /metrics has the series, /api/detail the folded rows,
+#      a vdev and a dataset asked for by name; the ticks are not late;
 #   3. an OpenZFS without vdev properties: the pools have their space, the
 #      rest is null, what it said is logged once;
-#   4. zpool fails: once the last reading is too old the group is left
-#      out, and what it said is logged once.
+#   4. zfs fails: the pools stay, the datasets are left out, what it said
+#      is logged once;
+#   5. zpool fails: once the last reading is too old the group is left
+#      out, and what it said is logged once;
+#   6. datasets: false: zfs is not run, the rest is there.
 #
 #   tests/smoke/zpool.sh path/to/budyk [port]
 
@@ -30,13 +34,13 @@ URL="http://127.0.0.1:$PORT"
 fail=0
 mkdir "$DIR/bin"
 
-# standin <what it does after noting the run>
+# standin <zpool or zfs>: what it does after noting the run, on stdin
 standin() {
-    { echo '#!/bin/sh'; echo "echo \"\$1\" >> $DIR/runs"; cat; } > "$DIR/bin/new"
+    { echo '#!/bin/sh'; echo "echo \"\$1\" >> $DIR/runs.$1"; cat; } > "$DIR/bin/new"
     chmod 755 "$DIR/bin/new"
-    mv "$DIR/bin/new" "$DIR/bin/zpool"
+    mv "$DIR/bin/new" "$DIR/bin/$1"
 }
-runs() { if [ -f "$DIR/runs" ]; then grep -c list "$DIR/runs"; else echo 0; fi; }
+runs() { if [ -f "$DIR/runs.$1" ]; then grep -c list "$DIR/runs.$1"; else echo 0; fi; }
 
 cat > "$DIR/rules.lua" <<'EOL'
 watch("disk_errors", { severity = "warning", message = "a vdev has errors", action = "alert",
@@ -44,6 +48,12 @@ watch("disk_errors", { severity = "warning", message = "a vdev has errors", acti
     local t, b = zpool.pools.tank, zpool.vdevs["tank/sdb"]
     return t.used_percent == 25 and not t.online and b.leaf and b.checksum_errors > 2
        and b.write_bytes_per_sec > 0 and zpool.disks_unhealthy == 1
+  end })
+watch("quota", { severity = "warning", message = "a dataset is nearly full", action = "alert",
+  when = function()
+    local h, v = zpool.datasets["tank/my home"], zpool.datasets["tank/vol"]
+    return h.used_percent == 75 and h.quota == 4 * 2^20 and not h.volume and v.volume and v.quota == nil
+       and zpool.dataset_count == 3 and zpool.max_dataset_used_percent == 75
   end })
 EOL
 
@@ -121,19 +131,31 @@ vdev("mirror-0", "tank", 2, 2, 6, 4 << 30, 1 << 30, (0, 0, 0), (ms % 7, ms % 5, 
 vdev("sda", "mirror-0", 3, 0, 7, 4 << 30, 0, (0, 0, 0), (ms * 1000, ms * 2000, ms * 1000 // 4096, ms * 2000 // 4096))
 vdev("sdb", "mirror-0", 4, 0, 5, 4 << 30, 0, (1, 2, 3), (0, ms * 2000, 0, ms * 2000 // 4096))
 EOL
+# The datasets: one with a blank in its name and a quota of 4 MiB, 1 of
+# them left; a volume, whose quota zfs prints as "-".
+tr '|' '\t' > "$DIR/datasets" <<'EOL'
+tank|filesystem|1073741824|3089104896|24576|0|0
+tank/my home|filesystem|3145728|1048576|2097152|1048576|4194304
+tank/vol|volume|536870912|3089104896|12288|0|-
+EOL
 python3 -c 'import time; print(int(time.time() * 1000) - 1000000)' > "$DIR/since"
 LIST="printf 'tank\\t4294967296\\t1073741824\\t3221225472\\t7\\tDEGRADED\\n'"
 
 # 1. Off.
-standin <<EOL
+standin zpool <<EOL
 if [ "\$1" = list ]; then $LIST; exit; fi
 exec python3 -I "$DIR/vdevs.py" "$DIR/since"
 EOL
+standin zfs <<EOL
+[ "\$*" = "list -H -p -t filesystem,volume -o name,type,used,available,referenced,usedbysnapshots,quota" ] || exit 2
+exec cat "$DIR/datasets"
+EOL
 start off ""
 check "off: the group is there, present false, no lists" \
-    newest 10 '"zpool" in s["groups"] and s["zpool"]["present"] is False and d["zpools"] == [] and d["vdevs"] == []'
+    newest 10 '"zpool" in s["groups"] and s["zpool"]["present"] is False and d["zpools"] == [] and d["vdevs"] == [] and
+    d["dataset_space"] == [] and s["zpool"]["dataset_count"] is None'
 sleep 1
-check "off: zpool is not run" [ "$(runs)" -eq 0 ]
+check "off: neither zpool nor zfs is run" [ "$(runs zpool) $(runs zfs)" = "0 0" ]
 stop off
 
 # 2. On.
@@ -141,7 +163,7 @@ start on "zpool: { enabled: true, interval: 1 }"
 check "on: the totals are zpool's" newest 20 '"zpool" in s["groups"] and {k: v for k, v in s["zpool"].items()
     if not k.endswith("per_sec")} == {"count": 1, "disks": 2, "disks_unhealthy": 1, "max_used_percent": 25,
     "max_fragmentation_percent": 7, "size": 4 << 30, "allocated": 1 << 30, "free": 3 << 30, "errors": 6,
-    "present": True}'
+    "dataset_count": 3, "max_dataset_used_percent": 75, "used_by_snapshots": 1 << 20, "present": True}'
 # A run of the stand-in reads the clock a little sooner or later than
 # budyk does: within a third.
 check "on: the rates are what the counters moved" newest 5 '(lambda z, near:
@@ -158,9 +180,16 @@ check "on: zpool.vdevs has the mirror and, in it, its disks" newest 5 '"zpool.vd
      ("tank/sdb", "FAULTED", 1, True, None, 1, 2, 3)] and
     abs(d["vdevs"][0]["write_bytes_per_sec"] - d["vdevs"][1]["write_bytes_per_sec"] -
         d["vdevs"][2]["write_bytes_per_sec"]) <= 2 and d["vdevs"][2]["read_bytes_per_sec"] == 0'
+check "on: zpool.datasets has what zfs printed" newest 5 '"zpool.datasets" in d["collected"] and
+    [(x["name"], x["volume"], x["used"], x["available"], x["referenced"], x["used_by_snapshots"], x["quota"])
+     for x in d["dataset_space"]] == [
+     ("tank", False, 1 << 30, 3089104896, 24576, 0, None),
+     ("tank/my home", False, 3 << 20, 1 << 20, 2 << 20, 1 << 20, 4 << 20),
+     ("tank/vol", True, 1 << 29, 3089104896, 12288, 0, None)] and d["dataset_space"][1]["used_percent"] == 75'
 sleep 3
 curl -s "$URL/api/alerts" > "$DIR/alerts.json"
 check "on: the rule on zpool.vdevs raised its alert" grep -q '"disk_errors"' "$DIR/alerts.json"
+check "on: the rule on zpool.datasets raised its alert" grep -q '"quota"' "$DIR/alerts.json"
 curl -s "$URL/metrics" > "$DIR/metrics.txt"
 check "on: /metrics has the pool's space" \
     grep -qx 'budyk_zpool_allocated_bytes{pool="tank"} 1073741824' "$DIR/metrics.txt"
@@ -168,6 +197,17 @@ check "on: /metrics has the disk's errors" \
     grep -qx 'budyk_zpool_vdev_checksum_errors{pool="tank",vdev="sdb"} 3' "$DIR/metrics.txt"
 check "on: /metrics has the disk's state" \
     grep -qx 'budyk_zpool_vdev_state{pool="tank",vdev="sdb",state="FAULTED"} 1' "$DIR/metrics.txt"
+check "on: /metrics has the dataset's quota, and none for the volume" \
+    [ "$(grep '^budyk_zpool_dataset_quota_bytes{' "$DIR/metrics.txt")" = \
+      'budyk_zpool_dataset_quota_bytes{dataset="tank/my home",type="filesystem"} 4194304' ]
+curl -s "$URL/api/detail?kind=dataset_space&name=tank%2Fmy%20home" > "$DIR/detail.json"
+check "on: the L2 history has the dataset's folded rows" python3 -c '
+import json, sys
+t = json.load(open(sys.argv[1]))["ticks"]
+v = [x["dataset_space"] for x in t if x["dataset_space"]]
+sys.exit(0 if v and all(len(x) == 1 and x[0]["name"] == "tank/my home" and x[0]["used"] == 3 << 20 and
+                        x[0]["used_percent"] == 75 and x[0]["quota"] == 4 << 20 for x in v)
+         and any(x.get("folded") for x in t) else 1)' "$DIR/detail.json"
 curl -s "$URL/api/detail?kind=vdevs&name=tank%2Fsdb" > "$DIR/detail.json"
 check "on: the L2 history has the disk's folded rows" python3 -c '
 import json, sys
@@ -189,11 +229,12 @@ t = [int(s["ts"]) / 1e9 for s in json.load(open(sys.argv[1]))["samples"]]
 gaps = [b - a for a, b in zip(t, t[1:])]
 print("   gaps:", " ".join("%.2f" % g for g in gaps))
 sys.exit(0 if len(gaps) >= 4 and sorted(gaps)[len(gaps) // 2] < 1.4 else 1)' "$DIR/ticks.json"
-check "on: said at start what reads them" grep -q 'the ZFS pools are read by zpool, every 1 s at most' "$DIR/on.log"
-check "on: said what it read" grep -q 'zpool reads 1 ZFS pool(s), 2 disk(s)' "$DIR/on.log"
+check "on: said at start what reads them" \
+    grep -q 'the ZFS pools are read by zpool and the datasets by zfs, every 1 s at most' "$DIR/on.log"
+check "on: said what it read" grep -q 'zpool reads 1 ZFS pool(s), 2 disk(s), 3 dataset(s)' "$DIR/on.log"
 
 # 3. No vdev properties: OpenZFS before 2.2.
-standin <<EOL
+standin zpool <<EOL
 if [ "\$1" = list ]; then $LIST; exit; fi
 echo "bad property list: invalid property 'state'" >&2
 exit 2
@@ -201,13 +242,26 @@ EOL
 check "old: the pool has its space, the rest null, no vdevs" newest 10 '"zpool" in s["groups"] and
     s["zpool"]["disks"] == 0 and s["zpool"]["max_used_percent"] == 25 and d["vdevs"] == [] and
     d["zpools"][0]["used_percent"] == 25 and d["zpools"][0]["disks"] is None and
-    d["zpools"][0]["errors"] is None'
+    d["zpools"][0]["errors"] is None and s["zpool"]["dataset_count"] == 3'
 sleep 2
 check "old: what zpool said is logged once" \
     [ "$(grep -c "invalid property 'state' (exit status 2)" "$DIR/on.log")" -eq 1 ]
 
-# 4. It fails.
-standin <<'EOL'
+# 4. zfs fails.
+standin zfs <<'EOL'
+echo "internal error: out of memory" >&2
+exit 1
+EOL
+check "no zfs: the pool stays, the datasets are left out" newest 10 '"zpool" in s["groups"] and
+    s["zpool"]["dataset_count"] is None and s["zpool"]["used_by_snapshots"] is None and
+    s["zpool"]["max_used_percent"] == 25 and "zpool.pools" in d["collected"] and
+    "zpool.datasets" not in d["collected"] and d["dataset_space"] == []'
+sleep 2
+check "no zfs: what it said is logged once" \
+    [ "$(grep -c "no datasets' space: zfs: internal error: out of memory (exit status 1)" "$DIR/on.log")" -eq 1 ]
+
+# 5. zpool fails.
+standin zpool <<'EOL'
 echo "Permission denied the ZFS utilities must be run as root." >&2
 exit 1
 EOL
@@ -217,6 +271,19 @@ sleep 1
 check "failed: what zpool said is logged once" \
     [ "$(grep -c 'the ZFS utilities must be run as root. (exit status 1)' "$DIR/on.log")" -eq 1 ]
 stop on
+
+# 6. Without the datasets.
+standin zpool <<EOL
+if [ "\$1" = list ]; then $LIST; exit; fi
+exec python3 -I "$DIR/vdevs.py" "$DIR/since"
+EOL
+rm "$DIR/runs.zfs"
+start without "zpool: { enabled: true, interval: 1, datasets: false }"
+check "without: the pools and the disks, no datasets" newest 20 '"zpool" in s["groups"] and
+    s["zpool"]["disks"] == 2 and s["zpool"]["dataset_count"] is None and d["dataset_space"] == [] and
+    len(d["vdevs"]) == 3 and "zpool.datasets" not in d["collected"]'
+check "without: zfs is not run" [ "$(runs zfs)" -eq 0 ]
+stop without
 
 [ "$fail" -eq 0 ] || { echo "zpool smoke test: FAILED"; exit 1; }
 echo "zpool smoke test: PASS"

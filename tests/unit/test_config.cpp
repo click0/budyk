@@ -737,6 +737,9 @@ int main(int argc, char** argv) {
                          "    zpool_path: /usr/sbin/zpool\n    interval: 5m\n", &c).empty());
         assert(c.zpool_enabled && c.zpool_interval_sec == 300 && !c.gpu_enabled);
         assert(std::strcmp(c.zpool_path, "/usr/sbin/zpool") == 0);
+        assert(c.zpool_datasets && std::strcmp(c.zfs_path, "zfs") == 0);
+        assert(stderr_of("collection: { zpool: { datasets: no, zfs_path: /sbin/zfs } }\n", &c).empty());
+        assert(!c.zpool_datasets && std::strcmp(c.zfs_path, "/sbin/zfs") == 0);
         Config b = {};
         assert(has(stderr_of("collection: { zpool: { enabled: perhaps } }\n", &b), "collection.zpool.enabled"));
         assert(!b.zpool_enabled);

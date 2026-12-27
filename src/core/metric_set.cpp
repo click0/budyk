@@ -57,6 +57,7 @@ constexpr Collection kCollections[] = {
     { "gpu.devices",    kDetailGpus,       kGroupGpu },
     { "zpool.pools",    kDetailZpools,     kGroupZpool },
     { "zpool.vdevs",    kDetailVdevs,      kGroupZpool },
+    { "zpool.datasets", kDetailSpaces,     kGroupZpool },
 };
 
 } // namespace

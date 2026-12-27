@@ -107,8 +107,8 @@ public:
     /// Returns the number of rules that fired, or -1 if not initialised.
     /// `detail` (optional): the per-entity detail of `s`, for the rules'
     /// cpu.cores, disk.devices, net.interfaces, fs.mounts, zfs.pools,
-    /// zfs.datasets, jails.list, gpu.devices, zpool.pools, zpool.vdevs and
-    /// proc.top.
+    /// zfs.datasets, jails.list, gpu.devices, zpool.pools, zpool.vdevs,
+    /// zpool.datasets and proc.top.
     /// A when() that reads a group or list `s` lacks (see lua_bindings.h)
     /// skips the rule for this tick: its sustain count stays where it was
     /// (spec §3.6.5). The first skip of each kind is logged, unless it was

@@ -46,7 +46,7 @@ void make_ring(const std::string& path, uint8_t tier, uint64_t cap, Level level,
                uint64_t ts0, uint64_t n) {
     RingFile r;
     assert(r.open(path.c_str(), tier, static_cast<uint32_t>(kRec), cap) == 0);
-    uint8_t buf[1024];
+    uint8_t buf[2048];
     for (uint64_t i = 0; i < n; ++i) {
         Sample s{};
         s.timestamp_nanos = ts0 + i;
@@ -74,7 +74,7 @@ void set_write_idx(const std::string& path, uint64_t v) {
 
 // Rewrites the record in `slot` as `s` (a valid record).
 void put_record(const std::string& path, uint64_t slot, const Sample& s) {
-    uint8_t buf[1024];
+    uint8_t buf[2048];
     size_t len = 0;
     assert(record_encode(s, buf, sizeof(buf), &len) == 0);
     poke(path, static_cast<off_t>(64 + slot * kRec), buf, len);
@@ -91,7 +91,7 @@ void flip_byte(const std::string& path, uint64_t slot) {
 constexpr size_t kV7Payload = 256;
 constexpr size_t kV8Payload = 488;
 std::vector<uint8_t> old_record(const Sample& s, uint8_t version, size_t payload_size) {
-    uint8_t payload[1024];
+    uint8_t payload[2048];
     size_t  len = 0;
     assert(sample_encode(&s, payload, sizeof(payload), &len) == 0);
     payload[8] = version; payload[9] = payload[10] = payload[11] = 0;
@@ -222,7 +222,7 @@ int main() {
         const uint64_t now = now_realtime_ns();
         RingFile r;
         assert(r.open(p.c_str(), 1, static_cast<uint32_t>(kRec), 8) == 0);
-        uint8_t buf[1024];
+        uint8_t buf[2048];
         auto put = [&](uint64_t ts) {
             Sample s{};
             s.timestamp_nanos = ts;

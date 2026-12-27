@@ -114,8 +114,8 @@ budyk serve (один процес на сервер)
   станами, TCP, UDP і ICMP, заповнення файлових систем (місце та inode),
   синхронізація годинника, ентропія, температура, аптайм, ліміти cgroup
   контейнера, ZFS (ARC, L2ARC, стан кожного пулу, I/O кожного датасету, а
-  якщо увімкнути — місце кожного пулу та I/O й помилки кожного диска), jails FreeBSD
-  (кожен jail, CPU та пам'ять його процесів, мережевий трафік VNET-jail,
+  якщо увімкнути — місце кожного пулу й датасету та I/O й помилки
+  кожного диска), jails FreeBSD (кожен jail, CPU та пам'ять його процесів, мережевий трафік VNET-jail,
   а з RACCT — його використання проти лімітів rctl(8)), GPU NVIDIA
   (вимкнено, доки не увімкнете), а також власні
   CPU та RSS budyk; кожне ядро, диск, інтерфейс, файлова система й
@@ -514,7 +514,7 @@ collection:
 |-------|------------|
 | `minimal` | `cpu`, `mem`, `swap`, `load`, `uptime` |
 | `standard` | усі групи: наведені вище і `disk`, `net`, `proc`, `entropy`, `self`, `thermal`, `tcp`, `udp`, `icmp`, `fs`, `clock`, `cgroup`, `zfs`, `jails`, `gpu`, `zpool` |
-| `full` | `standard` і списки окремих об'єктів `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools`, `jails.list`, `zfs.datasets`, `gpu.devices`, `zpool.pools`, `zpool.vdevs` |
+| `full` | `standard` і списки окремих об'єктів `cpu.cores`, `disk.devices`, `net.interfaces`, `fs.mounts`, `proc.top`, `zfs.pools`, `jails.list`, `zfs.datasets`, `gpu.devices`, `zpool.pools`, `zpool.vdevs`, `zpool.datasets` |
 
 У списку можна називати набори, групи й списки. Кожен набір містить
 `minimal` (з ним звіряються пороги), а список тягне за собою свою групу
@@ -595,22 +595,27 @@ collection:
 ### Місце й диски пулів ZFS
 
 Група `zfs` має те, що публікує сам модуль ядра: ARC, стан кожного пулу,
-I/O кожного датасету. Наскільки заповнений пул і що читає, пише й на чому
-помиляється кожен його диск, каже лише власна програма ZFS, `zpool`, тож
-budyk запускає її. Доки ви цього не увімкнете, нічого не запускається:
+I/O кожного датасету. Наскільки заповнений пул, що читає, пише й на чому
+помиляється кожен його диск і скільки місця займає кожен датасет, кажуть
+лише власні програми ZFS, `zpool` і `zfs`, тож budyk запускає їх. Доки ви
+цього не увімкнете, нічого не запускається:
 
 ```yaml
 collection:
   zpool:
     enabled: true
     zpool_path: zpool           # ім'я в PATH або повний шлях
+    datasets: true              # також місце датасетів
+    zfs_path: zfs               # програма, що його каже
     interval: 30                # секунди; щонайменше між двома запусками
 ```
 
 Тоді кожен пул має розмір, зайняте й вільне місце, фрагментацію, I/O та
-помилки, а кожен vdev (диск або mirror, raidz чи draid, у який він
-входить) — стан, I/O і помилки читання, запису й контрольних сум: у
-правилах, на панелі, у TUI, у `/metrics` і в історії.
+помилки. Кожен vdev (диск або mirror, raidz чи draid, у який він
+входить) має стан, I/O і помилки читання, запису й контрольних сум.
+Кожен датасет (файлова система чи том) має зайняте місце, те, що йому
+лишилося, те, що тримають його знімки, і квоту. Усе це є в правилах, на
+панелі, у TUI, у `/metrics` і в історії.
 
 - **Тіки на неї не чекають**, а невдача лишає вибірки без групи `zpool`,
   як і з [GPU](#gpu-nvidia). Швидкості — це різниця між двома запусками,
@@ -620,7 +625,17 @@ collection:
   і 15 вона є. Зі старішою пули все одно мають місце, решта — `nil`, і
   журнал один раз про це пише.
 - **Місце рахується так, як у `zpool list`:** raidz — разом із парністю,
-  mirror — один раз. Тож `free` пулу — не те, що лишилося датасету.
+  mirror — один раз. Тож `free` пулу — не те, що лишилося датасету: те
+  каже `available` датасету.
+- **Місце датасету — як у `zfs list`:** в `used` входять його знімки й
+  дочірні датасети, `available` — те, що йому лишають квота й пул, а
+  `used_percent` — частка `used` від їхньої суми. `used_by_snapshots` —
+  скільки звільнило б видалення всіх його знімків. Самі знімки окремо не
+  перелічуються.
+- **Багато датасетів:** у списку перші 256 за іменем, а підсумки
+  враховують усі. Якщо `zfs list` триває задовго, budyk лишає датасети й
+  пробує знову раз на 10 хвилин; `datasets: false` їх вимикає. Якщо `zfs`
+  не спрацював, пули й диски лишаються.
 - **I/O рахується на дисках.** Запис у mirror рахується на обох його
   дисках, а швидкість mirror чи raidz — це сума його дисків.
 - **Помилки** — від імпорту пулу чи `zpool clear`, як їх показує
@@ -631,8 +646,8 @@ collection:
 - **Під systemd** `PrivateDevices=yes` у юніті ховає `/dev/zfs`.
   Виконайте `systemctl edit budyk` і додайте `[Service]` та
   `PrivateDevices=no`.
-- **У контейнері:** в образі Docker немає `zpool`. Запускайте budyk на
-  хості.
+- **У контейнері:** в образі Docker немає ні `zpool`, ні `zfs`.
+  Запускайте budyk на хості.
 
 ```lua
 watch("pool_filling", {
@@ -653,6 +668,16 @@ watch("disk_errors", {
         return false
     end,
     message = "диск ZFS має помилки: див. zpool status",
+})
+
+watch("dataset_filling", {
+    when = function()
+        for name, d in pairs(zpool.datasets) do
+            if d.quota and d.used_percent > 90 then return true end
+        end
+        return false
+    end,
+    message = "датасет ZFS майже вичерпав квоту",
 })
 ```
 
@@ -748,7 +773,7 @@ watch("swap_under_load", {
 | `zfs` | `arc_size`, `arc_target` (розмір, до якого прямує ARC), `arc_min`, `arc_max`, `arc_hits_per_sec`, `arc_misses_per_sec`, `arc_hit_percent` (частка влучань серед звернень від попереднього тіку; 100, якщо звернень не було), `l2_size`, `l2_hits_per_sec`, `l2_misses_per_sec` (L2ARC: 0, якщо його немає), `arc_data_size`, `arc_metadata_size` (скільки в ARC займають блоки файлів і томів, а скільки власні блоки ZFS), `arc_compress_ratio` (блоки в ARC: без стиснення до того, скільки займають; 1, якщо їх немає), `arc_demand_hits_per_sec`, `arc_demand_misses_per_sec`, `arc_demand_hit_percent` (звернення, на які хтось чекав: без випереджального читання), `arc_throttles_per_sec` (записи, притримані через брак пам'яті), `l2_device_size` (скільки `l2_size` займає на пристроях кешу), `l2_read_bytes_per_sec`, `l2_write_bytes_per_sec` (читання з них і запис на них), `l2_errors` (невдалі читання, записи й контрольні суми там від завантаження ZFS), `pools` (імпортовані пули), `pools_unhealthy` (ті, чий стан не `ONLINE`), `datasets` (ті, що мають лічильники I/O: змонтована файлова система, том, змонтований знімок), `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec` (їхній I/O разом, як його просять застосунки: читання, на яке відповів ARC, рахується, запис — у момент запису, до стиснення; датасет, новий від попереднього тіку чи змонтований наново, нічого не додає), `present` (хибне, якщо ZFS не завантажено) |
 | `jails` | `count` (jail, що завершується, не входить), `vnet` (ті, що мають власний мережевий стек), `processes` (у jail), `cpu_percent` (їхній, від CPU хоста, від попереднього тіку), `rss_bytes` (сума: сторінка, спільна для двох процесів, рахується двічі), `present` (хибне на Linux). FreeBSD: budyk не від root на системі, що ховає чужі процеси (`security.bsd.see_other_uids` чи `see_other_gids` 0, `see_jail_proc` 0, mac_seeotheruids), групу пропускає |
 | `gpu` | `count`, `max_util_percent` (найзавантаженішої карти), `max_memory_percent` (найзаповненішої, від її власної пам'яті), `max_celsius`, `power_watts`, `memory_total`, `memory_used` (суми), `present` (хибне, доки [`collection.gpu`](#gpu-nvidia) вимкнено) |
-| `zpool` | `count` (пули), `disks` (диски, розділи й файли), `disks_unhealthy` (з них не `ONLINE`), `max_used_percent` (найзаповненішого пулу), `max_fragmentation_percent`, `size`, `allocated`, `free` (суми), `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec` (дисків), `errors` (невдалі читання, записи й контрольні суми), `present` (хибне, доки [`collection.zpool`](#місце-й-диски-пулів-zfs) вимкнено) |
+| `zpool` | `count` (пули), `disks` (диски, розділи й файли), `disks_unhealthy` (з них не `ONLINE`), `max_used_percent` (найзаповненішого пулу), `max_fragmentation_percent`, `size`, `allocated`, `free` (суми), `read_bytes_per_sec`, `write_bytes_per_sec`, `reads_per_sec`, `writes_per_sec` (дисків), `errors` (невдалі читання, записи й контрольні суми), `dataset_count` (датасети), `max_dataset_used_percent` (найзаповненішого датасету), `used_by_snapshots` (сума; ці три — `nil`, де `zfs` не прочитано), `present` (хибне, доки [`collection.zpool`](#місце-й-диски-пулів-zfs) вимкнено) |
 | `self_` | `rss_bytes`, `peak_rss_bytes`, `cpu_user_seconds`, `cpu_system_seconds` |
 | `uptime_seconds` | число |
 | `files` | `files["/шлях"].modifies`, `.deletes`, `.tampered` (коли увімкнено `security.file_watch`: запис для кожного шляху під наглядом, і правило, що його читає, виконується, коли шлях змінюється, також між тіками; інакше — порожня таблиця, тож спільний файл правил працює всюди) |
@@ -782,12 +807,15 @@ watch("swap_under_load", {
 `zpool.vdevs["tank/sda"]` (ім'я пулу, `/` та ім'я vdev, як у `zpool
 status`: `state`, `online`, `leaf` (диск), `depth` (0 — прямо під
 пулом), `size`, `allocated` (`nil`, якщо глибше), чотири швидкості,
-`read_errors`, `write_errors`, `checksum_errors`) і `jails.list["www"]` (`jid`,
+`read_errors`, `write_errors`, `checksum_errors`),
+`zpool.datasets["tank/home"]` (`volume`, `used`, `available`,
+`used_percent`, `referenced`, `used_by_snapshots`, `quota`, `nil`, якщо її
+немає) і `jails.list["www"]` (`jid`,
 `hostname`, `path`, `vnet`, `processes`, `cpu_percent` від CPU хоста,
 `rss_bytes`, `racct` і `net`: прочитані RACCT і мережевий трафік jail,
 див. нижче). `gpu.devices` містить перші 64 карти; `disk.devices`,
 `net.interfaces`, `fs.mounts`,
-`zfs.pools`, `zfs.datasets`, `zpool.pools`, `zpool.vdevs` і `jails.list` містять перші 256 кожного
+`zfs.pools`, `zfs.datasets`, `zpool.pools`, `zpool.vdevs`, `zpool.datasets` і `jails.list` містять перші 256 кожного
 виду в порядку ядра (пули й датасети — за іменем, vdev — пул за пулом, jails — за jid), а підсумки
 дисків, мережі й датасетів враховують 1024 пристрої чи датасети кожного виду; якщо їх більше,
 про це один раз пише журнал. Пристрою, якого
@@ -968,8 +996,8 @@ budyk fsck --repair /var/db/budyk      # коли демон зупинено
 
 ### Історія по сутностях
 
-Кожне ядро, диск, інтерфейс, файлова система, пул і датасет ZFS і jail, а також топ
-процесів, зберігаються у двох власних кільцях: `tier2-detail.ring` з кроком L2 і
+Кожне ядро, диск, інтерфейс, файлова система, пул, датасет і vdev ZFS, jail і GPU, а
+також топ процесів, зберігаються у двох власних кільцях: `tier2-detail.ring` з кроком L2 і
 `tier3-detail.ring` з кроком L1 (`storage.tier2_detail_max_mb`, 100, і
 `tier3_detail_max_mb`, 50; 0 вимикає кільце). Тік зберігає ті списки,
 які читає його [набір метрик](#що-збирає-кожен-рівень): L2 і L3 читають
@@ -978,8 +1006,8 @@ budyk fsck --repair /var/db/budyk      # коли демон зупинено
 рівень або працював рівень, налаштований їх читати. L3 і користувацькі
 рівні згортаються в один тік на інтервал L2 і на інтервал L1: для
 кожної сутності — середнє швидкостей і відсотків, найбільша
-заповненість файлової системи, найгірший стан пулу, середній I/O датасету, середні CPU і RSS
-jail і найбільше його процесів (його RACCT: середнє швидкостей,
+заповненість файлової системи чи датасету, найгірший стан пулу чи диска,
+середній I/O датасету, середні CPU і RSS jail і найбільше його процесів (його RACCT: середнє швидкостей,
 найбільше кількостей, останні ліміти; його трафік: середнє), топ-10 процесів за середнім CPU і за
 найбільшим RSS. Записи по 1 КіБ; тік невеликого сервера займає три-чотири,
 тож 100 МіБ вміщують приблизно тиждень його тіків L2.
@@ -1026,7 +1054,7 @@ alert channel(s)» лічить лише канали, які можуть на�
 | `POST` | `/api/auth/logout` | ні | завершує сесію |
 | `GET` | `/api/samples` | так | 300 найновіших вибірок з буфера в пам'яті (розмір catch-up); `?last=N` — N найновіших, до розміру буфера |
 | `GET` | `/api/range` | так | збережена історія: `since`, `until` (наносекунди від епохи), `limit` (до 5000), а також або `level` (`L1`–`L3`, ім'я користувацького рівня або `all` — усі рівні, злиті й проріджені на все вікно), або `tier` (`1` — вибірки L3, `2` — L2, `3` — L1) |
-| `GET` | `/api/detail` | так | історія по сутностях: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails","datasets","gpus","zpools","vdevs"}]}`, кожен список як у живому `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails`, `datasets`, `gpus`, `zpools`, `vdevs` через кому або імена з правил), `name` (одна сутність: номер ядра чи GPU, ім'я диска чи інтерфейсу, точка монтування, ім'я процесу, пулу, jail, датасету чи vdev (`tank%2Fsda`); percent-encoded), `since`, `until`, `level` (`all` — типово, `L2` або `L1`), `limit` (тіки, типово 300, до 2000, менше, коли вони широкі: загалом близько 10 000 рядків) |
+| `GET` | `/api/detail` | так | історія по сутностях: `{"count":N,"ticks":[{"ts","level","folded","cores","disks","interfaces","filesystems","processes","pools","jails","datasets","gpus","zpools","vdevs","dataset_space"}]}`, кожен список як у живому `detail`; `kind` (`cores`, `disks`, `interfaces`, `filesystems`, `processes`, `pools`, `jails`, `datasets`, `gpus`, `zpools`, `vdevs`, `dataset_space` через кому або імена з правил), `name` (одна сутність: номер ядра чи GPU, ім'я диска чи інтерфейсу, точка монтування, ім'я процесу, пулу, jail, датасету чи vdev (`tank%2Fsda`); percent-encoded), `since`, `until`, `level` (`all` — типово, `L2` або `L1`), `limit` (тіки, типово 300, до 2000, менше, коли вони широкі: загалом близько 10 000 рядків) |
 | `GET` | `/api/alerts` | так | останні 100 сповіщень (лише в пам'яті), від давніших: `ts`, `severity`, `rule`, `message`; нові також надходять через `/api/ws` як `{"alerts":[...]}` |
 | `GET` | `/api/levels` | так | усі рівні: `id` (значення поля `level` у вибірці), `name`, `interval_ms`, `priority`, `builtin`, `collects` (false для L1 і L2 у режимі on-demand), `metrics` (його набір, іменами) |
 | `POST` | `/api/suggest` | так | запускає підказки правил за вікно `window` (типово `7d`, до року), лише з того самого origin: 202 або 409, поки йде попередній запуск |
@@ -1054,8 +1082,9 @@ alert channel(s)» лічить лише канали, які можуть на�
   VNET-jail — `budyk_jail_network_receive_bytes_per_second{jail="www"}`
   і ще три; `budyk_gpu_temperature_celsius{gpu="0"}`, а назва й uuid карти
   — у `budyk_gpu_info`; значення, якого карта не повідомляє, ряду не має;
-  `budyk_zpool_free_bytes{pool="tank"}` і
-  `budyk_zpool_vdev_checksum_errors{pool="tank",vdev="sda"}`.
+  `budyk_zpool_free_bytes{pool="tank"}`,
+  `budyk_zpool_vdev_checksum_errors{pool="tank",vdev="sda"}` і
+  `budyk_zpool_dataset_used_bytes{dataset="tank/home",type="filesystem"}`.
 
 Топ процесів не віддається: їхні pid з'являються і зникають.
 

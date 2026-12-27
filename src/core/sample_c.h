@@ -496,6 +496,20 @@ typedef struct {
     uint64_t checksum_errors;
 } budyk_vdev_c;
 
+/** A ZFS dataset's space as zfs(8) reads it (`collection.zpool`): a
+ * filesystem's, mounted or not, or a volume's. */
+typedef struct {
+    char     name[256];                 /**< `tank/home` */
+    uint32_t volume;                    /**< 1: a volume, 0: a filesystem */
+    uint64_t used;                      /**< bytes, by it, its snapshots and what is below it */
+    uint64_t available;                 /**< to it: the pool's free space, less with a quota */
+    uint64_t referenced;                /**< its own data, as it is now */
+    uint64_t used_by_snapshots;         /**< of `used`: freed if all its snapshots were destroyed */
+    uint64_t quota;                     /**< 0: none of its own; a volume has none */
+} budyk_dataset_space_c;
+/** Its space used, % of what it may take (used + available). */
+double budyk_dataset_used_percent(const budyk_dataset_space_c* d);
+
 /** An entity's cumulative counters at the previous tick, by name. */
 typedef struct {
     char     name[32];
@@ -521,7 +535,7 @@ typedef struct {
     /** How many of each list this tick has; the 32-bit fields go
      * together, so the struct is not padded between them. */
     uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools, njails, ndatasets, ngpus;
-    uint32_t         nzpools, nvdevs;
+    uint32_t         nzpools, nvdevs, nspaces;
     /** For the rates: entries in disk_prev / iface_prev, in each
      * proc_track, and in the candidates. */
     uint32_t         ndisk_prev, niface_prev;
@@ -547,6 +561,8 @@ typedef struct {
      * its order: pool by pool, each followed by those below it. */
     budyk_zpool_c    zpools[BUDYK_MAX_ENTITIES];
     budyk_vdev_c     vdevs[BUDYK_MAX_ENTITIES];
+    /** The ZFS datasets' space as zfs(8) reads it, by name. */
+    budyk_dataset_space_c spaces[BUDYK_MAX_ENTITIES];
 
     /** Across ticks, for the rates. */
     uint64_t            core_prev[BUDYK_MAX_CORES][7];   /**< 6 parts, total */

@@ -1277,6 +1277,80 @@ void test_zpools() {
     rmrf(dir);
 }
 
+budyk_dataset_space_c space(const char* name, uint64_t used, uint64_t available) {
+    budyk_dataset_space_c x{};
+    std::snprintf(x.name, sizeof(x.name), "%s", name);
+    x.used = used; x.available = available;
+    x.referenced = used / 2; x.used_by_snapshots = used / 4; x.quota = used + available;
+    return x;
+}
+
+void test_spaces() {
+    // The codec, with the longest name; a row that ends inside its fields
+    // is cut short.
+    DetailTick t;
+    t.timestamp_nanos = 9;
+    t.level = Level::L2;
+    const std::string longest(255, 'n');
+    t.spaces = {space("tank/my home", 1ULL << 40, 1ULL << 41), space(longest.c_str(), 8, 2)};
+    t.spaces[1].volume = 1;
+    std::vector<uint8_t> recs;
+    size_t n = 0;
+    assert(detail_encode(t, &recs, &n) == 0 && n == 1);
+    DetailTick d;
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d) == 0 && d.rows() == 2);
+    const budyk_dataset_space_c& x = d.spaces[0];
+    assert(std::strcmp(x.name, "tank/my home") == 0 && x.volume == 0 && x.used == 1ULL << 40);
+    assert(x.available == 1ULL << 41 && x.referenced == 1ULL << 39 && x.used_by_snapshots == 1ULL << 38);
+    assert(x.quota == 3ULL << 40 && longest == d.spaces[1].name && d.spaces[1].volume == 1);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d, kDetailSpaces, "tank/my home") == 0 && d.rows() == 1);
+    d = DetailTick{};
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d, kDetailDatasets | kDetailZpools, "") == 0 && d.empty());
+    uint8_t* row = recs.data() + kRecordHeaderSize + 3;
+    const size_t body = static_cast<size_t>(row[1] | row[2] << 8);
+    assert(row[0] == static_cast<uint8_t>(DetailKind::Space));
+    row[1] = static_cast<uint8_t>((body - 1) & 0xFF);
+    row[2] = static_cast<uint8_t>((body - 1) >> 8);
+    recrc(recs.data(), kDetailRecordSize);
+    assert(detail_decode(recs.data(), kDetailRecordSize, &d) != 0);
+
+    // The fold: a dataset as it was at its fullest, by name.
+    DetailAggregator agg(Level::L2);
+    DetailTick a, b, e;
+    a.level = b.level = e.level = Level::L3;
+    a.timestamp_nanos = 1; b.timestamp_nanos = 2; e.timestamp_nanos = 3;
+    a.spaces = {space("z", 100, 900)};
+    b.spaces = {space("z", 800, 200), space("a", 0, 0)};
+    e.spaces = {space("z", 900, 1100)};               // more, but less full: a quota raised
+    agg.add(a);
+    agg.add(b);
+    agg.add(e);
+    DetailTick out;
+    assert(agg.fold(&out) && out.spaces.size() == 2 && std::strcmp(out.spaces[0].name, "a") == 0);
+    assert(out.spaces[1].used == 800 && out.spaces[1].available == 200 && out.spaces[1].quota == 1000);
+    agg.add(a);
+    assert(agg.fold(&out) && out.spaces.size() == 1 && out.spaces[0].used == 100);
+
+    // detail_tick_from() and the store.
+    std::unique_ptr<budyk_detail_c> c(new budyk_detail_c());
+    c->nspaces = 9999;
+    c->collected = kDetailVdevs;
+    detail_tick_from(*c, kDetailAll, &d);
+    assert(d.spaces.empty());
+    c->collected = kDetailSpaces;
+    detail_tick_from(*c, kDetailAll, &d);
+    assert(d.spaces.size() == BUDYK_MAX_ENTITIES);
+    const std::string dir = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(dir.c_str(), 1, 1) == 0 && ds.store(t) == 0);
+    std::vector<DetailTick> got;
+    assert(ds.query(Level::L2, 0, 0, 10, kDetailSpaces, longest, &got) == 1);
+    assert(got.size() == 1 && got[0].rows() == 1 && got[0].spaces[0].used == 8);
+    ds.close();
+    rmrf(dir);
+}
+
 void test_store_off_and_args() {
     assert(DetailStore::capacity_for_mb(0) == 0);
     assert(DetailStore::capacity_for_mb(-1) == 0);
@@ -1727,6 +1801,7 @@ int main() {
     test_datasets();
     test_gpus();
     test_zpools();
+    test_spaces();
     test_store_off_and_args();
     test_store_and_query();
     test_store_multi_record_ticks();

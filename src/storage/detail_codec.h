@@ -49,8 +49,10 @@
 ///     vdev       str name (`pool/vdev`), state; u8 depth, leaf; u64
 ///                size, allocated, read, write B/s; f32 reads/s,
 ///                writes/s; u64 read, write, checksum errors
+///     space      str name (a dataset's); u8 volume; u64 used,
+///                available, referenced, used by snapshots, quota
 ///
-/// The pool, jail, dataset, GPU, zpool and vdev rows came after the first release of the
+/// The rows from the pool's on came after the first release of the
 /// format: a reader of an older one skips them, as it would any kind it
 /// does not know. A jail's RACCT came after its row, and its traffic
 /// after that: a row that ends before one has none, and a reader of
@@ -79,7 +81,7 @@ constexpr uint8_t  kDetailPayloadVersion = 1;
 /// A row's kind byte.
 enum class DetailKind : uint8_t {
     Core = 1, Disk = 2, Interface = 3, Mount = 4, Process = 5, Pool = 6, Jail = 7,
-    Dataset = 8, Gpu = 9, Zpool = 10, Vdev = 11,
+    Dataset = 8, Gpu = 9, Zpool = 10, Vdev = 11, Space = 12,
 };
 
 /// One tick's lists, as stored: those the tick collected (each list in
@@ -99,6 +101,7 @@ struct DetailTick {
     std::vector<budyk_gpu_c>      gpus;
     std::vector<budyk_zpool_c>    zpools;
     std::vector<budyk_vdev_c>     vdevs;
+    std::vector<budyk_dataset_space_c> spaces;
 
     /// No row in any list.
     bool   empty() const;

@@ -46,7 +46,8 @@ int main() {
     assert(s.cpu.total_percent == 0.0 && s.cpu.count == 0);
     assert(s.disk.device_count == 0 && s.net.interface_count == 0 && !s.tcp.present);
     assert(s.mem.total > 0 && s.uptime_seconds > 0.0);
-    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus | kDetailZpools | kDetailVdevs));
+    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus | kDetailZpools | kDetailVdevs |
+                                     kDetailSpaces));
     assert(ctx.detail->baseline ==
            (kDetailCores | kDetailDisks | kDetailInterfaces | kDetailProcesses | kDetailPools |
             kDetailJails | kDetailDatasets));
@@ -54,7 +55,7 @@ int main() {
     assert(ctx.detail->ndatasets == 0);
     assert(!s.gpu.present && s.gpu.count == 0 && ctx.detail->ngpus == 0);
     assert(!s.zpool.present && s.zpool.count == 0);
-    assert(ctx.detail->nzpools == 0 && ctx.detail->nvdevs == 0);
+    assert(ctx.detail->nzpools == 0 && ctx.detail->nvdevs == 0 && ctx.detail->nspaces == 0);
     assert(ctx.detail->ncores == 0 && ctx.detail->ndisks == 0 && ctx.detail->nifaces == 0);
     assert(ctx.detail->nmounts == s.fs.count);
 
@@ -87,7 +88,8 @@ int main() {
                           kGroupCgroup | kGroupZfs | kGroupJails));
     assert(s.disk.read_bytes_per_sec == 0 && s.disk.device_count == 0);
     assert(s.proc.total > 0);
-    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus | kDetailZpools | kDetailVdevs));
+    assert(ctx.detail->collected == (kDetailMounts | kDetailGpus | kDetailZpools | kDetailVdevs |
+                                     kDetailSpaces));
     s = tick(&ctx, metric_set_full());
     assert(s.groups == kGroupsSelectable && ctx.detail->collected == kDetailAll);
 
@@ -100,7 +102,8 @@ int main() {
     s = tick(&ctx, metric_set_full());
     assert(s.groups == kGroupsSelectable &&
            ctx.detail->collected == (kDetailMounts | kDetailPools | kDetailJails | kDetailDatasets |
-                                     kDetailGpus | kDetailZpools | kDetailVdevs));
+                                     kDetailGpus | kDetailZpools | kDetailVdevs |
+                                     kDetailSpaces));
 
     // 6. A list brings its group; tcp brings udp and icmp (one read).
     CollectContext c2;

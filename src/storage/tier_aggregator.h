@@ -35,10 +35,10 @@ namespace budyk {
 ///             clock.max_error_ms, zfs.pools_unhealthy,
 ///             jails.processes, gpu.max_memory_percent,
 ///             gpu.max_celsius, zpool.disks_unhealthy,
-///             zpool.max_used_percent, max_fragmentation_percent and
-///             errors — a spike
-///             inside the window stays
-///             visible; clock.offset_ms keeps the largest |offset|
+///             zpool.max_used_percent, max_fragmentation_percent,
+///             max_dataset_used_percent and errors — a spike inside the
+///             window stays visible; clock.offset_ms keeps the largest
+///             |offset|
 ///   min       entropy.available_bits — so does a drained pool
 ///   sum       file_watch.events_this_tick, cgroup.oom_kills — events in
 ///             the whole window
@@ -54,7 +54,9 @@ namespace budyk {
 ///             arc_max), zfs.pools, zfs.datasets, zfs.l2_errors
 ///             (a count since ZFS was loaded), jails.count,
 ///             jails.vnet, gpu.count and gpu.memory_total,
-///             zpool.count, disks, size, allocated and free
+///             zpool.count, disks, size, allocated and free,
+///             zpool.dataset_count and used_by_snapshots (of the last
+///             sample whose datasets were read)
 /// Each group comes from the samples that have it (Sample::groups): its
 /// means divide by their number, its last fields are the last of them,
 /// and the result has every group some sample had. A group no sample had
@@ -126,8 +128,11 @@ private:
     double   gpu_celsius_max_;
     double   zpool_used_max_;       ///< the fullest's %
     double   zpool_frag_max_;
+    double   zpool_dataset_max_;    ///< the fullest dataset's %
     uint64_t zpool_errors_max_;
+    uint64_t zpool_snapshots_;      ///< of the last sample with datasets_read
     uint32_t zpool_unhealthy_max_;
+    uint32_t zpool_datasets_;       ///< of the last sample with datasets_read
     uint64_t file_events_sum_;
     bool     entropy_present_;
     bool     thermal_present_;
@@ -142,6 +147,7 @@ private:
     bool         jails_present_;
     bool         gpu_present_;
     bool         zpool_present_;
+    bool         zpool_datasets_read_;
     FsStats      fs_max_;     ///< the two percentages max, present
     ClockStats   clock_;      ///< offset (largest |x|), max error, synced, present
 

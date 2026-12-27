@@ -95,6 +95,7 @@ public:
             t->gpus.insert(t->gpus.end(), part.gpus.begin(), part.gpus.end());
             t->zpools.insert(t->zpools.end(), part.zpools.begin(), part.zpools.end());
             t->vdevs.insert(t->vdevs.end(), part.vdevs.begin(), part.vdevs.end());
+            t->spaces.insert(t->spaces.end(), part.spaces.begin(), part.spaces.end());
             *ok = true;
         }
         return k;

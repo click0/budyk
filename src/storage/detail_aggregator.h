@@ -30,8 +30,8 @@ namespace budyk {
 ///          swapuse, maxproc, nthr, openfiles: the nearest it came to a
 ///          limit), a GPU's temperature and memory used, a zpool's
 ///          fragmentation, unhealthy disks and errors, a vdev's errors;
-///          a zpool's and a vdev's size, allocated and free are those of
-///          the tick it was fullest in
+///          a zpool's and a vdev's size, allocated and free, and all of
+///          a dataset's space, are those of the tick it was fullest in
 ///   min    a filesystem's available bytes
 ///   last   a filesystem's size, inodes, type and device, an interface's
 ///          up flag, a process's state, a jail's jid, hostname, path,
@@ -47,7 +47,7 @@ namespace budyk {
 /// keeps the top BUDYK_TOP_EACH by that mean and by RSS, as the live list
 /// does, CPU first; a window follows at most kMaxProcesses of them. The
 /// lists keep the order their entities came in, cores, jails and GPUs by
-/// id and pools, datasets and zpools by name, as the live lists have them. The result
+/// id and pools, datasets (their I/O and their space) and zpools by name, as the live lists have them. The result
 /// has the window's last timestamp, `out_level` and folded = true.
 ///
 /// Single-threaded; fold() returns the window and starts a new one.
@@ -120,9 +120,10 @@ private:
     std::vector<GpuAcc>     gpus_;
     std::vector<ZpoolAcc>   zpools_;
     std::vector<VdevAcc>    vdevs_;
+    std::vector<budyk_dataset_space_c> spaces_;   ///< as they are in the fold
     std::unordered_map<uint32_t, size_t>    core_at_, gpu_at_;
     std::unordered_map<std::string, size_t> disk_at_, iface_at_, mount_at_, proc_at_, pool_at_,
-                                            jail_at_, dataset_at_, zpool_at_, vdev_at_;
+                                            jail_at_, dataset_at_, zpool_at_, vdev_at_, space_at_;
 };
 
 } // namespace budyk

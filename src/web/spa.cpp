@@ -192,6 +192,11 @@ h1 button:hover { border-color: var(--muted); }
       <table><thead><tr><th>vdev</th><th>state</th><th>size</th><th>read</th><th>write</th><th>ops/s</th><th>errors: read</th><th>write</th><th>checksum</th></tr></thead>
         <tbody id="vdevs"></tbody></table>
     </div>
+    <div class="hidden" id="spacesBox">
+      <h2>ZFS datasets' space</h2>
+      <table><thead><tr><th>dataset</th><th>used</th><th></th><th>available</th><th>referenced</th><th>snapshots</th><th>quota</th></tr></thead>
+        <tbody id="spaces"></tbody></table>
+    </div>
     <div class="hidden" id="jailsBox">
       <h2>Jails</h2>
       <table><thead><tr><th>jail</th><th>jid</th><th>hostname</th><th>CPU</th><th>RSS</th><th>procs</th><th>net in</th><th>net out</th><th>nearest limit</th><th>path</th></tr></thead>
@@ -448,7 +453,9 @@ function render(s) {
       ((zp.disks ?? 0) > 0 ?
         ` · ${zp.disks} disk(s)` + ((zp.disks_unhealthy ?? 0) > 0 ? ` (${zp.disks_unhealthy} not ONLINE)` : "") +
         ` read ${fmtBytes(zp.read_bytes_per_sec ?? 0)}/s, write ${fmtBytes(zp.write_bytes_per_sec ?? 0)}/s · ` +
-        `${zp.errors ?? 0} error(s)` : "");
+        `${zp.errors ?? 0} error(s)` : "") +
+      (zp.dataset_count != null ?
+        ` · ${zp.dataset_count} dataset(s), ${fmtBytes(zp.used_by_snapshots ?? 0)} in snapshots` : "");
   }
   // FreeBSD's jails, where there are any: their count and what the
   // processes in them use (CPU of the host's CPUs).
@@ -605,8 +612,9 @@ let histMetric = "cpu";
 let histRange  = "6h";
 
 // One device's history (/api/detail): a core, a disk, an interface, a
-// filesystem, a ZFS pool, a jail, a ZFS dataset, a GPU or a vdev, each with metrics
-// of its own. The keys are the lists' names in the detail JSON; `id` is an entry's name in its list, `live`
+// filesystem, a ZFS pool, a jail, a ZFS dataset (its I/O, its space), a
+// GPU or a vdev, each with metrics of its own. The keys are the lists'
+// names in the detail JSON; `id` is an entry's name in its list, `live`
 // the list's name in "collected".
 const pct  = v => v.toFixed(0) + "%";
 const rate = v => fmtBytes(v) + "/s";
@@ -653,6 +661,10 @@ const ENTITIES = {
                             io:   { label: "B/s", pick: e => e.read_bytes_per_sec == null ? null :
                                     e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
                             err:  { label: "errors", pick: e => e.errors, fmt: v => v.toFixed(0) } } },
+  dataset_space: { label: "dataset space", live: "zpool.datasets", id: e => e.name,
+                 metrics: { used:  { label: "used %",      pick: e => e.used_percent, fmt: v => v.toFixed(1) + "%" },
+                            bytes: { label: "used",        pick: e => e.used, fmt: v => fmtBytes(v) },
+                            snap:  { label: "snapshots",   pick: e => e.used_by_snapshots, fmt: v => fmtBytes(v) } } },
   vdevs:       { label: "vdev", live: "zpool.vdevs", id: e => e.name,
                  metrics: { io:  { label: "B/s",    pick: e => e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
                             ops: { label: "ops/s",  pick: e => e.reads_per_sec + e.writes_per_sec,
@@ -1199,6 +1211,17 @@ function renderDetail(d) {
     opt(x.read_bytes_per_sec, v => fmtBytes(v) + "/s");
     opt(x.write_bytes_per_sec, v => fmtBytes(v) + "/s");
     cell(tr, x.errors == null ? "--" : String(x.errors), (x.errors ?? 0) > 0 ? "down" : "muted");
+  });
+  const spaces = Array.isArray(d.dataset_space) ? d.dataset_space : [];
+  $("spacesBox").classList.toggle("hidden", spaces.length === 0);
+  fillRows("spaces", spaces, (tr, x) => {
+    cell(tr, x.name + (x.volume ? " (volume)" : ""));
+    cell(tr, fmtBytes(x.used ?? 0));
+    cell(tr, miniBar(x.used_percent ?? 0, 80, 90));
+    cell(tr, fmtBytes(x.available ?? 0));
+    cell(tr, fmtBytes(x.referenced ?? 0));
+    cell(tr, fmtBytes(x.used_by_snapshots ?? 0));
+    cell(tr, x.quota == null ? "--" : fmtBytes(x.quota), x.quota == null ? "muted" : "");
   });
   const vdevs = Array.isArray(d.vdevs) ? d.vdevs : [];
   $("vdevsBox").classList.toggle("hidden", vdevs.length === 0);

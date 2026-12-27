@@ -1888,6 +1888,49 @@ int main() {
         e.shutdown();
     }
 
+    // N+7c3. zpool.datasets: the space of each, by its name; the totals
+    //        nil while zfs is not read, and the list then is not there.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('all', { cooldown = 0, action = 'log', when = function()\n"
+            "  local h, v = zpool.datasets['tank/my home'], zpool.datasets['tank/vm']\n"
+            "  return zpool.dataset_count == 7 and zpool.max_dataset_used_percent == 99.5\n"
+            "     and zpool.used_by_snapshots == 4096 and not h.volume and h.used == 750\n"
+            "     and h.available == 250 and h.used_percent == 75 and h.referenced == 500\n"
+            "     and h.used_by_snapshots == 200 and h.quota == 1000\n"
+            "     and v.volume and v.quota == nil and v.used_percent == 0\n"
+            "end })\n"
+            "watch('none', { cooldown = 0, action = 'log', when = function()\n"
+            "  return zpool.count == 1 and zpool.dataset_count == nil\n"
+            "     and zpool.max_dataset_used_percent == nil and zpool.used_by_snapshots == nil\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.zpool.present = x.zpool.datasets_read = true;
+        x.zpool.count = 1;
+        x.zpool.dataset_count = 7;
+        x.zpool.max_dataset_used_percent = 99.5;
+        x.zpool.used_by_snapshots = 4096;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailSpaces;
+        d->nspaces = 2;
+        budyk_dataset_space_c& h = d->spaces[0];
+        std::snprintf(h.name, sizeof(h.name), "tank/my home");
+        h.used = 750; h.available = 250; h.referenced = 500; h.used_by_snapshots = 200; h.quota = 1000;
+        std::snprintf(d->spaces[1].name, sizeof(d->spaces[1].name), "tank/vm");
+        d->spaces[1].volume = 1;
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[0].last_error.empty() && e.rules()[0].last_skip.empty());
+        x.zpool.datasets_read = false;
+        x.zpool.dataset_count = 0;
+        d->collected = 0;
+        d->nspaces = 0;
+        assert(e.eval_tick(x, d.get()) == 1 && e.rules()[1].last_error.empty());
+        assert(e.rules()[0].last_skip.find("zpool.datasets is not collected at this level") !=
+               std::string::npos);
+    }
+
     // N+7c4. zpool: the totals, the pools by name and the vdevs by
     //        `pool/vdev`; what zpool does not tell is nil, and back to nil
     //        on the tick it stops telling it.

@@ -18,6 +18,7 @@ const char* const kZpoolListColumns    = "name,size,allocated,free,fragmentation
 const char* const kZpoolVdevProperties =
     "state,asize,allocated,numchildren,parent,guid,read_errors,write_errors,checksum_errors,"
     "read_bytes,write_bytes,read_ops,write_ops";
+const char* const kZfsListColumns      = "name,type,used,available,referenced,usedbysnapshots,quota";
 
 namespace {
 
@@ -25,6 +26,8 @@ constexpr uint64_t kSec       = 1000000000ULL;
 constexpr size_t   kMaxOutput = 4 * 1024 * 1024;   // some 5000 vdevs
 constexpr size_t   kMaxPools  = BUDYK_MAX_COUNTED;
 constexpr size_t   kMaxVdevs  = 16384;             // of one pool
+constexpr size_t   kMaxZfsOutput   = 16 * 1024 * 1024;   // some 100 000 datasets
+constexpr uint64_t kDatasetsRetryS = 600;                // after a zfs list that took too long
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
@@ -59,6 +62,43 @@ void each_line(const std::string& text, const F& f) {
         f(text.substr(at, end - at));
         at = end + 1;
     }
+}
+
+// The columns of a line, between tabs: true when there are N of them.
+template <size_t N>
+bool columns(const std::string& line, std::string (&f)[N]) {
+    size_t n = 0, at = 0;
+    for (;;) {
+        const size_t tab = line.find('\t', at);
+        if (n < N) f[n] = line.substr(at, tab == std::string::npos ? tab : tab - at);
+        ++n;
+        if (tab == std::string::npos) return n == N;
+        at = tab + 1;
+    }
+}
+
+// A name that a struct's field of `room` bytes holds whole: some bytes,
+// none of them NUL.
+bool fits(const std::string& name, size_t room) {
+    return !name.empty() && name.size() < room && name.find('\0') == std::string::npos;
+}
+
+// Sorted by name, one name once.
+template <typename T>
+void by_name(std::vector<T>* v) {
+    std::stable_sort(v->begin(), v->end(),
+                     [](const T& a, const T& b) { return std::strcmp(a.name, b.name) < 0; });
+    v->erase(std::unique(v->begin(), v->end(),
+                         [](const T& a, const T& b) { return std::strcmp(a.name, b.name) == 0; }),
+             v->end());
+}
+
+// What a run that told nothing said, with its exit status.
+std::string said_of(const ProgramOutput& o) {
+    std::string said = first_program_words(o.err);
+    if (said.empty()) said = first_program_words(o.out);
+    return (said.empty() ? "it said nothing" : said) + " (exit status " +
+           std::to_string(o.res.exit_status) + ")";
 }
 
 // vdev_state_t (sys/fs/zfs.h), in the words zpool status has for them.
@@ -100,17 +140,9 @@ std::vector<budyk_zpool_c> zpool_parse_list(const std::string& text) {
     std::vector<budyk_zpool_c> pools;
     each_line(text, [&](const std::string& line) {
         std::string f[6];
-        size_t n = 0, at = 0;
-        for (;;) {
-            const size_t tab = line.find('\t', at);
-            if (n < 6) f[n] = line.substr(at, tab == std::string::npos ? tab : tab - at);
-            ++n;
-            if (tab == std::string::npos) break;
-            at = tab + 1;
-        }
         // A pool's name begins with a letter; its state is in capitals.
         const auto upper = [](char c) { return (c >= 'A' && c <= 'Z') || c == '_'; };
-        if (n != 6 || f[0].empty() || f[0].size() >= sizeof(budyk_zpool_c::name) || f[5].empty() ||
+        if (!columns(line, f) || !fits(f[0], sizeof(budyk_zpool_c::name)) || f[5].empty() ||
             !std::all_of(f[5].begin(), f[5].end(), upper) || pools.size() >= kMaxPools) {
             return;
         }
@@ -131,16 +163,29 @@ std::vector<budyk_zpool_c> zpool_parse_list(const std::string& text) {
         }
         pools.push_back(p);
     });
-    std::stable_sort(pools.begin(), pools.end(), [](const budyk_zpool_c& a, const budyk_zpool_c& b) {
-        return std::strcmp(a.name, b.name) < 0;
-    });
-    // One name, one pool.
-    pools.erase(std::unique(pools.begin(), pools.end(),
-                            [](const budyk_zpool_c& a, const budyk_zpool_c& b) {
-                                return std::strcmp(a.name, b.name) == 0;
-                            }),
-                pools.end());
+    by_name(&pools);
     return pools;
+}
+
+std::vector<budyk_dataset_space_c> zfs_parse_list(const std::string& text) {
+    std::vector<budyk_dataset_space_c> all;
+    each_line(text, [&](const std::string& line) {
+        std::string f[7];
+        if (!columns(line, f) || !fits(f[0], sizeof(budyk_dataset_space_c::name))) return;
+        budyk_dataset_space_c d{};
+        copy(d.name, f[0]);
+        d.volume = f[1] == "volume" ? 1 : 0;
+        if ((d.volume == 0 && f[1] != "filesystem") || !number(f[2], &d.used) ||
+            !number(f[3], &d.available) || !number(f[4], &d.referenced)) {
+            return;
+        }
+        // "-": a pool too old to break `used` down, a volume's quota.
+        if (!number(f[5], &d.used_by_snapshots)) d.used_by_snapshots = 0;
+        if (!number(f[6], &d.quota)) d.quota = 0;
+        all.push_back(d);
+    });
+    by_name(&all);
+    return all;
 }
 
 std::vector<ZpoolVdev> zpool_parse_vdevs(const std::string& pool, const std::string& text) {
@@ -296,21 +341,30 @@ void zpool_totals_add(ZpoolStats* t, const budyk_zpool_c& p) {
     t->errors              += p.errors;
 }
 
+void zfs_totals_add(ZpoolStats* t, const budyk_dataset_space_c& d) {
+    ++t->dataset_count;
+    t->max_dataset_used_percent = std::max(t->max_dataset_used_percent, budyk_dataset_used_percent(&d));
+    t->used_by_snapshots       += d.used_by_snapshots;
+}
+
 class ZpoolReader::Job : public ProgramReader::Job {
 public:
-    Job(std::string program, int timeout_s) : program_(std::move(program)), timeout_s_(timeout_s) {}
+    Job(std::string zpool, std::string zfs, int timeout_s)
+        : program_(std::move(zpool)), zfs_(std::move(zfs)), timeout_s_(timeout_s) {}
 
     ProgramReader::Outcome run(const std::atomic<bool>& cancel, bool resumed) override;
     void publish() override {
         totals = read_totals_;
         pools  = std::move(read_pools_);
         vdevs  = std::move(read_vdevs_);
+        spaces = std::move(read_spaces_);
     }
 
     // The reading, under the reader's lock.
     ZpoolStats                 totals{};
     std::vector<budyk_zpool_c> pools;
     std::vector<budyk_vdev_c>  vdevs;
+    std::vector<budyk_dataset_space_c> spaces;
 
 private:
     struct Counted {
@@ -318,14 +372,56 @@ private:
         uint64_t               at_ns = 0;
     };
 
+    std::string read_datasets(const std::atomic<bool>& cancel, uint64_t begun, bool* cancelled);
+
     const std::string program_;
+    const std::string zfs_;          // empty: no datasets
     const int         timeout_s_;
     // The run's.
     ZpoolStats                 read_totals_{};
     std::vector<budyk_zpool_c> read_pools_;
     std::vector<budyk_vdev_c>  read_vdevs_;
+    std::vector<budyk_dataset_space_c> read_spaces_;
+    uint64_t                   datasets_after_ns_ = 0;   // no zfs list before this
+    std::string                datasets_slow_;           // and why
     std::map<std::string, Counted> prev_;   // each pool's vdevs, as last read
 };
+
+// The datasets, into read_spaces_ and the totals: what there is to say of
+// it, "" for nothing.
+std::string ZpoolReader::Job::read_datasets(const std::atomic<bool>& cancel, uint64_t begun,
+                                            bool* cancelled) {
+    const uint64_t now = now_monotonic_ns();
+    if (now < datasets_after_ns_) return datasets_slow_;
+    const std::string none = "no datasets' space: " + zfs_ + ": ";
+    const int left = std::max(1, timeout_s_ - static_cast<int>((now - begun) / kSec));
+    const char* const list[] = {zfs_.c_str(), "list", "-H", "-p", "-t", "filesystem,volume",
+                                "-o", kZfsListColumns, nullptr};
+    ProgramOutput o;
+    const std::string why = run_program(list, left, cancel, kMaxZfsOutput, &o);
+    *cancelled = o.res.cancelled;
+    if (o.res.timed_out) {
+        // Thousands of datasets, or disks that do not answer: not a run
+        // cut short every interval.
+        datasets_after_ns_ = now_monotonic_ns() + kDatasetsRetryS * kSec;
+        datasets_slow_ = none + why + "; tried again every " + std::to_string(kDatasetsRetryS / 60) +
+                         " min (collection.zpool.datasets: false does without)";
+        return datasets_slow_;
+    }
+    if (!why.empty()) return none + why;
+    if (o.out.size() >= kMaxZfsOutput) return none + "too many of them";
+    read_spaces_ = zfs_parse_list(o.out);
+    if (o.res.exit_status == 127 && o.out.empty() && o.err.empty()) {
+        return none + "it cannot be run (not installed, or not in PATH: collection.zpool.zfs_path "
+                      "takes its full path)";
+    }
+    if (read_spaces_.empty() && (o.res.exit_status != 0 || !o.out.empty())) return none + said_of(o);
+    for (const budyk_dataset_space_c& d : read_spaces_) zfs_totals_add(&read_totals_, d);
+    read_totals_.datasets_read = true;
+    if (read_spaces_.size() > BUDYK_MAX_ENTITIES) read_spaces_.resize(BUDYK_MAX_ENTITIES);
+    // It lists those it can: a pool out of reach is an error, the rest there.
+    return o.res.exit_status != 0 ? zfs_ + ": " + said_of(o) : "";
+}
 
 ProgramReader::Outcome ZpoolReader::Job::run(const std::atomic<bool>& cancel, bool resumed) {
     ProgramReader::Outcome r;
@@ -334,6 +430,7 @@ ProgramReader::Outcome ZpoolReader::Job::run(const std::atomic<bool>& cancel, bo
     if (resumed) prev_.clear();
     read_totals_ = ZpoolStats{};
     read_vdevs_.clear();
+    read_spaces_.clear();
 
     const char* const list[] = {program_.c_str(), "list", "-H", "-p", "-o", kZpoolListColumns, nullptr};
     r.why       = run_program(list, timeout_s_, cancel, kMaxOutput, &o);
@@ -341,15 +438,10 @@ ProgramReader::Outcome ZpoolReader::Job::run(const std::atomic<bool>& cancel, bo
     if (!r.why.empty() || r.cancelled) return r;
     read_pools_ = zpool_parse_list(o.out);
     if (read_pools_.empty() && (o.res.exit_status != 0 || !o.out.empty())) {
-        std::string said = first_program_words(o.err);
-        if (said.empty()) said = first_program_words(o.out);
-        if (o.res.exit_status == 127 && said.empty()) {
-            r.why = "it cannot be run (not installed, or not in PATH: collection.zpool.zpool_path "
-                    "takes its full path)";
-        } else {
-            r.why = !said.empty() ? said : "it said nothing";
-            r.why += " (exit status " + std::to_string(o.res.exit_status) + ")";
-        }
+        r.why = o.res.exit_status == 127 && o.out.empty() && o.err.empty()
+              ? "it cannot be run (not installed, or not in PATH: collection.zpool.zpool_path "
+                "takes its full path)"
+              : said_of(o);
         return r;
     }
 
@@ -400,21 +492,31 @@ ProgramReader::Outcome ZpoolReader::Job::run(const std::atomic<bool>& cancel, bo
     r.baseline = counted && !compared;
     r.read     = std::to_string(read_pools_.size()) + " ZFS pool(s), " +
                  std::to_string(read_totals_.disks) + " disk(s)";
+    if (!zfs_.empty()) {
+        const std::string said = read_datasets(cancel, begun, &r.cancelled);
+        if (r.cancelled) return r;
+        if (!said.empty()) r.warning += (r.warning.empty() ? "" : "; ") + said;
+        if (read_totals_.datasets_read) {
+            r.read += ", " + std::to_string(read_totals_.dataset_count) + " dataset(s)";
+        }
+    }
     return r;
 }
 
-ZpoolReader::ZpoolReader(const std::string& program, int interval_s, int timeout_s, int retry_s)
-    : job_(new Job(program, timeout_s > 0 ? timeout_s : 1)),
-      reader_(job_, {program, "the ZFS pools", "a pool's disks do not answer; no zpool group until they do"},
+ZpoolReader::ZpoolReader(const std::string& zpool, const std::string& zfs, int interval_s,
+                         int timeout_s, int retry_s)
+    : job_(new Job(zpool, zfs, timeout_s > 0 ? timeout_s : 1)),
+      reader_(job_, {zpool, "the ZFS pools", "a pool's disks do not answer; no zpool group until they do"},
               interval_s, timeout_s, retry_s) {}
 
 ZpoolReader::~ZpoolReader() = default;
 
 ZpoolReader::Result ZpoolReader::take(uint64_t now_ns, ZpoolStats* t, budyk_detail_c* pools,
-                                      budyk_detail_c* vdevs) {
+                                      budyk_detail_c* vdevs, budyk_detail_c* spaces) {
     *t = ZpoolStats{};
     if (pools != nullptr) pools->nzpools = 0;
     if (vdevs != nullptr) vdevs->nvdevs = 0;
+    if (spaces != nullptr) spaces->nspaces = 0;
     return reader_.take(now_ns, [&] {
         *t = job_->totals;
         if (pools != nullptr) {
@@ -424,6 +526,9 @@ ZpoolReader::Result ZpoolReader::take(uint64_t now_ns, ZpoolStats* t, budyk_deta
         }
         if (vdevs != nullptr) {
             for (const budyk_vdev_c& v : job_->vdevs) vdevs->vdevs[vdevs->nvdevs++] = v;
+        }
+        if (spaces != nullptr) {
+            for (const budyk_dataset_space_c& x : job_->spaces) spaces->spaces[spaces->nspaces++] = x;
         }
     });
 }

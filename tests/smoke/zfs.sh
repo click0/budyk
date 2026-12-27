@@ -23,7 +23,10 @@
 #     zpool.vdevs the mirror and its two files (OpenZFS 2.2 and later) with
 #     zpool get's sizes; the 32 MiB went to both files; a file offline is
 #     OFFLINE there, in its history too; one overwritten and scrubbed has
-#     the checksum errors zpool says it has.
+#     the checksum errors zpool says it has;
+#   - zpool.datasets is zfs list's, number for number: a dataset with a
+#     blank in its name and a quota, whose snapshot holds a deleted file,
+#     and a volume; a rule on it raises its alert, its history has it.
 # Needs root or sudo without a password, and ZFS: Linux's zfsutils-linux
 # and zfs module, FreeBSD's zfs.ko (loaded if it is not); anywhere else
 # it says so and passes.
@@ -91,6 +94,10 @@ end })
 watch('dataset_busy', { cooldown = 1000, action = alert, when = function()
   local d = zfs.datasets['$POOL/fs']
   return d ~= nil and d.write_bytes_per_sec > 1048576
+end })
+watch('snapshots', { cooldown = 1000, action = alert, when = function()
+  local d = zpool.datasets['$POOL/my space']
+  return d ~= nil and d.quota == 16777216 and d.used_by_snapshots >= 4194304 and d.used_percent > 20
 end })
 EOF
 cat > "$DIR/config.yaml" <<EOF
@@ -462,6 +469,69 @@ until curl -s "http://127.0.0.1:$PORT/api/alerts" | grep -q '"rule":"dataset_bus
     sleep 0.2
 done
 echo "ok   the rule on zfs.datasets['$POOL/fs'] raised its alert"
+
+# The datasets' space: 4 MiB written, kept by a snapshot and deleted; a
+# sparse volume. zpool.datasets is what zfs list says, as it says it to
+# this user, for this pool's; another pool's may move meanwhile.
+echo "== $POOL's datasets' space"
+$SUDO zfs create -o mountpoint="$DIR/mnt2" -o quota=16M "$POOL/my space"
+$SUDO zfs create -s -V 16M "$POOL/vol"
+$SUDO dd if=/dev/urandom of="$DIR/mnt2/f" bs=1048576 count=4 2> /dev/null
+$SUDO zfs snapshot "$POOL/my space@before"
+$SUDO rm "$DIR/mnt2/f"
+$SUDO zpool sync "$POOL"
+python3 - "$PORT" "$POOL" <<'EOF' || { echo "budyk's log:"; tail -n 30 "$DIR/log"; exit 1; }
+import json, subprocess, sys, time, urllib.parse, urllib.request
+
+port, pool = sys.argv[1:3]
+mine = pool + "/my space"
+fields = ("used", "available", "referenced", "used_by_snapshots", "quota")
+
+def fetch(path):
+    return json.loads(urllib.request.urlopen("http://127.0.0.1:%s%s" % (port, path), timeout=5).read())
+
+def look():
+    # (what is wrong, or nothing; what is right)
+    d = fetch("/api/samples?last=1")
+    s, det = d["samples"][-1], d.get("detail", {})
+    if s["ts"] / 1e9 < start + 1 or "zpool" not in s["groups"] or "zpool.datasets" not in det.get("collected", []):
+        return "no reading of the datasets yet", ""
+    want = {}
+    for line in subprocess.run(["zfs", "list", "-H", "-p", "-t", "filesystem,volume", "-o",
+                                "name,type,used,available,referenced,usedbysnapshots,quota"],
+                               capture_output=True, text=True, check=True).stdout.splitlines():
+        f = line.split("\t")
+        want[f[0]] = (f[1] == "volume",) + tuple(int(x) if x.isdigit() and x != "0" else 0 for x in f[2:])
+    got = {x["name"]: (x["volume"],) + tuple(x[k] or 0 for k in fields) for x in det["dataset_space"]}
+    if list(got) != list(want)[:256]:
+        return "zpool.datasets %s, zfs list's %s" % (list(got), list(want)), ""
+    for n, w in want.items():
+        if n.split("/")[0] == pool and got[n] != w:
+            return "zpool.datasets has %s %s, zfs list %s" % (n, got[n], w), ""
+    m, v = got[mine], got[pool + "/vol"]
+    if m[5] != 16 << 20 or m[4] < 4 << 20 or m[1] < m[4] or not v[0] or v[5] or m[0]:
+        return "%s is %s, the volume %s" % (mine, m, v), ""
+    z = s["zpool"]
+    if z["dataset_count"] != len(want) or z["used_by_snapshots"] < m[4] or not z["max_dataset_used_percent"] > 20:
+        return "the totals are %s" % z, ""
+    if "snapshots" not in [a["rule"] for a in fetch("/api/alerts")["alerts"]]:
+        return "the rule on zpool.datasets['%s'] raised no alert" % mine, ""
+    h = fetch("/api/detail?level=L2&kind=dataset_space&name=%s" % urllib.parse.quote(mine, safe=""))
+    if not any(t.get("folded") and [x["used_by_snapshots"] for x in t["dataset_space"]] == [m[4]] for t in h["ticks"]):
+        return "no folded L2 tick has the snapshot's %d bytes" % m[4], ""
+    return "", "zpool.datasets has zfs list's %d datasets, the snapshot's %d bytes in the history too" % (len(want), m[4])
+
+start = time.time()
+while True:
+    wrong, right = look()
+    if not wrong:
+        print("ok   " + right)
+        sys.exit(0)
+    if time.time() - start > 25:
+        print("FAIL: the datasets, after 25 s: " + wrong)
+        sys.exit(1)
+    time.sleep(0.5)
+EOF
 
 # history STATE: a folded L2 tick of the pool's history from after now
 # has it in STATE, and only the pool asked for.

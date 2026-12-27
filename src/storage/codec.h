@@ -25,6 +25,10 @@ constexpr uint8_t kRecordFolded     = 0x01;   ///< Sample::folded
 
 size_t record_size_for_sample();
 
+/// Room for a record of this version, with a margin for the next ones'
+/// fields; record_encode() refuses a buffer too small.
+constexpr size_t kRecordBufSize = 2048;
+
 int record_encode(const Sample& s, void* buf, size_t cap, size_t* out_len);
 /// `len` is the size the record was written with: record_size_for_sample()
 /// for this version, less for a ring an older budyk wrote (its payload is

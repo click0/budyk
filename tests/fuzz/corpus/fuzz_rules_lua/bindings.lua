@@ -48,4 +48,5 @@ watch("zpool", { when = function()
   end
   local v = zpool.vdevs["tank/sda"]
   return zpool.pools.gone.size == nil and v.leaf and v.allocated == nil and v.checksum_errors > 2
+     and zpool.datasets["tank/home"].used_percent == 95 and zpool.dataset_count == nil
 end, action = "log" })

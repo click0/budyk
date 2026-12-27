@@ -69,6 +69,10 @@ void TierAggregator::reset() {
     zpool_errors_max_    = 0;
     zpool_unhealthy_max_ = 0;
     zpool_present_       = false;
+    zpool_dataset_max_   = 0.0;
+    zpool_snapshots_     = 0;
+    zpool_datasets_      = 0;
+    zpool_datasets_read_ = false;
     proc_max_    = ProcessStats{};
     tcp_         = TcpStats{};
     udp_present_ = false;
@@ -232,6 +236,12 @@ void TierAggregator::add(const Sample& s) {
         zpool_unhealthy_max_ = std::max(zpool_unhealthy_max_, s.zpool.disks_unhealthy);
         zpool_present_       = zpool_present_ || s.zpool.present;
         last_.zpool          = s.zpool;
+        if (s.zpool.datasets_read) {
+            zpool_datasets_read_ = true;
+            zpool_dataset_max_   = std::max(zpool_dataset_max_, s.zpool.max_dataset_used_percent);
+            zpool_datasets_      = s.zpool.dataset_count;
+            zpool_snapshots_     = s.zpool.used_by_snapshots;
+        }
     }
     if ((g & kGroupFs) != 0) {
         fs_max_.max_used_percent        = std::max(fs_max_.max_used_percent, s.fs.max_used_percent);
@@ -387,6 +397,10 @@ bool TierAggregator::fold(Sample* out) {
     r.zpool.errors                    = zpool_errors_max_;
     r.zpool.disks_unhealthy           = zpool_unhealthy_max_;
     r.zpool.present                   = zpool_present_;
+    r.zpool.datasets_read             = zpool_datasets_read_;
+    r.zpool.max_dataset_used_percent  = zpool_dataset_max_;
+    r.zpool.dataset_count             = zpool_datasets_;
+    r.zpool.used_by_snapshots         = zpool_snapshots_;
     r.fs.max_used_percent        = fs_max_.max_used_percent;
     r.fs.max_inodes_used_percent = fs_max_.max_inodes_used_percent;
     r.fs.present                 = fs_max_.present;
