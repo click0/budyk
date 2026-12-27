@@ -513,6 +513,73 @@ void bind_datasets(lua_State* L, int zfs_idx, const budyk_detail_c* d) {
     lua_pop(L, 2);
 }
 
+// A number or, for one the item does not have, nil. Set every tick: the
+// item's table outlives it.
+void set_integer_if(lua_State* L, const char* name, bool has_it, uint64_t v) {
+    if (has_it) lua_pushinteger(L, static_cast<lua_Integer>(v)); else lua_pushnil(L);
+    lua_setfield(L, -2, name);
+}
+void set_number_if(lua_State* L, const char* name, bool has_it, double v) {
+    if (has_it) lua_pushnumber(L, v); else lua_pushnil(L);
+    lua_setfield(L, -2, name);
+}
+
+void bind_zpools(lua_State* L, int zpool_idx, const budyk_detail_c* d) {
+    push_collection(L, zpool_idx, "zpool.pools", "pools", has(d, budyk::kDetailZpools));
+    const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
+    for (uint32_t i = 0; d != nullptr && i < d->nzpools; ++i) {
+        const budyk_zpool_c& x = d->zpools[i];
+        const bool space = (x.found & BUDYK_ZPOOL_SPACE) != 0, vdevs = (x.found & BUDYK_ZPOOL_VDEVS) != 0;
+        lua_pushstring(L, x.name);
+        push_item(L, items, data, "zpool.pools");
+        lua_pushstring(L, x.state);
+        lua_setfield(L, -2, "state");
+        set_boolean(L, "online", std::strcmp(x.state, "ONLINE") == 0);
+        set_integer_if(L, "size",                  space, x.size);
+        set_integer_if(L, "allocated",             space, x.allocated);
+        set_integer_if(L, "free",                  space, x.free);
+        set_number_if (L, "used_percent",          space, budyk_zpool_used_percent(&x));
+        set_number_if (L, "fragmentation_percent", (x.found & BUDYK_ZPOOL_FRAG) != 0, x.fragmentation_percent);
+        set_integer_if(L, "disks",                 vdevs, x.disks);
+        set_integer_if(L, "disks_unhealthy",       vdevs, x.disks_unhealthy);
+        set_integer_if(L, "read_bytes_per_sec",    vdevs, x.read_bytes_per_sec);
+        set_integer_if(L, "write_bytes_per_sec",   vdevs, x.write_bytes_per_sec);
+        set_number_if (L, "reads_per_sec",         vdevs, x.reads_per_sec);
+        set_number_if (L, "writes_per_sec",        vdevs, x.writes_per_sec);
+        set_integer_if(L, "errors",                vdevs, x.errors);
+        lua_pop(L, 1);
+    }
+    drop_stale_items(L, items, data);
+    lua_pop(L, 2);
+}
+
+void bind_vdevs(lua_State* L, int zpool_idx, const budyk_detail_c* d) {
+    push_collection(L, zpool_idx, "zpool.vdevs", "vdevs", has(d, budyk::kDetailVdevs));
+    const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
+    for (uint32_t i = 0; d != nullptr && i < d->nvdevs; ++i) {
+        const budyk_vdev_c& x = d->vdevs[i];
+        lua_pushstring(L, x.name);
+        push_item(L, items, data, "zpool.vdevs");
+        lua_pushstring(L, x.state);
+        lua_setfield(L, -2, "state");
+        set_boolean(L, "online", std::strcmp(x.state, "ONLINE") == 0);
+        set_boolean(L, "leaf",   x.leaf != 0);
+        set_integer(L, "depth",  static_cast<lua_Integer>(x.depth));
+        set_integer(L, "size",   static_cast<lua_Integer>(x.size));
+        set_integer_if(L, "allocated", x.depth == 0, x.allocated);
+        set_integer(L, "read_bytes_per_sec",  static_cast<lua_Integer>(x.read_bytes_per_sec));
+        set_integer(L, "write_bytes_per_sec", static_cast<lua_Integer>(x.write_bytes_per_sec));
+        set_number (L, "reads_per_sec",       x.reads_per_sec);
+        set_number (L, "writes_per_sec",      x.writes_per_sec);
+        set_integer(L, "read_errors",         static_cast<lua_Integer>(x.read_errors));
+        set_integer(L, "write_errors",        static_cast<lua_Integer>(x.write_errors));
+        set_integer(L, "checksum_errors",     static_cast<lua_Integer>(x.checksum_errors));
+        lua_pop(L, 1);
+    }
+    drop_stale_items(L, items, data);
+    lua_pop(L, 2);
+}
+
 void bind_gpus(lua_State* L, int gpu_idx, const budyk_detail_c* d) {
     push_collection(L, gpu_idx, "gpu.devices", "devices", has(d, budyk::kDetailGpus));
     const int items = lua_absindex(L, -2), data = lua_absindex(L, -1);
@@ -848,6 +915,27 @@ void budyk_lua_bind_sample(lua_State* L, const budyk::Sample& s, const budyk_det
     bind_gpus(L, -1, d);
     lua_pop(L, 1);
 
+    // zpool — the ZFS pools' space and disks, as zpool(8) reads them
+    // (collection.zpool).
+    push_group_data(L, "zpool", state_of(s.groups, s.baseline, budyk::kGroupZpool));
+    set_integer(L, "count",                     static_cast<lua_Integer>(s.zpool.count));
+    set_integer(L, "disks",                     static_cast<lua_Integer>(s.zpool.disks));
+    set_integer(L, "disks_unhealthy",           static_cast<lua_Integer>(s.zpool.disks_unhealthy));
+    set_number (L, "max_used_percent",          s.zpool.max_used_percent);
+    set_number (L, "max_fragmentation_percent", s.zpool.max_fragmentation_percent);
+    set_integer(L, "size",                      static_cast<lua_Integer>(s.zpool.size));
+    set_integer(L, "allocated",                 static_cast<lua_Integer>(s.zpool.allocated));
+    set_integer(L, "free",                      static_cast<lua_Integer>(s.zpool.free));
+    set_integer(L, "read_bytes_per_sec",        static_cast<lua_Integer>(s.zpool.read_bytes_per_sec));
+    set_integer(L, "write_bytes_per_sec",       static_cast<lua_Integer>(s.zpool.write_bytes_per_sec));
+    set_number (L, "reads_per_sec",             s.zpool.reads_per_sec);
+    set_number (L, "writes_per_sec",            s.zpool.writes_per_sec);
+    set_integer(L, "errors",                    static_cast<lua_Integer>(s.zpool.errors));
+    set_boolean(L, "present",                   s.zpool.present);
+    bind_zpools(L, -1, d);
+    bind_vdevs(L, -1, d);
+    lua_pop(L, 1);
+
     lua_pushnumber(L, s.uptime_seconds);
     set_global(L, "uptime_seconds");
 }
@@ -922,7 +1010,7 @@ namespace {
 const char* const kBound[] = {
     "cpu", "mem", "swap", "load", "disk", "net", "proc", "entropy", "self_",
     "thermal", "tcp", "udp", "icmp", "fs", "clock", "cgroup", "zfs", "jails", "gpu",
-    "files", "uptime_seconds",
+    "zpool", "files", "uptime_seconds",
 };
 constexpr const char* kBoundRegKey = "budyk.bound";
 } // namespace

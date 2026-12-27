@@ -118,6 +118,7 @@ This is the critical phase. FreeBSD has **no** `/proc` by default and will **nev
 | Self metrics (CPU%, RSS) | `/proc/self/stat`, `/proc/self/status` | `kinfo_getproc(getpid())` from `libutil` | `<libutil.h>` + `-lutil` |
 | cgroup limits and use (as implemented: the `cgroup` group) | `/proc/self/cgroup` + `/proc/self/mountinfo`, then v2's `memory.max`, `memory.current`, `memory.stat`, `memory.events`, `cpu.max`, `cpu.stat`, `cpuset.cpus.effective`, or v1's memory, cpu, cpuacct and cpuset hierarchies | none (no cgroups; rctl(8) limits are not read) | file reads |
 | ZFS: ARC, L2ARC, pools' health, datasets' I/O (as implemented: the `zfs` group, the `zfs.pools` and `zfs.datasets` lists) | `/proc/spl/kstat/zfs/arcstats`; each pool's `/proc/spl/kstat/zfs/<pool>/state`; each dataset's `/proc/spl/kstat/zfs/<pool>/objset-0x<id>` (`dataset_name`, `reads`, `nread`, `writes`, `nwritten`: a mounted filesystem's, a volume's) | `sysctl kstat.zfs.misc.arcstats.*`; each pool's `kstat.zfs.<pool>.misc.state`, found by walking the OIDs (`CTL_SYSCTL_NEXTNOSKIP`: the state is hidden from `sysctl -a`; a dot in a pool's name is `%25` in its node's); each dataset's `kstat.zfs.<pool>.dataset.objset-0x<id>.*` | file reads / `sysctl(3)` |
+| ZFS: the pools' space, their vdevs' state, I/O and errors (as implemented: the `zpool` group, the `zpool.pools` and `zpool.vdevs` lists; `collection.zpool`, off by default) | `zpool list -H -p` and, for each pool, `zpool get -H -p ... <pool> all-vdevs` (the vdev properties of OpenZFS 2.2 and later; without them the pools' space alone), run by a thread of its own shortly before the tick that reads the group, no more often than `collection.zpool.interval` (30 s). The kernel module has them in no kstat and no sysctl. The I/O is read from the disks and summed up: the kernel's own sums for a mirror or a raidz change at every run | the same program | `fork(2)` / `execvp(3)`, no shell |
 | Jails and what their processes use (as implemented: the `jails` group, the `jails.list` list) | none (no jails: present false) | `jail_get(2)` from `lastjid` (jid, `name`, `host.hostname`, `path`, `vnet` where the kernel has VIMAGE; a dying jail left out); `kern.proc.proc`'s `ki_jid`, `ki_runtime` (the CPU % is each process's change since the last read), `ki_rssize`; with RACCT on and budyk root, each jail's usage (`rctl_get_racct(2)`, `jail:<name>:`) and its limits, the lowest amount of its own rules that enforce, per jail (one `rctl_get_rules(2)`, `jail:`); with budyk root, a VNET jail's network traffic, its interfaces' counters summed by a process that attaches to the jail for each read (`jail_attach(2)`) | `jail_get(2)` / `sysctlbyname(3)` / `rctl_get_racct(2)` / `getifaddrs(3)` |
 | Temperature/thermal | `/sys/class/thermal/*` | `sysctl dev.cpu.N.temperature`, `hw.acpi.thermal.*` | `sysctlbyname(3)` |
 | GPU NVIDIA (as implemented: the `gpu` group, the `gpu.devices` list; `collection.gpu`, off by default) | the driver's `nvidia-smi --query-gpu=... --format=csv,noheader,nounits`, run by a thread of its own shortly before the tick that reads the group, no more often than `collection.gpu.interval` (5 s); not NVML, which a static binary cannot load | the same program, from the driver's port | `fork(2)` / `execvp(3)`, no shell |
@@ -362,8 +363,8 @@ oldest live record, the ring is in time order and a query finds the
 end of its window by a binary search; otherwise it walks from the
 newest record.
 
-The per-entity detail (each core, disk, interface, filesystem, ZFS pool
-and dataset, jail, GPU and the top processes, §2.1) has two rings of its own beside `tier2.ring` and
+The per-entity detail (each core, disk, interface, filesystem, ZFS pool,
+dataset and vdev, jail, GPU and the top processes, §2.1) has two rings of its own beside `tier2.ring` and
 `tier3.ring`: `tier2-detail.ring` (tier 0x42) at the L2 cadence and
 `tier3-detail.ring` (0x43) at the L1 cadence, `storage.tier2_detail_max_mb`
 (100) and `tier3_detail_max_mb` (50), 0 leaving the ring out. A tick of
@@ -376,7 +377,9 @@ any tick: so; DEGRADED giving way to the rest), a dataset's mean I/O, a
 jail's mean CPU and RSS and its most processes (its RACCT: the mean of
 the rates, `pcpu` and the I/O, the most of the amounts, the last
 limits; its network traffic's mean), a GPU's mean utilisation, watts and
-fan speed, its highest temperature and most memory used, a process's mean CPU and largest RSS, and the top 10 processes by each, as the live list. The header is the same;
+fan speed, its highest temperature and most memory used, the space of the
+tick a pool was fullest at, a pool's and a vdev's mean I/O, most errors
+and worst state, a process's mean CPU and largest RSS, and the top 10 processes by each, as the live list. The header is the same;
 the records are 1024 bytes, a tick taking as many as its rows need,
 each with the tick's timestamp (a row is never split):
 
@@ -411,12 +414,20 @@ Detail record (1024 B):
                      (1 utilisation, 2 memory, 4 temperature, 8 power,
                      16 power limit, 32 fan); f32 utilisation %, °C, W,
                      W limit, fan %; u64 memory total, used bytes
+  kind 10 zpool      str name, state; u8 what zpool told (1 space,
+                     2 fragmentation, 4 vdevs); u32 disks, those not
+                     ONLINE; u64 size, allocated, free bytes;
+                     f32 fragmentation %; u64 read, write B/s;
+                     f32 reads/s, writes/s; u64 errors
+  kind 11 vdev       str pool/vdev, state; u8 depth; u8 leaf; u64 size,
+                     allocated bytes; u64 read, write B/s; f32 reads/s,
+                     writes/s; u64 read, write, checksum errors
   (str: u8 length, the bytes)
 ```
 
 A reader skips a kind it does not know and the bytes after the fields it
 knows, so a later version adds kinds and appends fields without a new
-record size: the pools, the jails, the datasets and the GPUs came that way, and a
+record size: the pools, the jails, the datasets, the GPUs and what zpool(8) tells came that way, and a
 budyk of before them skips their rows; a jail's row that ends at its RSS
 (before RACCT) or after its RACCT (before its traffic) has none of what
 came later. `GET /api/detail` serves them (by kind, by an entity's

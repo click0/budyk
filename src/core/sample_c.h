@@ -452,6 +452,50 @@ typedef struct {
 /** Its memory in use, % of its own; 0 when it does not say. */
 double budyk_gpu_memory_percent(const budyk_gpu_c* g);
 
+/** A ZFS pool as zpool(8) reads it (`collection.zpool`): its space, and
+ * the I/O and the errors of its vdevs (OpenZFS 2.2 and later). */
+typedef struct {
+    char     name[256];                 /**< a pool's name is at most 255 bytes */
+    char     state[16];                 /**< `ONLINE`, `DEGRADED`, ..., as `zpool list` names it */
+    uint32_t found;                     /**< BUDYK_ZPOOL_* bits: the rest is 0 */
+    uint32_t disks;                     /**< vdevs with none below: disks, partitions, files */
+    uint32_t disks_unhealthy;           /**< of them, those not ONLINE */
+    uint64_t size;                      /**< bytes on its disks; a raidz's parity counted, a mirror once */
+    uint64_t allocated;
+    uint64_t free;
+    double   fragmentation_percent;     /**< of the free space */
+    uint64_t read_bytes_per_sec;        /**< from its disks, all copies and parity counted */
+    uint64_t write_bytes_per_sec;       /**< to them */
+    double   reads_per_sec;
+    double   writes_per_sec;
+    uint64_t errors;                    /**< its vdevs' reads, writes and checksums that failed */
+} budyk_zpool_c;
+#define BUDYK_ZPOOL_SPACE (1u << 0)     /**< size, allocated, free */
+#define BUDYK_ZPOOL_FRAG  (1u << 1)     /**< fragmentation_percent */
+#define BUDYK_ZPOOL_VDEVS (1u << 2)     /**< disks, the rates, errors */
+#define BUDYK_ZPOOL_ALL   ((1u << 3) - 1)
+/** Its space allocated, % of its size; 0 when it does not say. */
+double budyk_zpool_used_percent(const budyk_zpool_c* p);
+
+/** A vdev of a ZFS pool: a disk, or a mirror, raidz or draid of them. A
+ * cache device and a spare not in use have no such counters (the L2ARC's
+ * are in the zfs group). */
+typedef struct {
+    char     name[256];                 /**< the pool, `/` and the vdev: `tank/mirror-0`, `tank/sda` */
+    char     state[16];                 /**< `ONLINE`, `DEGRADED`, `FAULTED`, `OFFLINE`, ... */
+    uint32_t depth;                     /**< 0 for one the pool stripes over, 1 for a disk in it, ... */
+    uint32_t leaf;                      /**< 1: a disk, a partition or a file */
+    uint64_t size;                      /**< bytes: a raidz's with its parity, a mirror's once */
+    uint64_t allocated;                 /**< of them; with a depth, 0: its mirror or raidz has it */
+    uint64_t read_bytes_per_sec;        /**< a mirror's or raidz's: its disks', summed */
+    uint64_t write_bytes_per_sec;
+    double   reads_per_sec;
+    double   writes_per_sec;
+    uint64_t read_errors;               /**< since the pool was imported, or `zpool clear` */
+    uint64_t write_errors;
+    uint64_t checksum_errors;
+} budyk_vdev_c;
+
 /** An entity's cumulative counters at the previous tick, by name. */
 typedef struct {
     char     name[32];
@@ -477,6 +521,7 @@ typedef struct {
     /** How many of each list this tick has; the 32-bit fields go
      * together, so the struct is not padded between them. */
     uint32_t         ncores, ndisks, nifaces, nmounts, nprocs, npools, njails, ndatasets, ngpus;
+    uint32_t         nzpools, nvdevs;
     /** For the rates: entries in disk_prev / iface_prev, in each
      * proc_track, and in the candidates. */
     uint32_t         ndisk_prev, niface_prev;
@@ -498,6 +543,10 @@ typedef struct {
     budyk_dataset_c  datasets[BUDYK_MAX_ENTITIES];
     /** The GPUs, by index. */
     budyk_gpu_c      gpus[BUDYK_MAX_GPUS];
+    /** The ZFS pools as zpool(8) reads them, by name, and their vdevs in
+     * its order: pool by pool, each followed by those below it. */
+    budyk_zpool_c    zpools[BUDYK_MAX_ENTITIES];
+    budyk_vdev_c     vdevs[BUDYK_MAX_ENTITIES];
 
     /** Across ticks, for the rates. */
     uint64_t            core_prev[BUDYK_MAX_CORES][7];   /**< 6 parts, total */

@@ -3,6 +3,7 @@
 
 #include "core/clock.h"
 #include "daemon/gpu_reader.h"
+#include "daemon/zpool_reader.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -69,13 +70,14 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((lists & kDetailJails)      != 0) want |= kGroupJails;
     if ((lists & kDetailDatasets)   != 0) want |= kGroupZfs;
     if ((lists & kDetailGpus)       != 0) want |= kGroupGpu;
+    if ((lists & (kDetailZpools | kDetailVdevs)) != 0) want |= kGroupZpool;
     // tcp, udp and icmp come from one read.
     constexpr uint32_t kNetstat = kGroupTcp | kGroupUdp | kGroupIcmp;
     if ((want & kNetstat) != 0) want |= kNetstat;
 
     budyk_detail_c* d = ctx->detail.get();
     d->ncores = d->ndisks = d->nifaces = d->nmounts = d->nprocs = d->npools = d->njails = 0;
-    d->ndatasets = d->ngpus = 0;
+    d->ndatasets = d->ngpus = d->nzpools = d->nvdevs = 0;
     auto list = [&](uint32_t bit) { return (lists & bit) != 0 ? d : nullptr; };
     // The zfs collector fills both of its lists, or neither: the one not
     // asked for is emptied below.
@@ -148,6 +150,15 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
                                                    list(kDetailGpus));
         gpu_waiting = r == GpuReader::Result::Waiting;
         if (r == GpuReader::Result::Failed) failed |= kGroupGpu;
+    }
+    // The ZFS pools as zpool(8) reads them, in the same way.
+    ZpoolStats zpool{};
+    bool zpool_waiting = false;
+    if (wants(kGroupZpool) && ctx->zpool != nullptr) {
+        const ZpoolReader::Result r = ctx->zpool->take(mono != 0 ? mono : now_monotonic_ns(), &zpool,
+                                                       list(kDetailZpools), list(kDetailVdevs));
+        zpool_waiting = r == ZpoolReader::Result::Waiting;
+        if (r == ZpoolReader::Result::Failed) failed |= kGroupZpool;
     }
 
     // More devices than a list holds, or than the totals follow: the
@@ -371,6 +382,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     s->gpu.memory_total       = c.gpu.memory_total;
     s->gpu.memory_used        = c.gpu.memory_used;
     s->gpu.present            = (c.gpu.present != 0);
+    s->zpool                  = zpool;
     s->uptime_seconds         = c.uptime_seconds;
 
     constexpr uint32_t kRateGroups = kGroupCpu | kGroupDisk | kGroupNet | kNetstat | kGroupCgroup |
@@ -387,6 +399,7 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((failed & kGroupZfs)  != 0) failed_lists |= kDetailPools | kDetailDatasets;
     if ((failed & kGroupJails) != 0) failed_lists |= kDetailJails;
     if ((failed & kGroupGpu)  != 0) failed_lists |= kDetailGpus;
+    if ((failed & kGroupZpool) != 0) failed_lists |= kDetailZpools | kDetailVdevs;
     const uint32_t read       = want & ~failed;
     const uint32_t read_lists = lists & ~failed_lists;
     uint32_t have       = read & ~(kRateGroups & ~ctx->last_groups);
@@ -429,9 +442,12 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     // with the group, as the pools do.
     if (ctx->jails->baseline != 0) have &= ~kGroupJails;
     if ((have & kGroupJails) == 0) have_lists &= ~kDetailJails;
-    // No run of nvidia-smi has ended yet, or none in time for this tick.
+    // No run of nvidia-smi has ended yet, or none in time for this tick;
+    // of zpool, not the two its rates need.
     if (gpu_waiting) have &= ~kGroupGpu;
     if ((have & kGroupGpu) == 0) have_lists &= ~kDetailGpus;
+    if (zpool_waiting) have &= ~kGroupZpool;
+    if ((have & kGroupZpool) == 0) have_lists &= ~(kDetailZpools | kDetailVdevs);
     ctx->last_wall_ns = s->timestamp_nanos;
     ctx->last_mono_ns = mono;
     ctx->last_groups = read;
@@ -450,6 +466,8 @@ void collect_one(Sample* s, CollectContext* ctx, const MetricSet& set) {
     if ((have_lists & kDetailJails)      == 0) d->njails  = 0;
     if ((have_lists & kDetailDatasets)   == 0) d->ndatasets = 0;
     if ((have_lists & kDetailGpus)       == 0) d->ngpus     = 0;
+    if ((have_lists & kDetailZpools)     == 0) d->nzpools   = 0;
+    if ((have_lists & kDetailVdevs)      == 0) d->nvdevs    = 0;
     d->collected = have_lists;
     d->baseline  = read_lists & ~have_lists;
 }

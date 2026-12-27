@@ -141,6 +141,7 @@ h1 button:hover { border-color: var(--muted); }
     <div class="row" id="fsRow" data-group="fs"><span class="label">Filesystems</span><div class="bar"><i id="fsBar"></i></div> <span class="value" id="fs">--</span></div>
     <div class="row" id="clockRow" data-group="clock"><span class="label">Clock</span><span class="muted" id="clock">--</span> <span class="value">&nbsp;</span></div>
     <div class="row hidden" id="zfsRow"><span class="label">ZFS</span><span class="muted" id="zfs">--</span> <span class="value">&nbsp;</span></div>
+    <div class="row hidden" id="zpoolRow"><span class="label">ZFS pools</span><span class="muted" id="zpool">--</span> <span class="value">&nbsp;</span></div>
     <div class="row hidden" id="jailsRow"><span class="label">Jails</span><span class="muted" id="jails">--</span> <span class="value">&nbsp;</span></div>
     <div class="row hidden" id="gpuRow"><span class="label">GPU</span><span class="muted" id="gpu">--</span> <span class="value">&nbsp;</span></div>
     <div class="row" id="entropyRow" data-group="entropy"><span class="label">Entropy</span><span class="muted" id="entropy">--</span> <span class="value">&nbsp;</span></div>
@@ -180,6 +181,16 @@ h1 button:hover { border-color: var(--muted); }
       <h2>ZFS datasets</h2>
       <table><thead><tr><th>dataset</th><th>read</th><th>write</th><th>ops/s</th></tr></thead>
         <tbody id="datasets"></tbody></table>
+    </div>
+    <div class="hidden" id="zpoolsBox">
+      <h2>ZFS pools' space</h2>
+      <table><thead><tr><th>pool</th><th>state</th><th>used</th><th>size</th><th></th><th>frag</th><th>read</th><th>write</th><th>errors</th></tr></thead>
+        <tbody id="zpools"></tbody></table>
+    </div>
+    <div class="hidden" id="vdevsBox">
+      <h2>ZFS vdevs</h2>
+      <table><thead><tr><th>vdev</th><th>state</th><th>size</th><th>read</th><th>write</th><th>ops/s</th><th>errors: read</th><th>write</th><th>checksum</th></tr></thead>
+        <tbody id="vdevs"></tbody></table>
     </div>
     <div class="hidden" id="jailsBox">
       <h2>Jails</h2>
@@ -426,6 +437,19 @@ function render(s) {
           `write ${fmtBytes(z.write_bytes_per_sec ?? 0)}/s`
         : "");
   }
+  // The pools' space and disks, where zpool(8) reads them (collection.zpool).
+  const zp = s.zpool;
+  const zpOn = collected(s, "zpool") && zp?.present;
+  show("zpoolRow", zpOn);
+  if (zpOn) {
+    $("zpool").textContent =
+      `${zp.count ?? 0} pool(s) · fullest ${pc(zp.max_used_percent)} · ` +
+      `${fmtBytes(zp.free ?? 0)} free of ${fmtBytes(zp.size ?? 0)}` +
+      ((zp.disks ?? 0) > 0 ?
+        ` · ${zp.disks} disk(s)` + ((zp.disks_unhealthy ?? 0) > 0 ? ` (${zp.disks_unhealthy} not ONLINE)` : "") +
+        ` read ${fmtBytes(zp.read_bytes_per_sec ?? 0)}/s, write ${fmtBytes(zp.write_bytes_per_sec ?? 0)}/s · ` +
+        `${zp.errors ?? 0} error(s)` : "");
+  }
   // FreeBSD's jails, where there are any: their count and what the
   // processes in them use (CPU of the host's CPUs).
   const j = s.jails;
@@ -566,6 +590,8 @@ const METRICS = {
            fmt: v => v.toFixed(1) + "%" },
   gpu:   { label: "GPU %", group: "gpu", pick: s => s.gpu?.max_util_percent ?? 0,
            fmt: v => v.toFixed(0) + "%" },
+  zpool: { label: "Pool used %", group: "zpool", pick: s => s.zpool?.max_used_percent ?? 0,
+           fmt: v => v.toFixed(0) + "%" },
 };
 // Range presets → window in ms. loadHistory reads every level's ring for
 // the window (level=all), thinned server-side to fit the chart.
@@ -579,7 +605,7 @@ let histMetric = "cpu";
 let histRange  = "6h";
 
 // One device's history (/api/detail): a core, a disk, an interface, a
-// filesystem, a ZFS pool, a jail, a ZFS dataset or a GPU, each with metrics
+// filesystem, a ZFS pool, a jail, a ZFS dataset, a GPU or a vdev, each with metrics
 // of its own. The keys are the lists' names in the detail JSON; `id` is an entry's name in its list, `live`
 // the list's name in "collected".
 const pct  = v => v.toFixed(0) + "%";
@@ -622,6 +648,17 @@ const ENTITIES = {
                             mem:   { label: "memory %", pick: e => e.memory_percent, fmt: pct },
                             temp:  { label: "°C",       pick: e => e.celsius, fmt: v => v.toFixed(0) + " °C" },
                             power: { label: "W",        pick: e => e.power_watts, fmt: v => v.toFixed(0) + " W" } } },
+  zpools:      { label: "zpool", live: "zpool.pools", id: e => e.name,
+                 metrics: { used: { label: "used %", pick: e => e.used_percent, fmt: v => v.toFixed(1) + "%" },
+                            io:   { label: "B/s", pick: e => e.read_bytes_per_sec == null ? null :
+                                    e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
+                            err:  { label: "errors", pick: e => e.errors, fmt: v => v.toFixed(0) } } },
+  vdevs:       { label: "vdev", live: "zpool.vdevs", id: e => e.name,
+                 metrics: { io:  { label: "B/s",    pick: e => e.read_bytes_per_sec + e.write_bytes_per_sec, fmt: rate },
+                            ops: { label: "ops/s",  pick: e => e.reads_per_sec + e.writes_per_sec,
+                                   fmt: v => v.toFixed(0) },
+                            err: { label: "errors", pick: e => e.read_errors + e.write_errors + e.checksum_errors,
+                                   fmt: v => v.toFixed(0) } } },
 };
 // "" the totals, else "<list>:<name>" (a list's name has no colon).
 let histEntity = "";
@@ -1146,6 +1183,35 @@ function renderDetail(d) {
     cell(tr, fmtBytes(x.read_bytes_per_sec ?? 0) + "/s");
     cell(tr, fmtBytes(x.write_bytes_per_sec ?? 0) + "/s");
     cell(tr, ((x.reads_per_sec ?? 0) + (x.writes_per_sec ?? 0)).toFixed(0));
+  });
+  // The pools and their vdevs as zpool(8) reads them, a vdev under the one
+  // it is in; "--" for what zpool does not tell.
+  const zpools = Array.isArray(d.zpools) ? d.zpools : [];
+  $("zpoolsBox").classList.toggle("hidden", zpools.length === 0);
+  fillRows("zpools", zpools, (tr, x) => {
+    const opt = (v, f) => cell(tr, v == null ? "--" : f(v), v == null ? "muted" : "");
+    cell(tr, x.name);
+    cell(tr, x.state, x.state === "ONLINE" ? "" : "down");
+    opt(x.used_percent, v => v.toFixed(1) + "%");
+    opt(x.size, v => fmtBytes(v));
+    cell(tr, miniBar(x.used_percent ?? 0, 80, 90));
+    opt(x.fragmentation_percent, v => v.toFixed(0) + "%");
+    opt(x.read_bytes_per_sec, v => fmtBytes(v) + "/s");
+    opt(x.write_bytes_per_sec, v => fmtBytes(v) + "/s");
+    cell(tr, x.errors == null ? "--" : String(x.errors), (x.errors ?? 0) > 0 ? "down" : "muted");
+  });
+  const vdevs = Array.isArray(d.vdevs) ? d.vdevs : [];
+  $("vdevsBox").classList.toggle("hidden", vdevs.length === 0);
+  fillRows("vdevs", vdevs, (tr, x) => {
+    cell(tr, "\u00a0\u00a0".repeat(Math.min(x.depth ?? 0, 4)) + x.name);
+    cell(tr, x.state, x.state === "ONLINE" ? "" : "down");
+    cell(tr, fmtBytes(x.size ?? 0));
+    cell(tr, fmtBytes(x.read_bytes_per_sec ?? 0) + "/s");
+    cell(tr, fmtBytes(x.write_bytes_per_sec ?? 0) + "/s");
+    cell(tr, ((x.reads_per_sec ?? 0) + (x.writes_per_sec ?? 0)).toFixed(0));
+    for (const e of [x.read_errors, x.write_errors, x.checksum_errors]) {
+      cell(tr, String(e ?? 0), (e ?? 0) > 0 ? "down" : "muted");
+    }
   });
   // The GPUs, where there are any; "--" for what a card does not report.
   const gpus = Array.isArray(d.gpus) ? d.gpus : [];

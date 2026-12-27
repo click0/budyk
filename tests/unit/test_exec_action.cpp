@@ -259,6 +259,40 @@ int main() {
         }
     }
 
+    // 10. ExecOptions::on_wait takes the output off a pipe while the child
+    //     runs: more than a pipe holds does not leave it waiting.
+    if (exists("/bin/sh")) {
+        struct Take {
+            int fd;
+            size_t bytes, calls;
+        } take{-1, 0, 0};
+        int fds[2];
+        assert(::pipe(fds) == 0);
+        assert(::fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0 && ::fcntl(fds[0], F_SETFD, FD_CLOEXEC) == 0);
+        assert(::fcntl(fds[1], F_SETFD, FD_CLOEXEC) == 0);
+        take.fd = fds[0];
+        ExecOptions opt;
+        opt.stdout_fd   = fds[1];
+        opt.on_wait_arg = &take;
+        opt.on_wait     = [](void* arg) {
+            Take* t = static_cast<Take*>(arg);
+            char buf[4096];
+            ssize_t n = 0;
+            while ((n = ::read(t->fd, buf, sizeof(buf))) > 0) t->bytes += static_cast<size_t>(n);
+            ++t->calls;
+        };
+        const char* v[] = {"/bin/sh", "-c",
+                           "i=0; while [ $i -lt 4000 ]; do echo 0123456789012345678901234567890123456789012345678; "
+                           "i=$((i + 1)); done; exit 7", nullptr};
+        ExecResult r{};
+        assert(exec_command(v, 20, &r, nullptr, &opt) == 0);
+        assert(r.exit_status == 7 && !r.timed_out && take.calls > 0);
+        opt.on_wait(&take);                                  // what was left at its end
+        assert(take.bytes == 4000 * 50);
+        ::close(fds[0]);
+        ::close(fds[1]);
+    }
+
     std::printf("test_exec_action: PASS\n");
     return 0;
 }

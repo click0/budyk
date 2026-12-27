@@ -232,6 +232,8 @@ add_library(budyk_app STATIC
     daemon/serve.cpp
     daemon/suggester.cpp
     daemon/gpu_reader.cpp
+    daemon/program_reader.cpp
+    daemon/zpool_reader.cpp
     cli/commands.cpp
     cli/fsck.cpp
 )

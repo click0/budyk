@@ -1129,6 +1129,21 @@ int tui_run(const char* host, int port, std::string (*ask_password)()) {
                            sample_number(b, "gpu", "count"));
             }
 
+            // The pools' space and disks, where zpool reads them
+            // (collection.zpool).
+            if (tui_detail::sample_has_group(b, "zpool") &&
+                sample_number(b, "zpool", "present") != 0.0) {
+                ::mvprintw(row++, 0, "ZPOOL  %5.1f%% fullest   %s free   read %s/s   write %s/s   %.0f errors   "
+                                     "%.0f of %.0f disks not ONLINE",
+                           sample_number(b, "zpool", "max_used_percent"),
+                           fmt_bytes(as_count<uint64_t>(sample_number(b, "zpool", "free"))).c_str(),
+                           fmt_bytes(as_count<uint64_t>(sample_number(b, "zpool", "read_bytes_per_sec"))).c_str(),
+                           fmt_bytes(as_count<uint64_t>(sample_number(b, "zpool", "write_bytes_per_sec"))).c_str(),
+                           sample_number(b, "zpool", "errors"),
+                           sample_number(b, "zpool", "disks_unhealthy"),
+                           sample_number(b, "zpool", "disks"));
+            }
+
             // The top processes, as many as the window has rows for.
             const auto top = tui_detail::parse_processes(b);
             if (!top.empty() && LINES > row + 2) {

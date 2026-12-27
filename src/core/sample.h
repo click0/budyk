@@ -202,6 +202,29 @@ struct GpuStats {
     bool     present;
 };
 
+/// The ZFS pools' space and their disks' I/O, as zpool(8) reads them
+/// (`collection.zpool`; off by default). present is false while it is
+/// off, and the rest 0. The disks, the rates and the errors need OpenZFS
+/// 2.2 or later: 0 with an older one.
+struct ZpoolStats {
+    uint32_t count;                      ///< imported pools
+    uint32_t disks;                      ///< their disks, partitions and files; cache devices and spares left out
+    uint32_t disks_unhealthy;            ///< of them, those not ONLINE
+    double   max_used_percent;           ///< the fullest pool's
+    double   max_fragmentation_percent;  ///< the most fragmented pool's free space
+    uint64_t size;                       ///< bytes on the disks, summed; a raidz's parity counted
+    uint64_t allocated;                  ///< of them, summed
+    uint64_t free;                       ///< summed
+    uint64_t read_bytes_per_sec;         ///< from the disks, every copy counted
+    uint64_t write_bytes_per_sec;        ///< to them
+    double   reads_per_sec;
+    double   writes_per_sec;
+    /// Reads, writes and checksums that failed on the vdevs, each since
+    /// its pool was imported or cleared.
+    uint64_t errors;
+    bool     present;
+};
+
 /// Which metric groups a sample carries (Sample::groups). Every group is
 /// collected today; a record from before codec v8 has the v7 groups.
 enum MetricGroup : uint32_t {
@@ -226,9 +249,10 @@ enum MetricGroup : uint32_t {
     kGroupZfs       = 1u << 18,
     kGroupJails     = 1u << 19,
     kGroupGpu       = 1u << 20,
+    kGroupZpool     = 1u << 21,
 };
 constexpr uint32_t kGroupsV7  = (1u << 12) - 1;    ///< cpu .. uptime
-constexpr uint32_t kGroupsAll = (1u << 21) - 1;
+constexpr uint32_t kGroupsAll = (1u << 22) - 1;
 
 /// Entropy pool state — L3 / active tier (spec §3.3.3).
 /// On platforms without an entropy_avail surface (currently FreeBSD),
@@ -296,6 +320,7 @@ struct Sample {
     ZfsStats   zfs;
     JailsStats jails;
     GpuStats   gpu;
+    ZpoolStats zpool;
     uint32_t   groups;        ///< MetricGroup bits
     /// Groups this tick read for the first time in a row: a rate's
     /// baseline, so not in `groups` yet. This tick's only: not stored.

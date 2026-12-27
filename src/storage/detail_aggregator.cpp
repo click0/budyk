@@ -30,12 +30,29 @@ std::string proc_key(const budyk_process_c& p) {
     return std::to_string(p.pid) + '/' + p.name;
 }
 
-// How bad a pool's state is: ONLINE, DEGRADED (redundancy lost), any
+// How bad a pool's or a vdev's state is: ONLINE, DEGRADED (redundancy lost), any
 // other (FAULTED, UNAVAIL, SUSPENDED, REMOVED, OFFLINE: data out of reach).
 int pool_rank(const char* state) {
     if (std::strcmp(state, "ONLINE") == 0) return 0;
     if (std::strcmp(state, "DEGRADED") == 0) return 1;
     return 2;
+}
+
+// A zpool's and a vdev's four rates: into the sums, and their means out.
+template <typename T>
+void add_rates(const T& x, double (&sum)[4]) {
+    sum[0] += static_cast<double>(x.read_bytes_per_sec);
+    sum[1] += static_cast<double>(x.write_bytes_per_sec);
+    sum[2] += x.reads_per_sec;
+    sum[3] += x.writes_per_sec;
+}
+template <typename T>
+void mean_rates(const double (&sum)[4], uint32_t ticks, T* x) {
+    const double n = ticks > 0 ? ticks : 1;   // none had them: the sums are 0
+    x->read_bytes_per_sec  = whole(sum[0] / n);
+    x->write_bytes_per_sec = whole(sum[1] / n);
+    x->reads_per_sec       = sum[2] / n;
+    x->writes_per_sec      = sum[3] / n;
 }
 
 } // namespace
@@ -52,6 +69,7 @@ void DetailAggregator::reset() {
     proc_ticks_ = 0;
     cores_.clear(); disks_.clear(); ifaces_.clear(); mounts_.clear(); procs_.clear(); pools_.clear();
     jails_.clear(); datasets_.clear(); gpus_.clear(); gpu_at_.clear();
+    zpools_.clear(); vdevs_.clear(); zpool_at_.clear(); vdev_at_.clear();
     core_at_.clear(); disk_at_.clear(); iface_at_.clear(); mount_at_.clear(); proc_at_.clear();
     pool_at_.clear(); jail_at_.clear(); dataset_at_.clear();
 }
@@ -222,6 +240,50 @@ void DetailAggregator::add(const DetailTick& t) {
             a.g.memory_used  = std::max(a.g.memory_used, x.memory_used);
         }
     }
+    for (const auto& x : t.zpools) {
+        auto it = zpool_at_.find(x.name);
+        if (it == zpool_at_.end()) {
+            it = zpool_at_.emplace(x.name, zpools_.size()).first;
+            zpools_.emplace_back();
+            zpools_.back().z = x;
+        }
+        ZpoolAcc& a = zpools_[it->second];
+        if (pool_rank(x.state) >= pool_rank(a.z.state)) std::memcpy(a.z.state, x.state, sizeof(a.z.state));
+        if ((x.found & BUDYK_ZPOOL_SPACE) != 0 && x.allocated >= a.z.allocated) {
+            a.z.size      = x.size;
+            a.z.allocated = x.allocated;
+            a.z.free      = x.free;
+        }
+        a.z.found |= x.found;
+        a.z.fragmentation_percent = std::max(a.z.fragmentation_percent, x.fragmentation_percent);
+        if ((x.found & BUDYK_ZPOOL_VDEVS) == 0) continue;
+        a.z.disks           = x.disks;
+        a.z.disks_unhealthy = std::max(a.z.disks_unhealthy, x.disks_unhealthy);
+        a.z.errors          = std::max(a.z.errors, x.errors);
+        add_rates(x, a.sum);
+        ++a.n;
+    }
+    for (const auto& x : t.vdevs) {
+        auto it = vdev_at_.find(x.name);
+        if (it == vdev_at_.end()) {
+            it = vdev_at_.emplace(x.name, vdevs_.size()).first;
+            vdevs_.emplace_back();
+            vdevs_.back().v = x;
+        }
+        VdevAcc& a = vdevs_[it->second];
+        if (pool_rank(x.state) >= pool_rank(a.v.state)) std::memcpy(a.v.state, x.state, sizeof(a.v.state));
+        if (x.allocated >= a.v.allocated) {
+            a.v.size      = x.size;
+            a.v.allocated = x.allocated;
+        }
+        a.v.depth           = x.depth;
+        a.v.leaf            = x.leaf;
+        a.v.read_errors     = std::max(a.v.read_errors, x.read_errors);
+        a.v.write_errors    = std::max(a.v.write_errors, x.write_errors);
+        a.v.checksum_errors = std::max(a.v.checksum_errors, x.checksum_errors);
+        add_rates(x, a.sum);
+        ++a.n;
+    }
 }
 
 bool DetailAggregator::fold(DetailTick* out) {
@@ -314,6 +376,19 @@ bool DetailAggregator::fold(DetailTick* out) {
     }
     std::sort(out->gpus.begin(), out->gpus.end(),
               [](const budyk_gpu_c& x, const budyk_gpu_c& y) { return x.index < y.index; });
+
+    for (const auto& a : zpools_) {
+        out->zpools.push_back(a.z);
+        mean_rates(a.sum, a.n, &out->zpools.back());
+    }
+    std::sort(out->zpools.begin(), out->zpools.end(),
+              [](const budyk_zpool_c& x, const budyk_zpool_c& y) {
+                  return std::strcmp(x.name, y.name) < 0;
+              });
+    for (const auto& a : vdevs_) {
+        out->vdevs.push_back(a.v);
+        mean_rates(a.sum, a.n, &out->vdevs.back());
+    }
 
     // The top by the window's mean CPU and by RSS, as the live list.
     std::vector<budyk_process_c> all;

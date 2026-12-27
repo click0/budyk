@@ -42,3 +42,10 @@ watch("gpu", { when = function()
   end
   return gpu.devices[1].memory_percent == nil and gpu.max_celsius >= 0
 end, action = "log" })
+watch("zpool", { when = function()
+  for name, p in pairs(zpool.pools) do
+    if (p.used_percent or 0) > 90 and p.errors > 0 and not p.online then return true end
+  end
+  local v = zpool.vdevs["tank/sda"]
+  return zpool.pools.gone.size == nil and v.leaf and v.allocated == nil and v.checksum_errors > 2
+end, action = "log" })

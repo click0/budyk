@@ -31,6 +31,13 @@ struct Config {
     int  gpu_interval_sec    = 5;
     char gpu_nvidia_smi[256] = "nvidia-smi";
     bool gpu_enabled         = false;
+    /// collection.zpool: the ZFS pools' space and their vdevs' I/O, read
+    /// by running zpool(8) (ZpoolReader), a path or a name looked up in
+    /// PATH, no more often than every zpool_interval_sec. Off, the zpool
+    /// group says present false.
+    bool zpool_enabled       = false;
+    int  zpool_interval_sec  = 30;
+    char zpool_path[256]     = "zpool";
 
     bool  auth_enabled        = false;
     char  password_hash[256]  = "";

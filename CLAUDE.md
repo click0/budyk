@@ -158,6 +158,23 @@ the code still differ, the code wins and this file says how.
   `collect_one()` takes its last reading: `Waiting` is a baseline,
   `Failed` leaves the group out (the reader logs why itself). A card is
   named by its index (`gpu.devices[0]`, `/api/detail?kind=gpus&name=0`).
+  The `zpool` group is the pools' space and their vdevs' state, I/O and
+  errors (`collection.zpool`, off by default; `src/daemon/zpool_reader.*`),
+  in no kstat and no sysctl, read as the GPUs are: `zpool list`, then
+  `zpool get kZpoolVdevProperties <pool> all-vdevs` for each pool (one
+  before OpenZFS 2.2 refuses the properties: the pools have their space
+  alone, `Outcome::warning`). The total of pools is `count`: `pools` is
+  the list, as `vdevs` is. The kernel sums a mirror's or a raidz's
+  counters up anew at each `zpool` run, not atomically, so only the
+  leaves' are read, by guid, and the rest summed here
+  (`zpool_vdev_rates()`), a dRAID's distributed spare left out;
+  `asize`, not `size`, is what `allocated` is of. `parent` is the
+  kernel's name (`raidz-0` for `raidz1-0`: `kernel_name()`), and a
+  `replacing-N` or `spare-N`, a cache device and an idle spare have no
+  properties: a disk in one goes under the outermost vdev. The first
+  run, and the first after ticks that did not read the group, is a
+  baseline (`Outcome::baseline`: the next run within 2 s). A vdev's name
+  is `pool/vdev` (`tank/sda`; a path too long keeps its end).
   A collector that fails leaves its groups out of the sample (logged when
   it starts failing), and a tick that reads nothing makes the next read
   a baseline. Filesystems are read from `/proc/self/mountinfo`, read-only
@@ -230,8 +247,8 @@ the code still differ, the code wins and this file says how.
   in order there: `count_unindexed()` and the reader allow them). An L2
   or L1 tick stores the lists it collected (L1's `standard`: none, so an
   idle host writes nothing); finer ticks are folded by
-  `DetailAggregator` (means, the fullest filesystem, a pool's worst
-  state, a jail's means and most processes, the top processes by mean
+  `DetailAggregator` (means, the fullest filesystem, a pool's and a
+  vdev's worst state, a jail's means and most processes, the top processes by mean
   CPU and largest RSS), driven in `DetailStore::store()` as
   `TierManager::store()` drives its folds, right after it in the tick;
   raw L3 lists are not kept. `/api/detail` (kind, name percent-decoded,
@@ -369,16 +386,19 @@ There is no event-loop library (no libuv, kqueue or epoll). The daemon is:
   `exec()`. Bounded FIFO of 256 jobs, started on first use, cancelled on
   shutdown after a grace period. Both survive a SIGHUP rules reload.
   A third, `suggest` (one job), runs the dashboard's rule suggestions.
-- **The GPU reader** (`GpuReader`, only with `collection.gpu` on and a
-  level that reads the group): a thread that runs `nvidia-smi`, 20 s at
-  most, through `exec_command()`. Before each sleep the loop tells it
-  when the next tick that reads the GPUs is (`expect()`, 0 for none);
+- **The program readers** (`ProgramReader`, `src/daemon/program_reader.*`:
+  `GpuReader`'s and `ZpoolReader`'s, each only with its `collection`
+  section on and a level that reads the group): a thread each, which runs
+  the program (`nvidia-smi`, `zpool`), 20 s a run at most, through
+  `exec_command()`, its output taken off a pipe as it comes
+  (`ExecOptions::on_wait`). Before each sleep the loop tells it
+  when the next tick that reads the group is (`expect()`, 0 for none);
   the run starts 1.5 times the last one's length and 0.25 s before that,
   no sooner than `interval` after the last began, 60 s after one that
   failed. A tick takes the last reading, one older than two intervals
   (and 2 s and a run) being none, and never waits. Its state is a
   `shared_ptr` the thread holds too: a child no signal ends (a driver
-  that hangs) leaves the thread behind when `stop()`'s grace is over,
+  that hangs, a pool whose disks are gone) leaves the thread behind when `stop()`'s grace is over,
   not budyk.
 - **Children:** `exec_command()` forks with `/dev/null` stdio, a new
   process group, rlimits, a timeout, a cancel flag and a minimal
@@ -440,7 +460,9 @@ src/daemon/        — the daemon: serve.cpp (loop, signals, reload, shutdown),
                      router.cpp (HTTP routes behind RouterDeps, testable without
                      a socket), collect.cpp (C collectors → Sample),
                      suggester.cpp (the dashboard's suggest-rules child),
-                     gpu_reader.cpp (the thread that runs nvidia-smi)
+                     program_reader.cpp (a thread that runs a program for a
+                     group), gpu_reader.cpp and zpool_reader.cpp (nvidia-smi
+                     and zpool on it)
 src/cli/           — the one-shot commands: hash-password, suggest-rules,
                      watch-files, tui, fsck (fsck.cpp)
 src/main.cpp       — dispatch only
@@ -508,7 +530,9 @@ tests/smoke/zfs.sh build/src/budyk       # root or sudo and ZFS: a mirror of two
                                          # named budyk.t<pid> against zpool(8), DEGRADED
                                          # with a file offline, a rule's alert, exported;
                                          # a dataset's 32 MiB written and read against
-                                         # its objset kstat, a rule's alert, its history
+                                         # its objset kstat, a rule's alert, its history;
+                                         # the zpool group against zpool list and get, a
+                                         # file overwritten and scrubbed for its errors
 tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one VNET)
                                          # against jls(8) and ps(1), a busy loop's CPU,
                                          # a rule's alert, the history; RACCT: why none,
@@ -519,6 +543,8 @@ tests/smoke/jails.sh build/src/budyk     # FreeBSD, root or sudo: two jails (one
 tests/smoke/gpu.sh build/src/budyk       # collection.gpu against a stand-in nvidia-smi: its
                                          # values everywhere, the ticks on time, a driver
                                          # gone, one that hangs, off and unread
+tests/smoke/zpool.sh build/src/budyk     # collection.zpool against a stand-in zpool: values,
+                                         # rates, history, no vdev properties, a failure
 tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
                                          # the API; scrapes leave an idle budyk at L1;
                                          # the token with a password, too short a token
@@ -673,7 +699,7 @@ The gates a local build does not show:
    converted on start (`convert_ring()`, tests/smoke/upgrade.sh against
    v0.6.4, v0.7.0, v0.8.12, v0.8.17, v0.8.18, v0.8.20, v0.8.22 and v0.8.23, and against the
    build itself: rings of the same record format are used as they are;
-   codec v15, 918-byte records, since the ARC's other counters). On start
+   codec v16, 1014-byte records, since the zpool group). On start
    `TierManager::init()` also counts in a record that reached its slot but
    not the index (`count_unindexed()`), so a daemon crash loses no stored
    record (`tests/smoke/crash.sh`, `fsck.sh`). `budyk serve` holds an

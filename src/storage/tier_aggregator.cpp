@@ -63,6 +63,12 @@ void TierAggregator::reset() {
     gpu_memory_max_  = 0.0;
     gpu_celsius_max_ = 0.0;
     gpu_present_     = false;
+    for (double& v : zpool_sum_) v = 0.0;
+    zpool_used_max_      = 0.0;
+    zpool_frag_max_      = 0.0;
+    zpool_errors_max_    = 0;
+    zpool_unhealthy_max_ = 0;
+    zpool_present_       = false;
     proc_max_    = ProcessStats{};
     tcp_         = TcpStats{};
     udp_present_ = false;
@@ -215,6 +221,18 @@ void TierAggregator::add(const Sample& s) {
         gpu_present_     = gpu_present_ || s.gpu.present;
         last_.gpu        = s.gpu;
     }
+    if ((g & kGroupZpool) != 0) {
+        zpool_sum_[0] += static_cast<double>(s.zpool.read_bytes_per_sec);
+        zpool_sum_[1] += static_cast<double>(s.zpool.write_bytes_per_sec);
+        zpool_sum_[2] += s.zpool.reads_per_sec;
+        zpool_sum_[3] += s.zpool.writes_per_sec;
+        zpool_used_max_      = std::max(zpool_used_max_, s.zpool.max_used_percent);
+        zpool_frag_max_      = std::max(zpool_frag_max_, s.zpool.max_fragmentation_percent);
+        zpool_errors_max_    = std::max(zpool_errors_max_, s.zpool.errors);
+        zpool_unhealthy_max_ = std::max(zpool_unhealthy_max_, s.zpool.disks_unhealthy);
+        zpool_present_       = zpool_present_ || s.zpool.present;
+        last_.zpool          = s.zpool;
+    }
     if ((g & kGroupFs) != 0) {
         fs_max_.max_used_percent        = std::max(fs_max_.max_used_percent, s.fs.max_used_percent);
         fs_max_.max_inodes_used_percent = std::max(fs_max_.max_inodes_used_percent,
@@ -360,6 +378,15 @@ bool TierAggregator::fold(Sample* out) {
     r.gpu.max_memory_percent = gpu_memory_max_;
     r.gpu.max_celsius        = gpu_celsius_max_;
     r.gpu.present            = gpu_present_;
+    r.zpool.read_bytes_per_sec        = mean_u64(zpool_sum_[0], inv_n(kGroupZpool));
+    r.zpool.write_bytes_per_sec       = mean_u64(zpool_sum_[1], inv_n(kGroupZpool));
+    r.zpool.reads_per_sec             = zpool_sum_[2] * inv_n(kGroupZpool);
+    r.zpool.writes_per_sec            = zpool_sum_[3] * inv_n(kGroupZpool);
+    r.zpool.max_used_percent          = zpool_used_max_;
+    r.zpool.max_fragmentation_percent = zpool_frag_max_;
+    r.zpool.errors                    = zpool_errors_max_;
+    r.zpool.disks_unhealthy           = zpool_unhealthy_max_;
+    r.zpool.present                   = zpool_present_;
     r.fs.max_used_percent        = fs_max_.max_used_percent;
     r.fs.max_inodes_used_percent = fs_max_.max_inodes_used_percent;
     r.fs.present                 = fs_max_.present;

@@ -90,6 +90,8 @@ void one_record(const uint8_t* p, size_t n) {
         back.jails.insert(back.jails.end(), part.jails.begin(), part.jails.end());
         back.datasets.insert(back.datasets.end(), part.datasets.begin(), part.datasets.end());
         back.gpus.insert(back.gpus.end(), part.gpus.begin(), part.gpus.end());
+        back.zpools.insert(back.zpools.end(), part.zpools.begin(), part.zpools.end());
+        back.vdevs.insert(back.vdevs.end(), part.vdevs.begin(), part.vdevs.end());
     }
     assert(back.rows() == t.rows());
     for (size_t i = 0; i < t.disks.size(); ++i) {
@@ -126,6 +128,21 @@ void one_record(const uint8_t* p, size_t n) {
         assert(std::strcmp(back.gpus[i].uuid, t.gpus[i].uuid) == 0);
         assert(back.gpus[i].memory_total == t.gpus[i].memory_total);
         assert(back.gpus[i].memory_used == t.gpus[i].memory_used);
+    }
+    for (size_t i = 0; i < t.zpools.size(); ++i) {
+        const budyk_zpool_c &x = back.zpools[i], &y = t.zpools[i];
+        assert(std::strcmp(x.name, y.name) == 0 && std::strcmp(x.state, y.state) == 0);
+        assert(x.found == y.found && x.disks == y.disks && x.disks_unhealthy == y.disks_unhealthy);
+        assert(x.size == y.size && x.allocated == y.allocated && x.free == y.free && x.errors == y.errors);
+        assert(x.read_bytes_per_sec == y.read_bytes_per_sec && x.write_bytes_per_sec == y.write_bytes_per_sec);
+    }
+    for (size_t i = 0; i < t.vdevs.size(); ++i) {
+        const budyk_vdev_c &x = back.vdevs[i], &y = t.vdevs[i];
+        assert(std::strcmp(x.name, y.name) == 0 && std::strcmp(x.state, y.state) == 0);
+        assert(x.depth == y.depth && x.leaf == y.leaf && x.size == y.size && x.allocated == y.allocated);
+        assert(x.read_bytes_per_sec == y.read_bytes_per_sec && x.write_bytes_per_sec == y.write_bytes_per_sec);
+        assert(x.read_errors == y.read_errors && x.write_errors == y.write_errors);
+        assert(x.checksum_errors == y.checksum_errors);
     }
     for (size_t i = 0; i < t.datasets.size(); ++i) {
         assert(std::strcmp(back.datasets[i].name, t.datasets[i].name) == 0);

@@ -398,7 +398,9 @@ int main() {
         Sample s{};
         s.timestamp_nanos = 800 * kSec;
         s.level = static_cast<Level>(kFirstCustomLevel);
-        s.groups = kGroupCpu | kGroupZfs | kGroupDisk | kGroupGpu;
+        s.groups = kGroupCpu | kGroupZfs | kGroupDisk | kGroupGpu | kGroupZpool;
+        s.zpool.present = true; s.zpool.count = 2; s.zpool.disks = 5; s.zpool.disks_unhealthy = 1;
+        s.zpool.max_used_percent = 81.5; s.zpool.write_bytes_per_sec = 12; s.zpool.errors = 3;
         s.cpu.total_percent = std::numeric_limits<double>::quiet_NaN();
         s.cpu.user_percent = std::numeric_limits<double>::infinity();
         s.cpu.system_percent = -std::numeric_limits<double>::infinity();
@@ -407,7 +409,25 @@ int main() {
         s.zfs.datasets = 2; s.zfs.write_bytes_per_sec = 1048576; s.zfs.reads_per_sec = 2.5;
         s.gpu.present = true; s.gpu.count = 2; s.gpu.max_util_percent = 97; s.gpu.power_watts = 65.5;
         s.gpu.max_celsius = 81; s.gpu.memory_used = 2048;
-        d->collected = kDetailCores | kDetailDisks | kDetailPools | kDetailDatasets | kDetailGpus;
+        d->collected = kDetailCores | kDetailDisks | kDetailPools | kDetailDatasets | kDetailGpus |
+                       kDetailZpools | kDetailVdevs;
+        d->nzpools = 2;
+        d->zpools[0] = budyk_zpool_c{};
+        std::strcpy(d->zpools[0].name, "tank");
+        d->zpools[0].found = BUDYK_ZPOOL_ALL;
+        d->zpools[0].size = 1000; d->zpools[0].allocated = 250; d->zpools[0].free = 750;
+        d->zpools[0].fragmentation_percent = 7; d->zpools[0].errors = 4;
+        d->zpools[1] = budyk_zpool_c{};
+        std::strcpy(d->zpools[1].name, "gone");
+        d->nvdevs = 2;
+        d->vdevs[0] = budyk_vdev_c{};
+        std::strcpy(d->vdevs[0].name, "tank/mirror-0");
+        std::strcpy(d->vdevs[0].state, "ONLINE");
+        d->vdevs[0].read_bytes_per_sec = 77;
+        d->vdevs[1] = budyk_vdev_c{};
+        std::strcpy(d->vdevs[1].name, "tank//var/d \"0\"");
+        std::strcpy(d->vdevs[1].state, "FAULTED");
+        d->vdevs[1].checksum_errors = 5;
         d->ngpus = 2;
         d->gpus[0] = budyk_gpu_c{};
         std::strcpy(d->gpus[0].name, "Tesla \"T4\"");
@@ -480,6 +500,17 @@ int main() {
         assert(has(t, "budyk_last_read_timestamp_seconds{group=\"zfs.datasets\"} 800.000"));
         assert(has(t, "budyk_group_present{group=\"zfs\"} 1"));
         assert(has(t, "budyk_group_present{group=\"gpu\"} 1"));
+        assert(has(t, "budyk_group_present{group=\"zpool\"} 1"));
+        assert(has(t, "budyk_zpools 2") && has(t, "budyk_zpools_disks_unhealthy 1"));
+        assert(has(t, "budyk_zpools_max_used_percent 81.5") && has(t, "budyk_zpools_errors 3"));
+        assert(has(t, "budyk_zpool_allocated_bytes{pool=\"tank\"} 250"));
+        assert(has(t, "budyk_zpool_fragmentation_percent{pool=\"tank\"} 7"));
+        assert(has(t, "budyk_zpool_errors{pool=\"tank\"} 4"));
+        assert(!mentions(t, "{pool=\"gone\"}"));                // told nothing: no series
+        assert(has(t, "budyk_zpool_vdev_read_bytes_per_second{pool=\"tank\",vdev=\"mirror-0\"} 77"));
+        assert(has(t, "budyk_zpool_vdev_state{pool=\"tank\",vdev=\"/var/d \\\"0\\\"\",state=\"FAULTED\"} 1"));
+        assert(has(t, "budyk_zpool_vdev_online{pool=\"tank\",vdev=\"mirror-0\"} 1"));
+        assert(has(t, "budyk_zpool_vdev_checksum_errors{pool=\"tank\",vdev=\"/var/d \\\"0\\\"\"} 5"));
         assert(has(t, "budyk_gpus 2") && has(t, "budyk_gpu_max_utilization_percent 97"));
         assert(has(t, "budyk_gpus_power_watts 65.5") && has(t, "budyk_gpus_memory_used_bytes 2048"));
         assert(has(t, "budyk_gpu_info{gpu=\"0\",name=\"Tesla \\\"T4\\\"\",uuid=\"GPU-a\"} 1"));
@@ -503,7 +534,7 @@ int main() {
         s.groups = kGroupsAll;
         s.entropy.present = s.thermal.present = s.tcp.present = s.udp.present = true;
         s.icmp.present = s.fs.present = s.clock.present = s.cgroup.present = true;
-        s.zfs.present = s.jails.present = s.gpu.present = true;
+        s.zfs.present = s.jails.present = s.gpu.present = s.zpool.present = true;
         s.self_.rss_bytes = 1;
         d->collected = kDetailAll;
         d->ncores = BUDYK_MAX_CORES;
@@ -540,6 +571,14 @@ int main() {
             d->gpus[i] = budyk_gpu_c{};
             d->gpus[i].index = i;
             d->gpus[i].found = BUDYK_GPU_ALL;
+        }
+        d->nzpools = d->nvdevs = BUDYK_MAX_ENTITIES;
+        for (uint32_t i = 0; i < BUDYK_MAX_ENTITIES; ++i) {
+            d->zpools[i] = budyk_zpool_c{};
+            d->zpools[i].found = BUDYK_ZPOOL_ALL;
+            std::snprintf(d->zpools[i].name, sizeof(d->zpools[i].name), "p%u", i);
+            d->vdevs[i] = budyk_vdev_c{};
+            std::snprintf(d->vdevs[i].name, sizeof(d->vdevs[i].name), "p/d%u", i);
         }
         big.update(s, d.get());
         MetricsInfo info;

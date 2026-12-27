@@ -294,6 +294,20 @@ than every
 left out and the log says why. Under the systemd unit it needs
 .BR PrivateDevices=no .
 .PP
+With
+.B collection.zpool.enabled
+each ZFS pool's space, and each of its vdevs' state, I/O and errors
+(OpenZFS 2.2 and later), are read by running
+.BR zpool (8)
+.RB ( collection.zpool.zpool_path )
+in the same way, no more often than every
+.B collection.zpool.interval
+(30 seconds). It needs no root; under the systemd unit it needs
+.BR PrivateDevices=no ,
+as
+.I /dev/zfs
+is hidden there.
+.PP
 A record that reached its slot before a crash but not the index is
 counted in when the daemon starts again (and by
 .BR "budyk fsck \-\-repair" ),

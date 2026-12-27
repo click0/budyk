@@ -1887,6 +1887,88 @@ int main() {
         e.shutdown();
     }
 
+    // N+7c4. zpool: the totals, the pools by name and the vdevs by
+    //        `pool/vdev`; what zpool does not tell is nil, and back to nil
+    //        on the tick it stops telling it.
+    {
+        LuaEngine e;
+        assert(e.init(false) == 0);
+        assert(e.load_string(
+            "watch('all', { cooldown = 0, action = 'log', when = function()\n"
+            "  local t, x = zpool.pools.tank, zpool.pools.x\n"
+            "  local m, a = zpool.vdevs['tank/mirror-0'], zpool.vdevs['tank/sda']\n"
+            "  return zpool.present and zpool.count == 2 and zpool.disks == 5 and zpool.disks_unhealthy == 1\n"
+            "     and zpool.max_used_percent == 81.5 and zpool.max_fragmentation_percent == 12\n"
+            "     and zpool.size == 1000 and zpool.allocated == 600 and zpool.free == 400\n"
+            "     and zpool.read_bytes_per_sec == 11 and zpool.write_bytes_per_sec == 12\n"
+            "     and zpool.reads_per_sec == 1.5 and zpool.writes_per_sec == 2.5 and zpool.errors == 3\n"
+            "     and t.state == 'DEGRADED' and not t.online and t.used_percent == 25\n"
+            "     and t.size == 1000 and t.allocated == 250 and t.free == 750\n"
+            "     and t.fragmentation_percent == 7 and t.disks == 2 and t.disks_unhealthy == 1\n"
+            "     and t.read_bytes_per_sec == 10 and t.write_bytes_per_sec == 20\n"
+            "     and t.reads_per_sec == 0.5 and t.writes_per_sec == 1.25 and t.errors == 4\n"
+            "     and x.online and x.size == nil and x.used_percent == nil and x.errors == nil\n"
+            "     and x.fragmentation_percent == nil and x.disks == nil and x.reads_per_sec == nil\n"
+            "     and m.depth == 0 and not m.leaf and m.size == 1000 and m.allocated == 250\n"
+            "     and m.online and a.leaf and a.depth == 1 and a.size == 5 and a.allocated == nil\n"
+            "     and a.state == 'FAULTED' and not a.online and a.read_bytes_per_sec == 6\n"
+            "     and a.write_bytes_per_sec == 7 and a.reads_per_sec == 0.75 and a.writes_per_sec == 0.25\n"
+            "     and a.read_errors == 1 and a.write_errors == 2 and a.checksum_errors == 3\n"
+            "end })\n"
+            "watch('silent', { cooldown = 0, action = 'log', when = function()\n"
+            "  local n = 0\n"
+            "  for name, p in pairs(zpool.pools) do if p.used_percent == nil then n = n + 1 end end\n"
+            "  return n == 2\n"
+            "end })\n"
+            "watch('vdevs', { cooldown = 0, action = 'log', when = function()\n"
+            "  return zpool.vdevs['tank/sda'] == nil\n"
+            "end })\n") == 0);
+        Sample x = mk(10, 50, 0, 0);
+        x.zpool.present = true;           x.zpool.count = 2;
+        x.zpool.disks = 5;                x.zpool.disks_unhealthy = 1;
+        x.zpool.max_used_percent = 81.5;  x.zpool.max_fragmentation_percent = 12;
+        x.zpool.size = 1000;              x.zpool.allocated = 600;
+        x.zpool.free = 400;               x.zpool.errors = 3;
+        x.zpool.read_bytes_per_sec = 11;  x.zpool.write_bytes_per_sec = 12;
+        x.zpool.reads_per_sec = 1.5;      x.zpool.writes_per_sec = 2.5;
+        std::unique_ptr<budyk_detail_c> d(new budyk_detail_c());
+        d->collected = kDetailZpools | kDetailVdevs;
+        d->nzpools = 2;
+        budyk_zpool_c& t = d->zpools[0];
+        std::snprintf(t.name, sizeof(t.name), "tank");
+        std::snprintf(t.state, sizeof(t.state), "DEGRADED");
+        t.found = BUDYK_ZPOOL_ALL;
+        t.size = 1000; t.allocated = 250; t.free = 750; t.fragmentation_percent = 7;
+        t.disks = 2; t.disks_unhealthy = 1; t.errors = 4;
+        t.read_bytes_per_sec = 10; t.write_bytes_per_sec = 20; t.reads_per_sec = 0.5; t.writes_per_sec = 1.25;
+        std::snprintf(d->zpools[1].name, sizeof(d->zpools[1].name), "x");
+        std::snprintf(d->zpools[1].state, sizeof(d->zpools[1].state), "ONLINE");
+        d->nvdevs = 2;
+        std::snprintf(d->vdevs[0].name, sizeof(d->vdevs[0].name), "tank/mirror-0");
+        std::snprintf(d->vdevs[0].state, sizeof(d->vdevs[0].state), "ONLINE");
+        d->vdevs[0].size = 1000; d->vdevs[0].allocated = 250;
+        budyk_vdev_c& a = d->vdevs[1];
+        std::snprintf(a.name, sizeof(a.name), "tank/sda");
+        std::snprintf(a.state, sizeof(a.state), "FAULTED");
+        a.depth = 1; a.leaf = 1; a.size = 5; a.allocated = 5;
+        a.read_bytes_per_sec = 6; a.write_bytes_per_sec = 7; a.reads_per_sec = 0.75; a.writes_per_sec = 0.25;
+        a.read_errors = 1; a.write_errors = 2; a.checksum_errors = 3;
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[0].last_error.empty() && e.rules()[0].last_skip.empty());
+        t.found = BUDYK_ZPOOL_VDEVS;                             // the item's table is reused
+        d->nvdevs = 1;
+        assert(e.eval_tick(x, d.get()) == 2);                    // 'silent' and 'vdevs'
+        assert(e.rules()[1].last_error.empty());
+        d->collected = kDetailZpools;
+        assert(e.eval_tick(x, d.get()) == 1);
+        assert(e.rules()[2].last_skip.find("zpool.vdevs is not collected at this level") !=
+               std::string::npos);
+        clear_groups(&x, kGroupZpool);
+        assert(e.eval_tick(x, d.get()) == 0);
+        assert(e.rules()[0].last_skip.find("is not collected at this level") != std::string::npos);
+        e.shutdown();
+    }
+
     // N+7d. jails: their count and what their processes use, each jail
     //       by name in jails.list (jid, hostname, path, vnet, processes,
     //       cpu_percent, rss_bytes) where the level lists them; a

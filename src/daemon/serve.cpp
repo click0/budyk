@@ -8,6 +8,7 @@
 #include "daemon/collect.h"
 #include "daemon/gpu_reader.h"
 #include "daemon/router.h"
+#include "daemon/zpool_reader.h"
 #include "hot_buffer/hot_buffer.h"
 #include "rules/alert.h"
 #include "rules/lua_engine.h"
@@ -485,7 +486,8 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     // hot_mtx too.
     budyk::MetricsSnapshot metrics_snap;
 
-    std::unique_ptr<budyk::GpuReader> gpu;
+    std::unique_ptr<budyk::GpuReader>   gpu;
+    std::unique_ptr<budyk::ZpoolReader> zpool;
     {
         uint32_t lists  = cfg.scheduler.l1_metrics.detail | cfg.scheduler.l2_metrics.detail |
                           cfg.scheduler.l3_metrics.detail;
@@ -511,6 +513,21 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             }
         }
         collect_ctx.gpu = gpu.get();
+        if (cfg.zpool_enabled && (groups & budyk::kGroupZpool) == 0) {
+            std::fprintf(stderr, "budyk serve: collection.zpool is on, but no level's metrics have "
+                                 "zpool: the pools are not read by it\n");
+        } else if (cfg.zpool_enabled) {
+            zpool.reset(new budyk::ZpoolReader(cfg.zpool_path, cfg.zpool_interval_sec));
+            if (const int rc = zpool->start(); rc != 0) {
+                std::fprintf(stderr, "budyk serve: cannot start the thread that runs zpool: %s; "
+                                     "no zpool group\n", std::strerror(-rc));
+                zpool.reset();
+            } else {
+                std::fprintf(stderr, "budyk serve: the ZFS pools are read by %s, every %d s at most\n",
+                             cfg.zpool_path, cfg.zpool_interval_sec);
+            }
+        }
+        collect_ctx.zpool = zpool.get();
     }
 
     budyk::Scheduler sched(cfg.scheduler);
@@ -1097,6 +1114,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
             collect_ctx.last_groups = 0;
             collect_ctx.last_detail = 0;
             if (gpu) gpu->expect(0);
+            if (zpool) zpool->expect(0);
             const int idle_ms = warm.cap_sleep_ms(sched.interval_ms(collect_at), now_realtime_ns(),
                                                   kMinWakeGapMs);
             // The watched files are read on this tick too, and on each
@@ -1236,12 +1254,13 @@ int cmd_serve(int argc, char* argv[], const char* version) {
         const int sleep_ms = warm.cap_sleep_ms(
             budyk::sleep_left_ms(sched.interval_ms(next), now_monotonic_ns() - tick_mono_ns),
             now_realtime_ns(), kMinWakeGapMs);
-        // nvidia-smi runs before the tick that reads the GPUs, not in it.
-        if (gpu) {
-            const bool     reads = (sched.metrics(next).groups & budyk::kGroupGpu) != 0;
-            const uint64_t in_ms = static_cast<uint64_t>(sleep_ms > 0 ? sleep_ms : 0);
-            gpu->expect(reads ? now_monotonic_ns() + in_ms * kNsPerMs : 0);
-        }
+        // nvidia-smi and zpool run before the tick that reads their group,
+        // not in it.
+        const uint32_t next_groups = sched.metrics(next).groups;
+        const uint64_t next_ns = now_monotonic_ns() +
+                                 static_cast<uint64_t>(sleep_ms > 0 ? sleep_ms : 0) * kNsPerMs;
+        if (gpu)   gpu->expect((next_groups & budyk::kGroupGpu) != 0 ? next_ns : 0);
+        if (zpool) zpool->expect((next_groups & budyk::kGroupZpool) != 0 ? next_ns : 0);
         {
             const uint64_t tick_ms    = (now_monotonic_ns() - tick_mono_ns) / 1000000ULL;
             const uint64_t collect_ms = (collected_mono_ns - collect_ctx.mono_now_ns) / 1000000ULL;
@@ -1285,6 +1304,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
     ws.close_all();
     if (suggester) suggester->stop();   // a run under way: its child killed
     if (gpu) gpu->stop(budyk::GpuReader::kDefaultGraceMs);
+    if (zpool) zpool->stop(budyk::ZpoolReader::kDefaultGraceMs);
     // Queued alerts get a few seconds to go out and a running exec()
     // child a moment to finish; then the rest is cancelled, so a stuck
     // channel or command cannot hold the stop.
