@@ -32,6 +32,20 @@ static double rate(uint64_t now, uint64_t prev, uint64_t dns) {
     return (double)(now - prev) * 1.0e9 / (double)dns;
 }
 
+/* Where field `f` of `type` ends. */
+#define FIELD_END(type, f) (offsetof(type, f) + sizeof(((type*)0)->f))
+
+int budyk_freebsd_read_stats(const char* name, void* out, size_t size, size_t need) {
+    if (name == NULL || out == NULL) return -EINVAL;
+    memset(out, 0, size);
+    uint64_t raw[512];   /* struct tcpstat has 123 to 125 */
+    size_t   len = sizeof(raw);
+    if (sysctlbyname(name, raw, &len, NULL, 0) != 0) return -errno;
+    if (len < need) return -EPROTO;
+    memcpy(out, raw, len < size ? len : size);
+    return 0;
+}
+
 /* struct icmpstat's fields by their place among its u_longs. */
 #define ICMP_FIELD(f) (offsetof(struct icmpstat, f) / sizeof(u_long))
 #define ICMP_FIELDS   (sizeof(struct icmpstat) / sizeof(u_long))
@@ -103,10 +117,11 @@ int budyk_collect_netstat_freebsd(budyk_netstat_ctx_c* ctx, budyk_sample_c* s) {
     memset(&s->udp, 0, sizeof(s->udp));
     memset(&s->icmp, 0, sizeof(s->icmp));
 
+    /* tcps_rcvshort and udps_opackets: the last of the fields read. */
     struct tcpstat tcps;
-    size_t len = sizeof(tcps);
-    memset(&tcps, 0, sizeof(tcps));
-    const int tcp_ok = sysctlbyname("net.inet.tcp.stats", &tcps, &len, NULL, 0) == 0;
+    const int tcp_rc = budyk_freebsd_read_stats("net.inet.tcp.stats", &tcps, sizeof(tcps),
+                                                FIELD_END(struct tcpstat, tcps_rcvshort));
+    const int tcp_ok = tcp_rc == 0;
 
     uint64_t states[TCP_NSTATES];
     size_t   slen = sizeof(states);
@@ -114,9 +129,8 @@ int budyk_collect_netstat_freebsd(budyk_netstat_ctx_c* ctx, budyk_sample_c* s) {
     const int states_ok = sysctlbyname("net.inet.tcp.states", states, &slen, NULL, 0) == 0;
 
     struct udpstat udps;
-    len = sizeof(udps);
-    memset(&udps, 0, sizeof(udps));
-    const int udp_ok = sysctlbyname("net.inet.udp.stats", &udps, &len, NULL, 0) == 0;
+    const int udp_ok = budyk_freebsd_read_stats("net.inet.udp.stats", &udps, sizeof(udps),
+                                                FIELD_END(struct udpstat, udps_opackets)) == 0;
 
     /* The kernel copies out a uint64_t counter for each u_long of a
      * 64-bit kernel's struct icmpstat, which is room for all of them:
@@ -125,7 +139,7 @@ int budyk_collect_netstat_freebsd(budyk_netstat_ctx_c* ctx, budyk_sample_c* s) {
      * gave a 32-bit one's pairs of fields as single fields.
      * budyk_freebsd_icmp_totals() reads either. */
     uint64_t icmpc[ICMP_FIELDS];
-    len = sizeof(icmpc);
+    size_t   len = sizeof(icmpc);
     memset(icmpc, 0, sizeof(icmpc));
     budyk_icmp_totals_c icmpt;
     memset(&icmpt, 0, sizeof(icmpt));
@@ -202,5 +216,5 @@ int budyk_collect_netstat_freebsd(budyk_netstat_ctx_c* ctx, budyk_sample_c* s) {
     ctx->icmp_in_unreach   = iunr;
     ctx->prev_ns           = s->timestamp_nanos;
     ctx->has_prev          = 1;
-    return tcp_ok || udp_ok || icmp_ok ? 0 : -errno;
+    return tcp_ok || udp_ok || icmp_ok ? 0 : tcp_rc;
 }

@@ -190,6 +190,16 @@ else:
     ok("TCP established: no ss(8) here, not checked")
 if est is not None:
     check("TCP established", s["tcp"]["established"], est, 3)
+# This script's own requests are segments: none counted is no counters
+# read (a build for FreeBSD 14.5 had none on 15.x).
+def segments():
+    t = newest()[0]["tcp"]
+    return t["in_segments_per_sec"], t["out_segments_per_sec"]
+deadline = time.time() + 5
+while min(segments()) <= 0 and time.time() < deadline:
+    time.sleep(0.2)
+got = segments()
+(ok if min(got) > 0 else bad)("TCP segments: %.1f in, %.1f out a second" % got)
 
 # --- Filesystems -------------------------------------------------------------
 dfmounts = {l.split()[-1] for l in run("df", "-P", "-k").splitlines()[1:]}

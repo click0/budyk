@@ -640,6 +640,12 @@ The gates a local build does not show:
   `kRootKeys` and its sections in `config.cpp` as well: one it does not
   list is reported as unknown (a typo used to be ignored without a
   word); `test_config` loads `config.example.yaml` and expects silence.
+- A FreeBSD kernel struct read by sysctl may be longer on the kernel
+  budyk runs on than in the headers it was built with (the release's
+  14.5 files, amd64 and aarch64, on 15.x): a counters' struct goes through
+  `budyk_freebsd_read_stats()`, which takes any length with the fields
+  read, not `sysctlbyname()` into the struct (ENOMEM). CI runs
+  `test_freebsd_collector` built for 14.5 on 15.x.
 - Every descriptor is close-on-exec, short-lived ones too: `fopen(path,
   "re")` / `"we"`, `O_CLOEXEC`, `SOCK_CLOEXEC`, `mkostemp(..., O_CLOEXEC)`
   (worker threads fork while the main thread has a file open).

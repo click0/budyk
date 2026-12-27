@@ -259,8 +259,8 @@ release's `MANIFEST`, and puts in its `usr/local` the static libyaml, Lua
 and Argon2 of budyk-static-deps, checked against the SHA-256
 `cmake/static-deps.sh` pins. A binary built for 14.5
 runs on later 14.x and on 15.x. The tests are built but run only on
-FreeBSD; CI runs the smoke scripts with the cross-compiled amd64 binary on
-FreeBSD 15.1 and 15.2.
+FreeBSD; CI runs the collectors' unit test and the smoke scripts with the
+cross-compiled amd64 binary on FreeBSD 15.1 and 15.2.
 
 ### Running as a service
 

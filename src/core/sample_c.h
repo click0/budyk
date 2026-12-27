@@ -1124,6 +1124,15 @@ char budyk_freebsd_proc_counted_state(int stat, long tdflags, int p_system);
  *  down), and listed the export as local. */
 struct statfs;
 int budyk_freebsd_mount_hidden(const struct statfs* list, int n, int i);
+/** The counters of `name` (net.inet.tcp.stats, net.inet.udp.stats) into
+ *  `out`, `size` bytes, the struct of the headers budyk was built with.
+ *  The running kernel's may be longer: struct tcpstat has 984 bytes on
+ *  FreeBSD 14.5 and 1000 on 15.1 and 15.2, and a read into the shorter
+ *  one fails (ENOMEM), so a budyk built on 14.5 had no TCP group on 15.x.
+ *  What both have is taken; the fields budyk reads, in the first `need`
+ *  bytes, have the same places on all three. 0; -EPROTO when the kernel
+ *  has less than `need` bytes; -EINVAL for a null pointer; -errno. */
+int budyk_freebsd_read_stats(const char* name, void* out, size_t size, size_t need);
 /** The ICMP group's counts, cumulative, as budyk_freebsd_icmp_totals()
  *  reads them. */
 typedef struct budyk_icmp_totals_c {

@@ -4,7 +4,8 @@ name: FreeBSD Build (full)
 # (shared, as addons/freebsd/Makefile builds it) and the release one
 # (static, as release.yml ships it), plus the smoke scripts against the
 # static binary and, on 15.x, against the amd64 binary cross-compiled on
-# the Linux host (cmake/toolchains/); then the port itself, built by the
+# the Linux host for 14.5 (cmake/toolchains/), the collectors' unit test
+# built with it run there too; then the port itself, built by the
 # ports framework, packaged, installed and started as a service
 # (addons/freebsd/test-port.sh). 15.x's VMs are rebooted with RACCT on
 # (kern.racct.enable=1, a loader tunable) and 14.5's left with it off:
@@ -57,7 +58,9 @@ jobs:
       # The amd64 binary cross-compiled on this Linux host against the
       # sysroot of 14.5, the oldest supported 14.x (cmake/toolchains/), for
       # the smoke scripts on 15.x below: what an upgraded host runs. The
-      # sysroot and the build tree stay out of the directory the VM gets.
+      # collectors' unit test with it: it shows a kernel struct that grew
+      # since 14.5, as struct tcpstat has. The sysroot and the build tree
+      # stay out of the directory the VM gets.
       - name: Cross-compile for FreeBSD amd64 on the Linux host
         if: startsWith(matrix.freebsd-version, '15.')
         run: |
@@ -68,10 +71,12 @@ jobs:
           cmake -B "$RUNNER_TEMP/build-cross" \
             --toolchain cmake/toolchains/freebsd-amd64.cmake \
             -DFREEBSD_SYSROOT="$RUNNER_TEMP/sysroot" \
-            -DBUILD_TESTS=OFF \
+            -DBUILD_TESTS=ON \
             -DENABLE_WERROR=ON
-          cmake --build "$RUNNER_TEMP/build-cross" -j"$(nproc)"
+          cmake --build "$RUNNER_TEMP/build-cross" -j"$(nproc)" \
+            --target budyk test_freebsd_collector
           cp "$RUNNER_TEMP/build-cross/src/budyk" budyk-cross
+          cp "$RUNNER_TEMP/build-cross/tests/test_freebsd_collector" test-collector-cross
           file budyk-cross
 
       - name: Start a FreeBSD VM
@@ -207,6 +212,8 @@ jobs:
             echo "::group::Smoke tests (the binary cross-compiled on Linux for 14.5)"
             file budyk-cross
             ./budyk-cross version
+            ./test-collector-cross
+            sudo ./test-collector-cross
             tests/smoke/serve.sh ./budyk-cross
             tests/smoke/crash.sh ./budyk-cross
             tests/smoke/warm_grace.sh ./budyk-cross
@@ -217,6 +224,7 @@ jobs:
             tests/smoke/exec.sh ./budyk-cross
             tests/smoke/host_root.sh ./budyk-cross
             tests/smoke/detail.sh ./budyk-cross
+            tests/smoke/crosscheck.sh ./budyk-cross
             tests/smoke/zfs.sh ./budyk-cross
             tests/smoke/jails.sh ./budyk-cross
             tests/smoke/gpu.sh ./budyk-cross
