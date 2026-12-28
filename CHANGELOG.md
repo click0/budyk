@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] — 2026-12-28
+
+`GET /metrics` speaks OpenMetrics 1.0.0 to a scraper that asks for it, as
+Prometheus does, with the same series as before. The record format is
+0.9.1's: its rings are used as they are.
+
 ### Added
 
 - **OpenMetrics at `/metrics`.** A scraper whose `Accept` header asks for
@@ -3508,6 +3514,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.9.2]: https://github.com/click0/budyk/releases/tag/v0.9.2
 [0.9.1]: https://github.com/click0/budyk/releases/tag/v0.9.1
 [0.9.0]: https://github.com/click0/budyk/releases/tag/v0.9.0
 [0.8.23]: https://github.com/click0/budyk/releases/tag/v0.8.23
