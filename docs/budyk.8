@@ -207,7 +207,8 @@ the dashboard's history charts one device from them, and a click on
 the chart lists the top processes at that time.
 .PP
 .B GET /metrics
-serves the newest readings in Prometheus's text format: every group's
+serves the newest readings in Prometheus's text format, or in
+OpenMetrics' to a scraper whose Accept header asks for it: every group's
 totals, and each core, disk, interface, filesystem, ZFS pool and
 dataset and jail as a labelled series (when budyk runs as root, also a
 FreeBSD VNET jail's network traffic and, with

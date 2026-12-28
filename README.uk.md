@@ -140,9 +140,9 @@ budyk serve (один процес на сервер)
 - **Канали сповіщень:** ntfy, Discord, Telegram, e-mail через SMTP,
   SMS через Twilio, Slack, PagerDuty і власний вебхук (JSON).
 - **Експорт для Prometheus:** `GET /metrics` віддає кожне показання в
-  текстовому форматі Prometheus, з мітками для кожного ядра, диска,
-  інтерфейсу, файлової системи, пулу і jail; запит від scraper'а не
-  будить збирання.
+  текстовому форматі Prometheus або у форматі OpenMetrics, з мітками для
+  кожного ядра, диска, інтерфейсу, файлової системи, пулу і jail; запит
+  від scraper'а не будить збирання.
 - **Режим можливостей (FreeBSD):** `fsck`, `suggest-rules` і TUI
   читають кільця, відповідь LLM і відповіді демона в режимі
   можливостей capsicum: жоден шлях, з'єднання чи програма їм не
@@ -1063,14 +1063,22 @@ alert channel(s)» лічить лише канали, які можуть на�
 | `POST` | `/api/suggest` | так | запускає підказки правил за вікно `window` (типово `7d`, до року), лише з того самого origin: 202 або 409, поки йде попередній запуск |
 | `GET` | `/api/suggest` | так | як пройшов останній запуск: `state` (`none`, `running`, `done`, `failed`), `window`, `started`, `finished` (нс) і `result` (об'єкт `suggest-rules --json`) або `error` |
 | `GET` | `/api/ws` | так | живий потік через WebSocket |
-| `GET` | `/metrics` | токен | найновіші показання в текстовому форматі Prometheus (нижче) |
+| `GET` | `/metrics` | токен | найновіші показання в текстовому форматі Prometheus або OpenMetrics (нижче) |
 
 Стовпець «Вхід» діє лише тоді, коли `web.auth.enabled` має значення `true`.
 
 ### Prometheus
 
-`GET /metrics` віддає те, що budyk прочитав останнім, у текстовому
-форматі Prometheus (версія 0.0.4):
+`GET /metrics` віддає те, що budyk прочитав останнім, у форматі, який
+scraper просить у заголовку `Accept`:
+- **OpenMetrics (версія 1.0.0):** якщо заголовок називає
+  `application/openmetrics-text` і не надає переваги `text/plain`, як і
+  в самого Prometheus. У ньому є ще одиниця кожної родини метрик і
+  позначка кінця (`# EOF`), тож обірвану відповідь не сприймуть за повну.
+- **Текстовий формат Prometheus (версія 0.0.4):** в усіх інших випадках,
+  зокрема для `curl` і браузера.
+
+Ряди в обох однакові:
 - **Підсумки:** усіх груп, як-от `budyk_cpu_usage_percent`,
   `budyk_memory_available_bytes`, `budyk_disk_read_bytes_per_second` і
   `budyk_zfs_pools_unhealthy`.

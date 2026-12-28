@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **OpenMetrics at `/metrics`.** A scraper whose `Accept` header asks for
+  `application/openmetrics-text` (version 1.0.0) gets that format; the
+  others, `curl` and a browser get Prometheus's text format as before.
+  Prometheus itself asks for OpenMetrics, so it takes the new format
+  with no change to its config. The series keep their names and labels.
+  OpenMetrics adds each family's unit, the `counter` and `info` types by
+  its own rules, and `# EOF` at the end, so a scrape cut short is not
+  taken for a whole one.
+
 ## [0.9.1] — 2026-12-27
 
 Fixes for FreeBSD 15.x, and files built on FreeBSD 15.2. On 15.2 budyk

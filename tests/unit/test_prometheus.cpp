@@ -105,6 +105,80 @@ void validate(const std::string& text) {
     }
 }
 
+// OpenMetrics 1.0.0's own rules, on top of the text format's: each
+// family's TYPE, UNIT and HELP before its samples, the unit the end of
+// the family's name, no unescaped quote in a HELP, a counter's samples
+// named with _total and an info's with _info, `# EOF` last and once.
+void validate_openmetrics(const std::string& text) {
+    const std::string eof = "# EOF\n";
+    assert(text.size() >= eof.size() && text.compare(text.size() - eof.size(), eof.size(), eof) == 0);
+    std::set<std::string> families;
+    std::string family, type;
+    int counters = 0, infos = 0, units = 0;
+    size_t at = 0;
+    while (at < text.size() - eof.size()) {
+        const size_t nl = text.find('\n', at);
+        const std::string line = text.substr(at, nl - at);
+        at = nl + 1;
+        if (line.compare(0, 7, "# TYPE ") == 0) {
+            const size_t sp = line.find(' ', 7);
+            family = line.substr(7, sp - 7);
+            type   = line.substr(sp + 1);
+            assert(type == "gauge" || type == "counter" || type == "info");
+            assert(families.insert(family).second);
+            const bool total = family.size() > 6 && family.compare(family.size() - 6, 6, "_total") == 0;
+            assert(type != "counter" || !total);
+            assert(type != "info" || family.find("_info") == std::string::npos);
+            counters += type == "counter" ? 1 : 0;
+            infos    += type == "info" ? 1 : 0;
+            continue;
+        }
+        if (line.compare(0, 7, "# UNIT ") == 0) {
+            const size_t sp = line.find(' ', 7);
+            assert(line.substr(7, sp - 7) == family && type != "info");
+            const std::string tail = "_" + line.substr(sp + 1);
+            assert(family.size() > tail.size() &&
+                   family.compare(family.size() - tail.size(), tail.size(), tail) == 0);
+            ++units;
+            continue;
+        }
+        if (line.compare(0, 7, "# HELP ") == 0) {
+            assert(line.compare(7, family.size() + 1, family + " ") == 0);
+            assert(line.find('"') == std::string::npos && line.find('\\') == std::string::npos);
+            continue;
+        }
+        assert(line[0] != '#');
+        const std::string name = line.substr(0, line.find_first_of("{ "));
+        assert(name == family + (type == "counter" ? "_total" : type == "info" ? "_info" : ""));
+        if (type == "info") assert(line.compare(line.size() - 2, 2, " 1") == 0);
+    }
+    assert(infos >= 1);   // budyk_build
+    (void)counters; (void)units;
+}
+
+std::string samples_of(const std::string& text) {
+    std::string out;
+    size_t at = 0;
+    while (at < text.size()) {
+        const size_t nl = text.find('\n', at);
+        if (text[at] != '#') out.append(text, at, nl + 1 - at);
+        at = nl + 1;
+    }
+    return out;
+}
+
+// The text format, returned, with OpenMetrics' held to its own rules and
+// to the same samples: a scraper that takes the other format keeps its
+// series.
+std::string both(const MetricsSnapshot& m, const MetricsInfo& info) {
+    const std::string om = prometheus_text(m, info, MetricsFormat::OpenMetrics);
+    validate_openmetrics(om);
+    std::string text = prometheus_text(m, info);
+    assert(text.find("# EOF") == std::string::npos && text.find("# UNIT") == std::string::npos);
+    assert(samples_of(text) == samples_of(om));
+    return text;
+}
+
 std::string write_file(const std::string& content) {
     char path[] = "/tmp/budyk_token_XXXXXX";
     const int fd = mkstemp(path);
@@ -124,6 +198,48 @@ int main() {
         assert(prom_label_escape("x\xffy") == "x\xef\xbf\xbdy");          // U+FFFD
         assert(prom_label_escape("\xd0\xb1\xd1\x83") == "\xd0\xb1\xd1\x83");   // UTF-8 passes
         assert(prom_label_escape("") == "");
+    }
+
+    // 1b. The format a scraper asks for (Accept): OpenMetrics 1.0.0 where
+    //     it is named and text/plain is not wanted more.
+    {
+        const auto om = [](const char* accept) {
+            return metrics_format(accept) == MetricsFormat::OpenMetrics;
+        };
+        // Prometheus 3's and 2.4x's own headers, then an old one's, which
+        // names a version this does not write.
+        assert(om("application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.5,"
+                  "application/openmetrics-text;version=0.0.1;q=0.4,"
+                  "text/plain;version=1.0.0;escaping=allow-utf-8;q=0.3,"
+                  "text/plain;version=0.0.4;q=0.2,*/*;q=0.1"));
+        assert(om("application/openmetrics-text;version=1.0.0,"
+                  "application/openmetrics-text;version=0.0.1;q=0.75,text/plain;version=0.0.4;q=0.5,"
+                  "*/*;q=0.1"));
+        assert(!om("application/openmetrics-text; version=0.0.1,text/plain;version=0.0.4;q=0.5,*/*;q=0.1"));
+        // scrape_protocols with the text format first.
+        assert(!om("text/plain;version=0.0.4;q=0.6,application/openmetrics-text;version=1.0.0;q=0.5,*/*;q=0.4"));
+        // No header, curl, a browser, and wildcards.
+        assert(!om("") && !om("*/*") && !om("text/*") && !om("application/*"));
+        assert(!om("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"));
+        assert(om("application/openmetrics-text"));
+        assert(om(" Application/OpenMetrics-Text ; Version=\"1.0.0\" ; charset=utf-8 ; Q=0.7 , */* ; q=0.1 "));
+        // A wildcard wants the text at its q, unless text/plain is named.
+        assert(!om("application/openmetrics-text;q=0.5,*/*"));
+        assert(!om("application/openmetrics-text;q=0.5,text/*;q=0.6,*/*;q=0.1"));
+        assert(om("*/*,application/openmetrics-text;q=0.5,text/plain;q=0.1"));
+        assert(om("application/openmetrics-text;q=0.5,text/plain;q=0.5"));
+        // Refused, or a q that does not read.
+        assert(!om("application/openmetrics-text;q=0") && !om("application/openmetrics-text;q=0.000"));
+        assert(!om("application/openmetrics-text;q=2") && !om("application/openmetrics-text;q=1.001"));
+        assert(!om("application/openmetrics-text;q=x") && !om("application/openmetrics-text;q=0.1234"));
+        assert(!om("application/openmetrics-text;q=-1") && !om("application/openmetrics-text;q="));
+        assert(om("application/openmetrics-text;q=1.000") && om("application/openmetrics-text;q=0.001"));
+        // What is not a list of media ranges.
+        assert(!om(",,;;,=") && !om("\"application/openmetrics-text") && !om("\"\\"));
+        assert(!om("x;y=\"a,application/openmetrics-text\"") && om("x;y=\"a,b\",application/openmetrics-text"));
+        assert(std::string(prometheus_content_type(MetricsFormat::OpenMetrics)) ==
+               "application/openmetrics-text; version=1.0.0; charset=utf-8");
+        assert(std::string(prometheus_content_type()) == "text/plain; version=0.0.4; charset=utf-8");
     }
 
     // 2. The token in the Authorization header: Bearer in any case, the
@@ -196,7 +312,7 @@ int main() {
         MetricsSnapshot m;
         MetricsInfo info;
         info.version = "1.2.3";
-        const std::string t = prometheus_text(m, info);
+        const std::string t = both(m, info);
         validate(t);
         assert(has(t, "budyk_build_info{version=\"1.2.3\"} 1"));
         assert(!mentions(t, "budyk_collection_level") && !mentions(t, "budyk_last_read"));
@@ -253,7 +369,7 @@ int main() {
         info.version = "1.2.3";
         info.max_age_ns = 600 * kSec;
         info.now_ns = 110 * kSec;
-        const std::string t = prometheus_text(m, info);
+        const std::string t = both(m, info);
         validate(t);
         assert(has(t, "budyk_collection_level 2"));
         assert(has(t, "budyk_last_read_timestamp_seconds{group=\"cpu\"} 100.250"));
@@ -306,7 +422,7 @@ int main() {
         }
         d->jails[0].racct[BUDYK_RACCT_MEMORYUSE] = 4251648;
         m.update(s, d.get());
-        std::string t2 = prometheus_text(m, info);
+        std::string t2 = both(m, info);
         validate(t2);
         assert(has(t2, "budyk_jail_racct{jail=\"www\",resource=\"memoryuse\"} 4251648"));
         assert(has(t2, "budyk_jail_racct{jail=\"www\",resource=\"writeiops\"} 110"));
@@ -315,7 +431,7 @@ int main() {
         d->jails[0].racct_limit[BUDYK_RACCT_MEMORYUSE] = 268435456;
         d->jails[0].racct_limit[BUDYK_RACCT_PCPU] = 50;
         m.update(s, d.get());
-        t2 = prometheus_text(m, info);
+        t2 = both(m, info);
         validate(t2);
         assert(has(t2, "budyk_jail_racct_limit{jail=\"www\",resource=\"memoryuse\"} 268435456"));
         assert(has(t2, "budyk_jail_racct_limit{jail=\"www\",resource=\"pcpu\"} 50"));
@@ -331,7 +447,7 @@ int main() {
         d->jails[0].rx_packets_per_sec = 2.5;
         d->jails[0].tx_packets_per_sec = 1;
         m.update(s, d.get());
-        t2 = prometheus_text(m, info);
+        t2 = both(m, info);
         validate(t2);
         assert(has(t2, "budyk_jail_network_receive_bytes_per_second{jail=\"www\"} 1500"));
         assert(has(t2, "budyk_jail_network_transmit_bytes_per_second{jail=\"www\"} 64"));
@@ -355,7 +471,7 @@ int main() {
         MetricsInfo info;
         info.max_age_ns = 600 * kSec;
         info.now_ns = 401 * kSec;
-        std::string t = prometheus_text(m, info);
+        std::string t = both(m, info);
         validate(t);
         assert(has(t, "budyk_collection_level 1"));
         assert(has(t, "budyk_memory_available_percent 12.5"));
@@ -371,7 +487,7 @@ int main() {
         // 701 s on: cpu (600.75 s old) and its lists are left out, their
         // timestamps kept; mem (301 s) stays.
         info.now_ns = 701 * kSec;
-        t = prometheus_text(m, info);
+        t = both(m, info);
         validate(t);
         assert(!mentions(t, "budyk_cpu_usage_percent") && !mentions(t, "budyk_cpu_core_"));
         assert(!mentions(t, "budyk_filesystem_size_bytes") && !mentions(t, "budyk_jail_info"));
@@ -382,12 +498,12 @@ int main() {
 
         // No age: everything ever read is served.
         info.max_age_ns = 0;
-        t = prometheus_text(m, info);
+        t = both(m, info);
         assert(has(t, "budyk_cpu_usage_percent 12.5"));
         // A clock stepped back (now before the reading): served.
         info.max_age_ns = 600 * kSec;
         info.now_ns = 50 * kSec;
-        t = prometheus_text(m, info);
+        t = both(m, info);
         assert(has(t, "budyk_cpu_usage_percent 12.5"));
     }
 
@@ -480,7 +596,7 @@ int main() {
         MetricsInfo info;
         info.max_age_ns = 600 * kSec;
         info.now_ns = 800 * kSec;
-        const std::string t = prometheus_text(m, info);
+        const std::string t = both(m, info);
         validate(t);
         assert(has(t, "budyk_collection_level 4"));
         assert(has(t, "budyk_cpu_usage_percent NaN"));
@@ -606,7 +722,7 @@ int main() {
         big.update(s, d.get());
         MetricsInfo info;
         info.now_ns = 5 * kSec;
-        const std::string t = prometheus_text(big, info);
+        const std::string t = both(big, info);
         validate(t);
         assert(has(t, "budyk_cpu_core_usage_percent{cpu=\"1023\"} 1"));
         assert(has(t, "budyk_network_interface_up{interface=\"e255\"} 0"));

@@ -137,8 +137,9 @@ single dashboard that combines servers isn't part of budyk yet.
 - **Alert channels:** ntfy, Discord, Telegram, SMTP e-mail, Twilio SMS,
   Slack, PagerDuty and a webhook of your own (JSON).
 - **Prometheus export:** `GET /metrics` serves every reading in
-  Prometheus's text format, each core, disk, interface, filesystem,
-  pool and jail labelled; a scrape does not wake collection.
+  Prometheus's text format or in OpenMetrics', each core, disk,
+  interface, filesystem, pool and jail labelled; a scrape does not wake
+  collection.
 - **Capability mode (FreeBSD):** `fsck`, `suggest-rules` and the TUI
   read rings, an LLM's reply and the daemon's replies in capsicum's
   capability mode: no path, connection or program within reach.
@@ -1046,14 +1047,22 @@ line's "registered N alert channel(s)" counts channels that can send.
 | `POST` | `/api/suggest` | yes | starts the rule suggestions over `window` (`7d` by default, up to a year), same origin: 202, or 409 while a run goes on |
 | `GET` | `/api/suggest` | yes | how the last run went: `state` (`none`, `running`, `done`, `failed`), `window`, `started`, `finished` (ns), and `result` (`suggest-rules --json`'s object) or `error` |
 | `GET` | `/api/ws` | yes | WebSocket live stream |
-| `GET` | `/metrics` | token | the newest readings in Prometheus's text format (below) |
+| `GET` | `/metrics` | token | the newest readings in Prometheus's text format or OpenMetrics' (below) |
 
 "Auth" applies only when `web.auth.enabled` is `true`.
 
 ### Prometheus
 
-`GET /metrics` serves what budyk read last in Prometheus's text format
-(version 0.0.4):
+`GET /metrics` serves what budyk read last, in the format the scraper
+asks for in its `Accept` header:
+- **OpenMetrics (version 1.0.0):** where the header names
+  `application/openmetrics-text` and does not prefer `text/plain`, as
+  Prometheus's own does. It adds each family's unit and an end mark
+  (`# EOF`), so a scrape cut short is not taken for a whole one.
+- **Prometheus's text format (version 0.0.4):** otherwise, for `curl`
+  and a browser too.
+
+The series are the same in both:
 - **Totals:** every group's, such as `budyk_cpu_usage_percent`,
   `budyk_memory_available_bytes`, `budyk_disk_read_bytes_per_second`
   and `budyk_zfs_pools_unhealthy`.

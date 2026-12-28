@@ -10,10 +10,12 @@
 namespace budyk {
 
 /// @file
-/// The Prometheus export (`GET /metrics`): the text exposition format,
-/// version 0.0.4, of what budyk read last. A scrape does not make budyk
-/// collect; it is served each group's and each list's newest reading,
-/// and `budyk_last_read_timestamp_seconds` says when that was.
+/// The Prometheus export (`GET /metrics`): what budyk read last, in the
+/// text exposition format, version 0.0.4, or in OpenMetrics' own,
+/// version 1.0.0, whichever the scraper asks for; the series are the
+/// same in both. A scrape does not make budyk collect; it is served each
+/// group's and each list's newest reading, and
+/// `budyk_last_read_timestamp_seconds` says when that was.
 
 /// Every group's and list's newest reading, kept by the serve loop under
 /// the hot buffer's lock and copied for a scrape.
@@ -59,12 +61,29 @@ struct MetricsInfo {
     uint64_t now_ns     = 0;
 };
 
-/// The body of `GET /metrics`, for the content type
-/// prometheus_content_type().
-std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info);
+/// The formats of `GET /metrics`.
+enum class MetricsFormat : uint8_t {
+    Text,         ///< Prometheus's text format, 0.0.4
+    OpenMetrics,  ///< OpenMetrics' text format, 1.0.0
+};
 
-/// `text/plain; version=0.0.4; charset=utf-8`.
-const char* prometheus_content_type();
+/// The format to answer a request's Accept header with: OpenMetrics where
+/// it names `application/openmetrics-text` (version 1.0.0, or none given)
+/// and does not want `text/plain` more (by q; `text/*` and `*/*` count
+/// for it). The text format otherwise: without the header, for a wildcard
+/// alone (curl, a browser), for another version of OpenMetrics.
+MetricsFormat metrics_format(const std::string& accept);
+
+/// The body of `GET /metrics`, for the content type
+/// prometheus_content_type() of the same format. OpenMetrics says more:
+/// a counter's and an info's type, each family's unit, and the end
+/// (`# EOF`), so a scraper tells a cut-off body from a whole one.
+std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info,
+                            MetricsFormat format = MetricsFormat::Text);
+
+/// `text/plain; version=0.0.4; charset=utf-8`, or
+/// `application/openmetrics-text; version=1.0.0; charset=utf-8`.
+const char* prometheus_content_type(MetricsFormat format = MetricsFormat::Text);
 
 /// A label value as the format wants it: valid UTF-8 (a byte that does
 /// not start a well-formed sequence becomes U+FFFD), and `\`, `"` and a
