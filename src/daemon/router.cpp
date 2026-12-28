@@ -450,10 +450,12 @@ HttpHandler make_router(const RouterDeps& d) {
             info.version    = d.version;
             info.max_age_ns = d.metrics_max_age_ns;
             info.now_ns     = now_realtime_ns();
+            const budyk::MetricsFormat format = budyk::metrics_format(req.header("Accept"));
             budyk::HttpResponse r;
             r.status       = 200;
-            r.content_type = budyk::prometheus_content_type();
-            r.body         = budyk::prometheus_text(snap, info);
+            r.content_type = budyk::prometheus_content_type(format);
+            r.body         = budyk::prometheus_text(snap, info, format);
+            r.extra_headers.push_back({"Vary", "Accept"});
             return r;
         }
 

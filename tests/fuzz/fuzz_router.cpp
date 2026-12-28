@@ -102,6 +102,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     Daemon& d = (pick & 1) != 0 ? *locked : *open;
     const HttpResponse r = d.handler(req);
     assert(r.status >= 100 && r.status <= 599);
+    // /metrics in OpenMetrics' format ends in its mark, in the other has none.
+    if (r.status == 200 && req.path == "/metrics") {
+        const bool om  = r.content_type.compare(0, 28, "application/openmetrics-text") == 0;
+        const bool eof = r.body.size() >= 6 && r.body.compare(r.body.size() - 6, 6, "# EOF\n") == 0;
+        assert(om == eof);
+        (void)om; (void)eof;
+    }
     // A WebSocket upgrade's hijack takes a socket: not called here.
     return 0;
 }

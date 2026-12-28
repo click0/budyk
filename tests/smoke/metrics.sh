@@ -5,6 +5,8 @@
 #   - the text holds to the format Prometheus reads (each family's HELP
 #     and TYPE first, its samples together, the labels escaped, the
 #     values numbers, no series twice), and its readings to the API's;
+#   - a scraper that asks for OpenMetrics (Accept, as Prometheus does)
+#     gets it, held to that format's rules, with the same series;
 #   - a scrape is no client: an idle adaptive budyk scraped every second
 #     stays at L1, the readings as old as the L1 interval makes them,
 #     and L1's set has no lists, so neither has the text;
@@ -41,18 +43,40 @@ stop() {
 }
 
 # The format, as Prometheus parses it; prints the samples as JSON
-# (name, labels, value) for the checks after it.
+# (name, labels, value) for the checks after it. With `openmetrics` as
+# its argument, OpenMetrics 1.0.0: TYPE, UNIT and HELP, a counter's and
+# an info's family named without _total and _info, `# EOF` at the end.
 cat > "$DIR/parse.py" <<'EOF'
 import json, math, re, sys
 raw = sys.stdin.buffer.read()
 text = raw.decode("utf-8")                       # not UTF-8: an exception
 assert text.endswith("\n"), "the text does not end in a newline"
+om = sys.argv[1:] == ["openmetrics"]
+if om:
+    assert text.endswith("\n# EOF\n"), "no # EOF at the end: %r" % text[-40:]
+    text = text[:-len("# EOF\n")]
+types = ("gauge", "counter", "info") if om else ("gauge", "counter")
+tails = {"counter": "_total", "info": "_info"} if om else {}
 name_re = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
 lab_re = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\\n]|\\[\\"n])*)"')
 families, series, out = {}, set(), []
 current = None
 for line in text.split("\n")[:-1]:
     assert line, "an empty line"
+    if om and line.startswith("# TYPE "):
+        name, typ = line[7:].split(" ")
+        assert name_re.fullmatch(name) and name not in families and typ in types, line
+        assert typ == "gauge" or not name.endswith(tails[typ]), line
+        families[name] = typ
+        current = name
+        continue
+    if om and line.startswith("# UNIT "):
+        name, unit = line[7:].split(" ")
+        assert name == current and name.endswith("_" + unit) and families[name] != "info", line
+        continue
+    if om and line.startswith("# HELP "):
+        assert line[7:].split(" ", 1)[0] == current and '"' not in line and "\\" not in line, line
+        continue
     if line.startswith("# HELP "):
         name = line[7:].split(" ", 1)[0]
         assert name_re.fullmatch(name) and name not in families, "family %s twice" % name
@@ -61,13 +85,14 @@ for line in text.split("\n")[:-1]:
         continue
     if line.startswith("# TYPE "):
         name, typ = line[7:].split(" ")
-        assert name == current and typ in ("gauge", "counter"), line
+        assert name == current and typ in types, line
         families[name] = typ
         continue
     assert not line.startswith("#"), line
     m = name_re.match(line)
     name = m.group(0)
-    assert name == current and families[name] is not None, "%s out of its family" % name
+    assert current and families[current] is not None and \
+        name == current + tails.get(families[current], ""), "%s out of its family" % name
     rest = line[m.end():]
     labels = {}
     if rest.startswith("{"):
@@ -153,6 +178,11 @@ start "$DIR/always.yaml"
 sleep 3
 scrape "$DIR/always.json"
 curl -fs "$URL/api/samples?last=1" > "$DIR/samples.json"
+code=$(curl -s -o "$DIR/om.txt" -w '%{http_code} %{content_type}' -H "Accept: application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.5,text/plain;version=0.0.4;q=0.2,*/*;q=0.1" "$URL/metrics")
+[ "$code" = "200 application/openmetrics-text; version=1.0.0; charset=utf-8" ] ||
+    { echo "FAIL: /metrics as OpenMetrics: $code"; exit 1; }
+python3 "$DIR/parse.py" openmetrics < "$DIR/om.txt" > "$DIR/om.json" ||
+    { echo "FAIL: /metrics is not OpenMetrics"; exit 1; }
 python3 - "$DIR" <<'EOF'
 import json, sys
 d = sys.argv[1]
@@ -177,6 +207,11 @@ present = {r[1]["group"]: r[2] for r in rows if r[0] == "budyk_group_present"}
 assert present.get("jails") == (1 if sample["jails"]["present"] else 0)
 print("ok   at L3: %d cores, %d filesystems, %d interfaces, as the API has them; %d series"
       % (len(cores), len(mounts), len(ifaces), len(rows)))
+om = json.load(open(d + "/om.json"))
+key = lambda r: (r[0], tuple(sorted(r[1].items())))
+odd = sorted({key(r) for r in rows} ^ {key(r) for r in om})
+assert not odd, "series in one format alone: %s" % odd[:5]
+print("ok   OpenMetrics to a scraper that asks for it: the same %d series" % len(om))
 EOF
 stop
 

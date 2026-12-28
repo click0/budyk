@@ -271,7 +271,10 @@ the code still differ, the code wins and this file says how.
   a request's head is read by `http_take_head()` (`src/web/http_parse.h`),
   apart from the socket, so a fuzz target reaches it; the SPA is a string
   literal in `src/web/spa.cpp`. `GET /metrics` is the Prometheus text
-  format (`src/web/prometheus.cpp`) of `MetricsSnapshot`: each group's
+  format, or OpenMetrics 1.0.0 where the Accept header asks for it
+  (`metrics_format()`; the samples are the same lines in both: `Out`
+  writes only the families' headers and `# EOF` otherwise)
+  (`src/web/prometheus.cpp`) of `MetricsSnapshot`: each group's
   and list's newest reading (`copy_groups()`, the top processes left
   out), updated by the tick under the hot buffer's lock and copied for
   a scrape, which collects nothing, wakes nothing and is no client.
@@ -558,7 +561,8 @@ tests/smoke/zpool.sh build/src/budyk     # collection.zpool against a stand-in z
                                          # values, rates, history, no vdev properties, zfs's
                                          # failure and zpool's, no datasets
 tests/smoke/metrics.sh build/src/budyk   # /metrics: the format Prometheus reads, against
-                                         # the API; scrapes leave an idle budyk at L1;
+                                         # the API, and OpenMetrics with the same series;
+                                         # scrapes leave an idle budyk at L1;
                                          # the token with a password, too short a token
 tests/smoke/cli.sh build/src/budyk       # suggest-rules on the L1 / L2 rings, --json, its
                                          # write errors and --window; the TUI against a silent

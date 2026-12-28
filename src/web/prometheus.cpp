@@ -52,13 +52,51 @@ std::string label(const char* key, const std::string& value) {
     return out;
 }
 
+bool ends_with(const std::string& s, const char* tail) {
+    const size_t n = std::strlen(tail);
+    return s.size() > n && s.compare(s.size() - n, n, tail) == 0;
+}
+
+// The unit an OpenMetrics family's name ends in (the format wants the
+// two to agree); nullptr for a count, or a rate of one.
+const char* unit_of(const std::string& family) {
+    static const char* const kUnits[] = {
+        "_bytes_per_second", "_bytes", "_seconds", "_percent", "_celsius", "_watts", "_bits", "_ratio",
+    };
+    for (const char* u : kUnits) {
+        if (ends_with(family, u)) return u + 1;
+    }
+    return nullptr;
+}
+
 struct Out {
-    std::string s;
+    MetricsFormat format;
+    std::string   s;
+
+    explicit Out(MetricsFormat f) : format(f) {}
 
     // A family's header: the samples of one name go together, after it.
+    // `name` is the samples'. `type` is gauge, counter (a name that ends
+    // in _total) or info (one that ends in _info): OpenMetrics names
+    // those two families without the ending; the text format has no
+    // info, a gauge there. `help` has no `\`, `"` or newline.
     void family(const char* name, const char* type, const char* help) {
-        s.append("# HELP ").append(name).append(" ").append(help).append("\n");
-        s.append("# TYPE ").append(name).append(" ").append(type).append("\n");
+        if (format == MetricsFormat::Text) {
+            s.append("# HELP ").append(name).append(" ").append(help).append("\n");
+            s.append("# TYPE ").append(name).append(" ");
+            s.append(std::strcmp(type, "info") == 0 ? "gauge" : type).append("\n");
+            return;
+        }
+        std::string family(name);
+        const bool  info = std::strcmp(type, "info") == 0;
+        if (info || std::strcmp(type, "counter") == 0) {
+            const char* const tail = info ? "_info" : "_total";
+            if (ends_with(family, tail)) family.resize(family.size() - std::strlen(tail));
+        }
+        s.append("# TYPE ").append(family).append(" ").append(type).append("\n");
+        const char* const unit = info ? nullptr : unit_of(family);
+        if (unit != nullptr) s.append("# UNIT ").append(family).append(" ").append(unit).append("\n");
+        s.append("# HELP ").append(family).append(" ").append(help).append("\n");
     }
     void sample(const char* name, const std::string& labels, const std::string& value) {
         s.append(name);
@@ -86,6 +124,45 @@ std::vector<std::pair<std::string, const T*>> rows_of(const std::vector<T>& v, L
         rows.emplace_back(std::move(l), &x);
     }
     return rows;
+}
+
+// The part of `s` from `*at` up to the next `sep` outside a quoted
+// string; `*at` moves past it, to s.size() after the last.
+std::string next_part(const std::string& s, char sep, size_t* at) {
+    const size_t from = *at;
+    bool quoted = false;
+    size_t i = from;
+    for (; i < s.size(); ++i) {
+        if (quoted && s[i] == '\\') { ++i; continue; }
+        if (s[i] == '"') quoted = !quoted;
+        else if (s[i] == sep && !quoted) break;
+    }
+    if (i > s.size()) i = s.size();   // a backslash at the end
+    *at = i < s.size() ? i + 1 : i;
+    return s.substr(from, i - from);
+}
+
+std::string lower_trimmed(const std::string& s) {
+    const size_t a = s.find_first_not_of(" \t");
+    if (a == std::string::npos) return "";
+    std::string out = s.substr(a, s.find_last_not_of(" \t") + 1 - a);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+// A q value (RFC 9110 12.4.2: 0 to 1, up to three decimals) in
+// thousandths; 0, not wanted, for anything else.
+int quality(const std::string& v) {
+    if (v.empty() || v.size() > 5 || (v[0] != '0' && v[0] != '1')) return 0;
+    if (v.size() > 1 && v[1] != '.') return 0;
+    int out = v[0] == '1' ? 1000 : 0, unit = 100;
+    for (size_t i = 2; i < v.size(); ++i, unit /= 10) {
+        if (v[i] < '0' || v[i] > '9') return 0;
+        out += (v[i] - '0') * unit;
+    }
+    return out <= 1000 ? out : 0;
 }
 
 // One family over a list's rows.
@@ -126,7 +203,46 @@ void MetricsSnapshot::update(const Sample& s, const budyk_detail_c* d) {
     take(kDetailSpaces,     spaces, d->spaces, d->nspaces);
 }
 
-const char* prometheus_content_type() { return "text/plain; version=0.0.4; charset=utf-8"; }
+const char* prometheus_content_type(MetricsFormat format) {
+    return format == MetricsFormat::OpenMetrics
+               ? "application/openmetrics-text; version=1.0.0; charset=utf-8"
+               : "text/plain; version=0.0.4; charset=utf-8";
+}
+
+MetricsFormat metrics_format(const std::string& accept) {
+    int om = 0;                    // q, in thousandths
+    int text = 0, text_rank = 0;   // of the range that names text/plain best
+    size_t at = 0;
+    while (at < accept.size()) {
+        const std::string range = next_part(accept, ',', &at);
+        size_t p = 0;
+        const std::string type = lower_trimmed(next_part(range, ';', &p));
+        std::string version;
+        int q = 1000;
+        while (p < range.size()) {
+            const std::string param = next_part(range, ';', &p);
+            const size_t eq = param.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = lower_trimmed(param.substr(0, eq));
+            std::string value = lower_trimmed(param.substr(eq + 1));
+            if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+                value = value.substr(1, value.size() - 2);
+            }
+            if (key == "version") version = value;
+            if (key == "q")       q = quality(value);
+        }
+        if (type == "application/openmetrics-text") {
+            if ((version.empty() || version == "1.0.0") && q > om) om = q;
+            continue;
+        }
+        const int rank = type == "text/plain" && (version.empty() || version == "0.0.4") ? 3
+                         : type == "text/*" ? 2 : type == "*/*" ? 1 : 0;
+        if (rank == 0 || rank < text_rank) continue;
+        if (rank > text_rank || q > text) text = q;
+        text_rank = rank;
+    }
+    return om > 0 && om >= text ? MetricsFormat::OpenMetrics : MetricsFormat::Text;
+}
 
 std::string prom_label_escape(const std::string& s) {
     const std::string u = utf8_sanitize(s);
@@ -152,8 +268,8 @@ uint64_t metrics_max_age_ns(int l1_sec, int l2_sec, int l3_sec, int max_custom_m
     return 2u * ms * 1000000u;
 }
 
-std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
-    Out o;
+std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info, MetricsFormat format) {
+    Out o(format);
     o.s.reserve(16384 + m.cores.size() * 900 + (m.disks.size() + m.ifaces.size()) * 600 +
                 m.mounts.size() * 1500 + m.pools.size() * 300 + m.jails.size() * 1200 +
                 m.gpus.size() * 900 + m.zpools.size() * 1600 + m.vdevs.size() * 1000 +
@@ -168,7 +284,7 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
     };
     const auto list = [&](uint32_t bit) { return fresh(m.list_ns[bit_index(bit)]); };
 
-    o.family("budyk_build_info", "gauge", "The budyk that serves these metrics.");
+    o.family("budyk_build_info", "info", "The budyk that serves these metrics.");
     o.sample("budyk_build_info", label("version", info.version != nullptr ? info.version : ""), "1");
     if (m.level_ns != 0) {
         o.gauge("budyk_collection_level",
@@ -569,7 +685,7 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
         };
         const auto rows = with(0);
         if (!rows.empty()) {
-            o.family("budyk_gpu_info", "gauge", "A GPU's name and uuid: always 1.");
+            o.family("budyk_gpu_info", "info", "A GPU's name and uuid: always 1.");
             for (const auto& r : rows) {
                 o.sample("budyk_gpu_info",
                          r.first + "," + label("name", r.second->name) + "," + label("uuid", r.second->uuid),
@@ -722,7 +838,7 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
     if (list(kDetailJails)) {
         const auto rows = rows_of(m.jails, [](const budyk_jail_c& x) { return label("jail", x.name); });
         if (!rows.empty()) {
-            o.family("budyk_jail_info", "gauge", "A jail's jid, hostname, path and VNET: always 1.");
+            o.family("budyk_jail_info", "info", "A jail's jid, hostname, path and VNET: always 1.");
             for (const auto& r : rows) {
                 const budyk_jail_c& x = *r.second;
                 o.sample("budyk_jail_info",
@@ -793,6 +909,7 @@ std::string prometheus_text(const MetricsSnapshot& m, const MetricsInfo& info) {
                 "Packets a VNET jail's interfaces sent.", net,
                 [](const budyk_jail_c& x) { return num(x.tx_packets_per_sec); });
     }
+    if (format == MetricsFormat::OpenMetrics) o.s.append("# EOF\n");
     return o.s;
 }
 

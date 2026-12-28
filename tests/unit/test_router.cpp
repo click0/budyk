@@ -976,6 +976,18 @@ int main() {
             r = w.handler(get("/metrics"));
             assert(r.status == 200 && has(r.body, "\nbudyk_cpu_usage_percent 42.5\n"));
             assert(has(r.body, "\nbudyk_collection_level 3\n"));
+            assert(header(r, "Vary") == "Accept" && !has(r.body, "# EOF"));
+            // OpenMetrics to a scraper that asks for it, the same readings.
+            HttpRequest om = get("/metrics");
+            om.headers.push_back({"Accept", "application/openmetrics-text;version=1.0.0;q=0.5,"
+                                            "text/plain;version=0.0.4;q=0.2,*/*;q=0.1"});
+            r = w.handler(om);
+            assert(r.status == 200);
+            assert(r.content_type == "application/openmetrics-text; version=1.0.0; charset=utf-8");
+            assert(has(r.body, "# TYPE budyk_build info\n"));
+            assert(has(r.body, "budyk_build_info{version=\"9.9.9-test\"} 1\n"));
+            assert(has(r.body, "\nbudyk_cpu_usage_percent 42.5\n"));
+            assert(r.body.size() > 6 && r.body.compare(r.body.size() - 6, 6, "# EOF\n") == 0);
             // Not a client: no poll noted, no wake.
             assert(w.last_poll.load() == 0 && w.wakes == 0);
             // Any token is let in where nothing asks for one.
