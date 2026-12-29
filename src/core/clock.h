@@ -36,4 +36,18 @@ inline int sleep_left_ms(int interval_ms, uint64_t elapsed_ns) {
     return interval_ms - static_cast<int>(elapsed_ms);
 }
 
+/// Whether a poller is there at `now_ns` (the tick's start): its last
+/// poll, 0 for none yet, is less than `window_ns` away, on either side.
+/// Another thread stamps the polls: one that came in just after the tick
+/// took its time is stamped later than it, and read as no poller at all,
+/// L3 fell to L1 with the client still polling (grace_period no longer
+/// than the L3 interval), and stayed there for the L1 interval, as a
+/// poll that follows another wakes nothing. After a clock step back past
+/// the window the old stamp counts for nothing until the next poll.
+inline bool polled_within(uint64_t last_poll_ns, uint64_t now_ns, uint64_t window_ns) {
+    if (last_poll_ns == 0) return false;
+    const uint64_t apart = last_poll_ns > now_ns ? last_poll_ns - now_ns : now_ns - last_poll_ns;
+    return apart < window_ns;
+}
+
 } // namespace budyk

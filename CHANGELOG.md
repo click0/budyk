@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A query now reads such a stretch once: 0.3 s for the same 50 records,
   0.6 s for 5000. The replies are the same. `suggest-rules` reads the
   detail rings the same way.
+- **L3 no longer drops under a client that polls.** The TUI, or any other
+  poller of `/api/samples`, holds L3 as a dashboard does. A poll that
+  arrived in the moment a tick began was stamped later than the tick and
+  read as no poller at all. With `l3.grace_period` no longer than the L3
+  interval the collection fell to L1 and stayed there for the L1
+  interval, the client still polling; the default, 60 s, covered it up.
 
 ## [0.9.2] — 2026-12-28
 
