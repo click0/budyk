@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <string>
 #include <signal.h>
 #include <sys/resource.h>
@@ -380,6 +381,58 @@ int main() {
         out.clear();
         assert(tm.query(1, oldest, oldest + 9, 100, &out) == 10);
         assert(tm.tier1_reads() - before < 100);
+        tm.close();
+        rmrf(d);
+    }
+
+    // 8e. A large stretch of tier1 that does not read (a disk's lost
+    //     blocks): each step of a binary search read it to its end again,
+    //     and query_all() searches for every folded record it cannot tell
+    //     from memory: 45 s for 50 records on a tier1 of 100 000 with 40 %
+    //     lost, more for more. It is read once for each reader of the
+    //     query, and the folded records stand for it, once.
+    {
+        constexpr uint64_t kS = 1000000000ULL;
+        const std::string d = mkdtmp();
+        TierManager tm;
+        assert(tm.init(d.c_str(), 1, 1, 1) == 0);
+        tm.set_fold_windows(5 * kS, 300 * kS);
+        for (uint64_t i = 0; i < 1000; ++i) assert(tm.store(mk(Level::L3, (10000 + i) * kS)) == 0);
+        const size_t rs = record_size_for_sample();
+        const std::vector<char> zero(400 * rs, 0);          // records 300..699
+        const int fd = ::open((d + "/tier1.ring").c_str(), O_RDWR | O_CLOEXEC);
+        assert(fd >= 0);
+        assert(::pwrite(fd, zero.data(), zero.size(), static_cast<off_t>(64 + 300 * rs)) ==
+               static_cast<ssize_t>(zero.size()));
+        ::close(fd);
+
+        uint64_t before = tm.tier1_reads();
+        std::vector<Sample> out;
+        assert(tm.query_all(0, 0, 5000, &out) > 0);
+        assert(tm.tier1_reads() - before < 1000 + 3 * 400 + 1500);
+        uint64_t raw = 0, folded = 0;
+        for (const Sample& s : out) {
+            const uint64_t t = s.timestamp_nanos / kS - 10000;
+            if (!s.folded) { ++raw; assert(t < 300 || t >= 700); continue; }
+            ++folded;                                       // each in the stretch, by its window
+            assert(t >= 304 && t < 700);
+        }
+        assert(raw == 600);
+        assert(folded >= 78 && folded <= 80);               // 400 s in windows of 5 s
+        // The same with few records asked for; and a window that ends in
+        // the stretch.
+        before = tm.tier1_reads();
+        out.clear();
+        assert(tm.query_all(0, 0, 20, &out) == 20);
+        assert(tm.tier1_reads() - before < 3 * 400 + 500);
+        before = tm.tier1_reads();
+        out.clear();
+        assert(tm.query(1, 10290 * kS, 10500 * kS, 100, &out) == 10);
+        assert(out.front().timestamp_nanos == 10290 * kS && out.back().timestamp_nanos == 10299 * kS);
+        assert(tm.tier1_reads() - before < 400 + 300 + 50);  // the walk looks past the 290 before
+        out.clear();                                        // to the first record after the stretch
+        assert(tm.query(1, 10290 * kS, 10700 * kS, 100, &out) == 11);
+        assert(out.back().timestamp_nanos == 10700 * kS);
         tm.close();
         rmrf(d);
     }

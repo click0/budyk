@@ -2,6 +2,7 @@
 #include "storage/detail_store.h"
 
 #include "core/metric_set.h"
+#include "storage/read_gaps.h"
 #include "storage/ring_check.h"
 
 #include <algorithm>
@@ -37,11 +38,15 @@ public:
     }
 
     // Timestamp at `logical`, stepping forward past records that don't
-    // read. False if none reads up to the end.
+    // read (a long run of them is read once: ReadGaps). False if none
+    // reads up to the end.
     bool ts_from(uint64_t logical, uint64_t* ts) {
-        for (uint64_t k = logical; k < end_; ++k) {
-            if (head(k, ts)) return true;
+        uint64_t k = logical;
+        while ((k = gaps_.past(k)) < end_) {
+            if (head(k, ts)) { gaps_.add(logical, k); return true; }
+            ++k;
         }
+        gaps_.add(logical, end_);
         return false;
     }
 
@@ -107,6 +112,7 @@ private:
     uint64_t             oldest_ = 0;
     uint64_t             end_    = 0;
     std::vector<uint8_t> buf_;
+    ReadGaps             gaps_;
 };
 
 bool in_window(uint64_t ts, uint64_t since_ns, uint64_t until_ns) {
@@ -316,6 +322,8 @@ void DetailStore::close() {
     on2_ = on1_ = false;
     ready_ = read_only_ = false;
 }
+
+uint64_t DetailStore::l2_reads() const { return ring2_.reads(); }
 
 int DetailStore::query(Level level, uint64_t since_ns, uint64_t until_ns, size_t max_ticks,
                        uint32_t kinds, const std::string& name,

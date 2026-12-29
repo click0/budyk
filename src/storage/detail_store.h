@@ -105,6 +105,10 @@ public:
     /// 0 for 0 MiB, the ring left out.
     static uint64_t capacity_for_mb(int mb);
 
+    /// Records read from tier2-detail.ring since init(), as
+    /// TierManager::tier1_reads().
+    uint64_t l2_reads() const;
+
 private:
     int  write(RingFile* ring, const DetailTick& t);
     int  feed(DetailAggregator* agg, RingFile* ring, uint64_t window_ns, const DetailTick& t);

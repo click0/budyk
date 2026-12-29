@@ -2,6 +2,7 @@
 #include "storage/tier_manager.h"
 
 #include "storage/codec.h"
+#include "storage/read_gaps.h"
 #include "storage/ring_check.h"
 
 #include <algorithm>
@@ -73,12 +74,20 @@ public:
     }
 
     // Timestamp at `logical`, stepping forward past records that don't
-    // decode. False if none decodes up to the end.
+    // decode (a long run of them is read once: ReadGaps). False if none
+    // decodes up to the end.
     bool ts_from(uint64_t logical, uint64_t* ts) {
         Sample s{};
-        for (uint64_t k = logical; k < end_; ++k) {
-            if (read(k, &s)) { *ts = s.timestamp_nanos; return true; }
+        uint64_t k = logical;
+        while ((k = gaps_.past(k)) < end_) {
+            if (read(k, &s)) {
+                gaps_.add(logical, k);
+                *ts = s.timestamp_nanos;
+                return true;
+            }
+            ++k;
         }
+        gaps_.add(logical, end_);
         return false;
     }
 
@@ -88,6 +97,7 @@ private:
     uint64_t             oldest_ = 0;
     uint64_t             end_    = 0;
     std::vector<uint8_t> buf_;
+    ReadGaps             gaps_;
 };
 
 // A ring finer than the one whose folded records are checked, and what

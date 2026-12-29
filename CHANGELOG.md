@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A data file with a large damaged stretch no longer stops the
+  dashboard.** Past records that do not read (a disk's lost blocks), each
+  step of a search by time read the whole stretch again, and a query over
+  all levels searches once for every folded record. With 40 % of a
+  `tier1.ring` of 100,000 records lost, `/api/range?level=all` took 45 s
+  for 50 records, and more for more; `/api/detail` took 7 s with most of
+  `tier2-detail.ring` lost. The HTTP server answers one request at a
+  time, so the dashboard waited for all of it; the collection went on.
+  A query now reads such a stretch once: 0.3 s for the same 50 records,
+  0.6 s for 5000. The replies are the same. `suggest-rules` reads the
+  detail rings the same way.
+
 ## [0.9.2] — 2026-12-28
 
 `GET /metrics` speaks OpenMetrics 1.0.0 to a scraper that asks for it, as
