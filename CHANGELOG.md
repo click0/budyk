@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] — 2026-12-29
+
+Two fixes: a data file with a large damaged stretch no longer stops the
+dashboard, and L3 no longer drops under a client that polls. The record
+format is 0.9.2's: its rings are used as they are.
+
 ### Fixed
 
 - **A data file with a large damaged stretch no longer stops the
@@ -3534,6 +3540,7 @@ it turned up two untested storage paths, which are now covered.
   opened, and init with the original size works again. tier_manager.cpp
   coverage went from 84.3% to 94.4%.
 
+[0.9.3]: https://github.com/click0/budyk/releases/tag/v0.9.3
 [0.9.2]: https://github.com/click0/budyk/releases/tag/v0.9.2
 [0.9.1]: https://github.com/click0/budyk/releases/tag/v0.9.1
 [0.9.0]: https://github.com/click0/budyk/releases/tag/v0.9.0
