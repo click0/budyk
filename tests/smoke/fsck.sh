@@ -13,7 +13,8 @@
 #   - a damaged record: reported, cannot be repaired (exit 4);
 #   - a ring budyk serve would refuse (another tier's name, another size
 #     than the config's) is a problem, and a FIFO or a symbolic link under
-#     a ring's name is refused, not opened (a FIFO hung fsck).
+#     a ring's name is refused, not opened (a FIFO hung fsck);
+#   - most of a ring lost: the queries over it still answer in time.
 #
 #   tests/smoke/fsck.sh path/to/budyk [port]
 
@@ -268,6 +269,84 @@ if [ "$st" = 4 ] && grep -q "tier1.ring: .*not a regular file" "$DIR/fifo.out" &
 else
     echo "FAIL: fsck on a FIFO and a link: exit $st: $(cat "$DIR/fifo.out")"; fail=1
 fi
+
+# Most of tier1.ring lost (its blocks read as zeros), and 200 folded L2
+# records from the time before it: /api/range?level=all looks tier1
+# through for each of them, and read the lost stretch to its end at every
+# step of every search: minutes for this request, the HTTP thread's only
+# one meanwhile. It is read once now: the reply has every folded record.
+cat > "$DIR/lost.yaml" <<EOF
+data_dir: $DIR/data_lost
+listen: 127.0.0.1
+port: $PORT
+storage: { tier1_max_mb: 10 }
+collection:
+  l1: { interval: 30 }
+  l2: { interval: 1 }
+  levels:
+    - { name: burst, interval: 0.2, priority: 40, when: "load.avg_1m >= 0", storage_mb: 1 }
+EOF
+serve_lost() {
+    "$BIN" serve --config "$DIR/lost.yaml" >> "$DIR/log" 2>&1 &
+    PID=$!
+    i=0
+    until curl -s -o /dev/null "http://127.0.0.1:$PORT/api/health"; do
+        i=$((i + 1))
+        [ "$i" -lt 50 ] || { echo "daemon did not start (lost.yaml)"; cat "$DIR/log"; exit 1; }
+        sleep 0.1
+    done
+}
+serve_lost
+sleep 2.5
+stop
+first=$(python3 - "$DIR/data_lost" <<'EOF'
+import struct, sys
+table = []
+for n in range(256):
+    for _ in range(8):
+        n = (n >> 1) ^ (0x82F63B78 if n & 1 else 0)
+    table.append(n)
+def crc32c(data):
+    c = 0xFFFFFFFF
+    for b in data:
+        c = (c >> 8) ^ table[(c ^ b) & 0xFF]
+    return c ^ 0xFFFFFFFF
+with open(sys.argv[1] + "/tier2.ring", "r+b") as f:
+    head = f.read(64)
+    size, n = struct.unpack_from("<I", head, 16)[0], struct.unpack_from("<Q", head, 28)[0]
+    recs = [f.read(size) for _ in range(n)]
+    r = recs[0]
+    assert struct.unpack_from("<I", r, 10)[0] == crc32c(r[:10] + r[14:]), "the record's CRC is not where this script has it"
+    t0 = struct.unpack_from("<Q", r, 0)[0]
+    old = []
+    for i in range(200):    # an hour before, a second apart
+        h = struct.pack("<Q", t0 - (3600 - i) * 10**9) + r[8:10]
+        old.append(h + struct.pack("<I", crc32c(h + r[14:])) + r[14:])
+    f.seek(64)
+    f.write(b"".join(old + recs))
+    f.seek(28)
+    f.write(struct.pack("<Q", n + 200))
+with open(sys.argv[1] + "/tier1.ring", "r+b") as f:
+    cap = struct.unpack_from("<Q", f.read(64), 20)[0]
+    f.seek(28)
+    f.write(struct.pack("<Q", cap - 100))
+print(t0 - 3600 * 10**9)
+EOF
+) || { echo "FAIL: the lost tier1.ring could not be made"; fail=1; first=0; }
+serve_lost
+until=$((first + 200000000000))
+if ! curl -s -m 20 -o "$DIR/lost.json" "http://127.0.0.1:$PORT/api/range?level=all&until=$until"; then
+    echo "FAIL: /api/range?level=all with most of tier1.ring lost: no reply in 20 s"; fail=1
+elif got=$(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+s = d["samples"] if isinstance(d, dict) else d
+print(len(s))' "$DIR/lost.json") && [ "$got" = 200 ]; then
+    echo "ok   most of tier1.ring lost: /api/range?level=all still answers, with the 200 folded records"
+else
+    echo "FAIL: /api/range?level=all with most of tier1.ring lost: $got sample(s), want 200"; fail=1
+fi
+stop
 
 if [ -n "$KTRACE" ]; then
     if [ "$caprun" -ge 10 ]; then

@@ -1085,11 +1085,7 @@ int cmd_serve(int argc, char* argv[], const char* version) {
                 ws.drop_sessions([&sessions](const std::string& t) { return sessions.verify(t); });
             }
             int clients = static_cast<int>(ws.size());
-            const uint64_t last_poll = g_last_poll_ns.load();
-            if (last_poll != 0 && s.timestamp_nanos >= last_poll &&
-                s.timestamp_nanos - last_poll < kPollerWindowNs) {
-                ++clients;
-            }
+            if (budyk::polled_within(g_last_poll_ns.load(), s.timestamp_nanos, kPollerWindowNs)) ++clients;
             sched.set_client_count(clients);
             // A fast level without a client (an escalation, escalate(), a
             // custom level) fills the buffer as a session does: its burst

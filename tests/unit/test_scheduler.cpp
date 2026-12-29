@@ -555,6 +555,23 @@ int main() {
         assert(sleep_left_ms(0, 5) == 0 && sleep_left_ms(-1, 0) == 0);
     }
 
+    // 15. polled_within (core/clock.h): a poller is there for the window
+    //     after its last poll. The HTTP thread stamps it: a poll that
+    //     came in after the tick took its time is later than the tick,
+    //     and was read as no poller, L3 dropped under a client polling
+    //     every second.
+    {
+        constexpr uint64_t S = 1000000000ULL, W = 5 * S, T = 1000000 * S;
+        assert(!polled_within(0, T, W) && !polled_within(0, 1, W));   // none yet
+        assert(polled_within(T, T, W));
+        assert(polled_within(T - 1, T, W));
+        assert(polled_within(T + 1, T, W));                           // as the tick began
+        assert(polled_within(T + 40000, T, W));
+        assert(polled_within(T - W + 1, T, W) && !polled_within(T - W, T, W));
+        assert(!polled_within(T - 3600 * S, T, W));
+        assert(!polled_within(T + 3600 * S, T, W));                   // the clock stepped back an hour
+    }
+
     std::printf("test_scheduler: PASS\n");
     return 0;
 }

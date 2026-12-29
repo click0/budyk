@@ -247,7 +247,11 @@ the code still differ, the code wins and this file says how.
   (`RingFile::step_back_index()`, +36: kept by `append()`, found among
   the newest 1024 records on open); while it is in the ring, the walk
   starts at the newest record instead. `query_all()`'s binary searches
-  do not look at it. A conversion
+  do not look at it. A search steps forward past records that do not
+  read; a reader keeps the long stretches of them for as long as its
+  query lasts (`ReadGaps`, both stores), so that a damaged stretch is
+  read once, not at every step of every search (`query_all()` makes one
+  for each folded record). A conversion
   of an older ring copies the record a crash left unindexed too.
   The per-entity history is `DetailStore` (`src/storage/detail_*`, spec
   §3.5): `tier2-detail.ring` (tier 0x42) and `tier3-detail.ring` (0x43),
@@ -513,7 +517,8 @@ tests/smoke/serve.sh build/src/budyk     # HTTP, WS, SIGHUP, close-on-exec (fds 
 tests/smoke/crash.sh build/src/budyk     # SIGKILL + restart, at most one record lost
 tests/smoke/warm_grace.sh build/src/budyk  # hot buffer emptied after warm_grace
 tests/smoke/escalate.sh build/src/budyk  # a sustained anomaly escalates L2 to L3
-tests/smoke/fsck.sh build/src/budyk      # fsck, recovery after a crash, the data_dir lock
+tests/smoke/fsck.sh build/src/budyk      # fsck, recovery after a crash, the data_dir lock,
+                                         # queries with most of a ring lost
 tests/smoke/upgrade.sh build/src/budyk OLD/budyk  # rings of an older release converted;
                                          # of the same record format (OLD = build/src/budyk)
                                          # used as they are

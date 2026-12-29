@@ -1590,6 +1590,56 @@ void test_store_step_back() {
     rmrf(d);
 }
 
+void test_store_damaged_stretch() {
+    // A large stretch that does not read (a disk's lost blocks): each step
+    // of a binary search read it to its end again, seconds of the HTTP
+    // thread on a ring of the default size. It is read once a query, and
+    // the ticks on both sides of it are found as before.
+    // (The ring is damaged while it is open: among the newest 1024
+    // records, an open would take the zeroed ones for a clock step back
+    // and walk the ring instead.)
+    const std::string d = mkdtmp();
+    DetailStore ds;
+    assert(ds.init(d.c_str(), 1, 0) == 0);
+    for (uint64_t i = 0; i < 1000; ++i) {
+        assert(ds.store(disk_tick((1000 + i) * kSec, Level::L2, i)) == 0);
+    }
+    const int fd = ::open((d + "/tier2-detail.ring").c_str(), O_RDWR | O_CLOEXEC);
+    assert(fd >= 0);
+    const std::vector<uint8_t> zero(800 * kDetailRecordSize, 0);   // records 100..899
+    assert(::pwrite(fd, zero.data(), zero.size(), static_cast<off_t>(64 + 100 * kDetailRecordSize)) ==
+           static_cast<ssize_t>(zero.size()));
+    ::close(fd);
+
+    // since, until (seconds) -> the first tick, the last, how many.
+    const uint64_t want[][5] = {
+        {1950, 1960, 1950, 1960, 11},   // after it
+        {1010, 1020, 1010, 1020, 11},   // before it
+        {1500, 1905, 1900, 1905, 6},    // from inside it
+        {1090, 1500, 1090, 1099, 10},   // into it
+        {1090, 1905, 1090, 1905, 16},   // across it
+        {1300, 1600, 0, 0, 0},          // inside it
+        {1500, 1900, 1900, 1900, 1},    // to the first record after it
+        {1099, 1500, 1099, 1099, 1},    // from the last before it
+    };
+    for (const auto& w : want) {
+        const uint64_t before = ds.l2_reads();
+        std::vector<DetailTick> out;
+        assert(ds.query(Level::L2, w[0] * kSec, w[1] * kSec, 1000, kDetailAll, "", &out) ==
+               static_cast<int>(w[4]));
+        if (w[4] > 0) {
+            assert(out.front().timestamp_nanos == w[2] * kSec);
+            assert(out.back().timestamp_nanos == w[3] * kSec);
+        }
+        // Once for the search, once for the ticks of a window that has
+        // the stretch in it; some 100 more for the rest.
+        assert(ds.l2_reads() - before < 2 * 800 + 100);
+        if (w[0] >= 1900 || w[1] < 1100) assert(ds.l2_reads() - before < 800 + 100);
+    }
+    ds.close();
+    rmrf(d);
+}
+
 void test_store_error() {
     // A write that fails names the ring and the reason; the ring is
     // failing until a write to it succeeds.
@@ -1806,6 +1856,7 @@ int main() {
     test_store_and_query();
     test_store_multi_record_ticks();
     test_store_step_back();
+    test_store_damaged_stretch();
     test_store_error();
     test_store_from_detail();
     test_ring_check_detail();

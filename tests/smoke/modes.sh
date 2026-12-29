@@ -51,12 +51,18 @@ stop() {    # stop <run>
     fi
 }
 check() {   # check <description> <python condition on doc> <url path>
-    if curl -s "$URL$3" > "$DIR/check.json" &&
+    # A failure says what failed: curl (its status and its error) or the
+    # condition, and the reply's end too, where a cut one shows.
+    got=0
+    curl -sS "$URL$3" > "$DIR/check.json" 2> "$DIR/check.err" || got=$?
+    if [ "$got" = 0 ] &&
        python3 -c "import json, sys; doc = json.load(open(sys.argv[1])); sys.exit(0 if ($2) else 1)" \
            "$DIR/check.json"; then
         echo "ok   $1"
     else
-        echo "FAIL: $1 (GET $3: $(cut -c1-600 "$DIR/check.json"))"; fail=1
+        echo "FAIL: $1 (GET $3: curl's status $got $(cat "$DIR/check.err"), $(($(wc -c < "$DIR/check.json"))) bytes:" \
+             "$(cut -c1-600 "$DIR/check.json") ... $(tail -c 300 "$DIR/check.json"))"
+        fail=1
     fi
 }
 ticks() { grep -c '^\[budyk\] tick$' "$DIR/$1.log" || true; }
@@ -235,12 +241,14 @@ else
     echo "FAIL: on-demand ticks: $before, then $after 2.5 s later"; fail=1
 fi
 # Back after the gap: the first read is a baseline, not CPU, disk and net
-# rates averaged over the idle minutes. This poll is answered with what
-# the hot buffer held before it, and wakes the loop.
-last_ts=$(curl -s "$URL/api/samples" | python3 -c 'import json, sys; s = json.load(sys.stdin)["samples"]; print(s[-1]["ts"] if s else 0)')
+# rates averaged over the idle minutes. The poll wakes the loop; the gap
+# is looked for in the samples themselves, over 3 s with a tick a second:
+# the woken tick may make it into that poll's own answer, and the sample
+# after "the newest before it" was then the second one.
+curl -s -o /dev/null "$URL/api/samples"
 sleep 1.5
 check "on-demand: the first sample after a gap is a baseline" \
-      "[s for s in doc['samples'] if s['ts'] > $last_ts][0].get('baseline', []).count('cpu') == 1" /api/samples
+      "[s.get('baseline', []).count('cpu') for p, s in zip(doc['samples'], doc['samples'][1:]) if s['ts'] - p['ts'] > 3e9] == [1]" /api/samples
 grep -q "collection.mode on-demand: collecting only while a client is connected" "$DIR/ondemand.log" ||
     { echo "FAIL: the mode is not logged"; fail=1; }
 # An escalate() from a file-watch rule, with no client: the idle tick
