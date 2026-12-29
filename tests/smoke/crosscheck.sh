@@ -103,6 +103,17 @@ while True:
 time.sleep(1.2)
 s, d = newest()
 
+# What moves while the script runs is read just before and just after a
+# sample taken between the two.
+def around(read):
+    before = read()
+    t_before = time.time()
+    while True:
+        smp, _ = newest()
+        if smp["ts"] / 1e9 > t_before or time.time() > t_before + 5:
+            return before, smp, read()
+        time.sleep(0.1)
+
 # --- CPUs --------------------------------------------------------------------
 check("CPUs", s["cpu"]["count"], os.sysconf("SC_NPROCESSORS_ONLN"), 0)
 check("per-core entries", len(d["cores"]), s["cpu"]["count"], 0)
@@ -145,21 +156,12 @@ check("swap used", s["swap"]["used"], sw_used, sw_total // 50 + (16 << 20))
 # --- Load and uptime ---------------------------------------------------------
 # The kernel recomputes the averages every 5 s, and on a busy host the
 # 1-minute one moves by more than the tolerance from one to the next
-# (0.59 against 0.78 on a CI runner): uptime is read just before and
-# just after a sample taken between the two, and budyk's average is held
-# to the nearer.
+# (0.59 against 0.78 on a CI runner): budyk's average is held to the
+# nearer of the two read around its sample.
 def loadavg():
     m = re.search(r"load averages?: ([\d.]+),? ([\d.]+),? ([\d.]+)", run("uptime"))
     return [float(x) for x in m.groups()]
-before = loadavg()
-t_before = time.time()
-deadline = t_before + 5
-while True:
-    ls, _ = newest()
-    if ls["ts"] / 1e9 > t_before or time.time() > deadline:
-        break
-    time.sleep(0.1)
-after = loadavg()
+before, ls, after = around(loadavg)
 for i, (name, key) in enumerate((("1m", "avg_1m"), ("5m", "avg_5m"), ("15m", "avg_15m"))):
     got = ls["load"][key]
     want = min((before[i], after[i]), key=lambda w: abs(w - got))
@@ -173,10 +175,16 @@ else:
 check("uptime (s)", s["uptime_seconds"] + age, up, 2.0)
 
 # --- Processes ---------------------------------------------------------------
-nproc = len(run("ps", "-A", "-o", "pid=").split())
-nthr = len(run("ps", "-A", "-H" if FREEBSD else "-L", "-o", "pid=").split())
-check("processes", s["proc"]["total"], nproc, max(5, nproc // 20))
-check("threads", s["proc"]["threads"], nthr, max(10, nthr // 20))
+# Ten processes that ended between budyk's sample and a ps some two
+# seconds later were a difference on a CI runner (173 against 163):
+# budyk's count is held to the range of the two read around its sample.
+def ps_counts():
+    return (len(run("ps", "-A", "-o", "pid=").split()),
+            len(run("ps", "-A", "-H" if FREEBSD else "-L", "-o", "pid=").split()))
+before, ps, after = around(ps_counts)
+for i, (name, key, least) in enumerate((("processes", "total", 5), ("threads", "threads", 10))):
+    got, lo, hi = ps["proc"][key], min(before[i], after[i]), max(before[i], after[i])
+    check(name, got, max(lo, min(got, hi)), max(least, hi // 20))
 
 # --- TCP ---------------------------------------------------------------------
 if FREEBSD:
